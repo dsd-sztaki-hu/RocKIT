@@ -16,9 +16,11 @@
   ],
   "dependencies": {
     "@theia/core": "1.65.2",
-    "@theia/filesystem": "1.65.2"
+    "@theia/filesystem": "1.65.2",
+    "rockit-common": "1.0.0"
   },
   "devDependencies": {
+    "@types/node": "^13.13.46",
     "rimraf": "^5.0.0",
     "typescript": "~5.4.5"
   },
@@ -29,7 +31,8 @@
   },
   "theiaExtensions": [
     {
-      "frontend": "lib/browser/data-sources-frontend-module"
+      "frontend": "lib/browser/data-sources-frontend-module",
+      "backend": "lib/node/data-sources-backend-module"
     }
   ],
   "contributors": [
