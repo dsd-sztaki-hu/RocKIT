@@ -92,7 +92,6 @@ export async function createDefaultRoCrateWorkspace(
     '@type': 'CreativeWork',
     conformsTo: { '@id': 'https://w3id.org/ro/crate/1.1' },
     about: { '@id': './' },
-    directoryLabel: '',
     name: RO_CRATE_METADATA_FILE,
   })
 
@@ -250,7 +249,7 @@ async function scanEntry(
       '@id': entityId,
       '@type': 'Dataset',
       name: humanizeDatasetName(name),
-      directoryLabel,
+      ...(directoryLabel ? { directoryLabel } : {}),
       hasPart,
     }
     context.graph.push(dirEntity)
@@ -279,7 +278,7 @@ async function scanEntry(
     '@id': entityId,
     '@type': 'File',
     name,
-    directoryLabel,
+    ...(directoryLabel ? { directoryLabel } : {}),
     encodingFormat: mime.lookup(name) || 'application/octet-stream',
     contentSize: typeof entry.size === 'number' ? `${entry.size}` : undefined,
     dateModified:

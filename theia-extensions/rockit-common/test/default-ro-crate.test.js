@@ -18,6 +18,7 @@ const { serializeJsonObject } = require('../lib/browser/utf8-text-file')
 
 async function main() {
   const files = new Map([
+    ['readme.txt', { content: 'hello\n', size: 6, mtimeMs: 1700000000000 }],
     ['data/example.txt', { content: 'hello\n', size: 6, mtimeMs: 1700000000000 }],
     ['data/nested/table.csv', { content: 'a,b\n1,2\n', size: 8, mtimeMs: 1700000001000 }],
     ['ro-crate-preview.html', { content: '<html></html>', size: 13, mtimeMs: 1700000002000 }],
@@ -74,9 +75,23 @@ async function main() {
     'Localized workspace description',
   )
   assert.ok(graph.some((entity) => entity['@id'] === 'data/'), 'Expected data directory')
+  for (const id of ['./', 'ro-crate-metadata.json', 'data/', 'readme.txt']) {
+    const entity = graph.find((entry) => entry['@id'] === id)
+    assert.ok(entity, `Expected entity ${id}`)
+    assert.equal(
+      Object.hasOwn(entity, 'directoryLabel'),
+      false,
+      `Root-level entity ${id} should omit directoryLabel`,
+    )
+  }
   assert.ok(
     graph.some((entity) => entity['@id'] === 'data/nested/'),
     'Expected nested directory',
+  )
+  assert.equal(graph.find((entity) => entity['@id'] === 'data/nested/').directoryLabel, 'data/')
+  assert.equal(
+    graph.find((entity) => entity['@id'] === 'data/nested/table.csv').directoryLabel,
+    'data/nested/',
   )
   const file = graph.find((entity) => entity['@id'] === 'data/example.txt')
   assert.equal(file['@type'], 'File')
@@ -91,8 +106,8 @@ async function main() {
   )
   assert.deepEqual(result.summary, {
     directoriesSeen: 2,
-    filesSeen: 2,
-    graphEntityCount: 6,
+    filesSeen: 3,
+    graphEntityCount: 7,
   })
   assert.ok(result.ignoredFile, 'Expected ignored file write plan')
   assert.equal(result.ignoredFile.filePath, '.rockit/ignored.txt')
