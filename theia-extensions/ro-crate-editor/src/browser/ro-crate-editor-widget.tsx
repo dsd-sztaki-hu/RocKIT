@@ -1035,10 +1035,9 @@ export class RoCrateEditorWidget extends ReactWidget implements Navigatable {
 
       const updatedGraph = [...graph]
       updatedGraph[index] = entity
-      const updatedCrate = { ...crate, '@graph': updatedGraph }
-
-      this.appStateService.roCrate = updatedCrate
-      this.localCrate = updatedCrate
+      const updatedCrate = JSON.parse(
+        JSON.stringify({ ...crate, '@graph': updatedGraph }),
+      )
 
       const schemaName = this.profileManagerService.nameWithoutMetadataSuffix(
         payload?.tab?.name,
@@ -1055,8 +1054,6 @@ export class RoCrateEditorWidget extends ReactWidget implements Navigatable {
         updatedCrate,
         nls.localize('rockit/roCrateEditor/removeProfileHistory', 'Remove profile'),
       )
-      this.update()
-      await this.updateProfileWithEntitySchemas(this.baseProfile!, entityId, 'none')
 
       this.messageService.info(
         nls.localize('rockit/roCrateEditor/profileRemoved', 'Profile removed.'),
@@ -1951,9 +1948,6 @@ export class RoCrateEditorWidget extends ReactWidget implements Navigatable {
         delete (entity as any)[inputName]
       }
     }
-
-    await this.updateProfileWithEntitySchemas(this.baseProfile!, entityId, 'none')
-    this.update()
   }
 
   protected removeEntityFromGraph(
