@@ -119,7 +119,7 @@ const runRecovery = async (
   await expect(rockit.fileExplorer.fileNode(payloadName)).toBeVisible()
   await expect(rockit.fileExplorer.fileNode('ro-crate-metadata.json')).toBeVisible()
   await expect(rockit.editor.property('@id')).toContainText('./')
-  await expect(rockit.editor.propertyInput('name')).toHaveValue('workspace')
+  await expect(rockit.editor.propertyInput('name')).toHaveValue('./')
 
   await expect
     .poll(() => readRecoveredCrate(testWorkspace.metadataPath), {

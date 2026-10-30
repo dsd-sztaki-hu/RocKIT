@@ -252,13 +252,6 @@ export class ROCrateDialog extends ReactDialog<string> {
 
     const result = await createDefaultRoCrateWorkspace(
       this.createWorkspaceAdapter(rootUri),
-      {
-        rootDatasetDescription: nls.localize(
-          'rockit/appState/recovery/rootDatasetDescription',
-          'RO-Crate for the workspace: {0}',
-          rootUri.path.base,
-        ),
-      },
     )
     const roCrate = result.crate
 

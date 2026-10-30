@@ -63,13 +63,11 @@ async function main() {
     },
   }
 
-  const result = await createDefaultRoCrateWorkspace(adapter, {
-    rootDatasetDescription: 'Localized workspace description',
-  })
+  const result = await createDefaultRoCrateWorkspace(adapter)
   const graph = result.crate['@graph']
   assert.ok(Array.isArray(graph), 'Expected @graph array')
   for (const entity of graph) {
-    for (const property of ['datePublished', 'dateCreated', 'creationDate', 'dateModified']) {
+    for (const property of ['datePublished', 'dateCreated', 'creationDate', 'dateModified', 'description']) {
       assert.equal(
         Object.hasOwn(entity, property),
         false,
@@ -78,10 +76,7 @@ async function main() {
     }
   }
   assert.ok(graph.some((entity) => entity['@id'] === './'), 'Expected root dataset')
-  assert.equal(
-    graph.find((entity) => entity['@id'] === './').description,
-    'Localized workspace description',
-  )
+  assert.equal(graph.find((entity) => entity['@id'] === './').name, './')
   assert.ok(graph.some((entity) => entity['@id'] === 'data/'), 'Expected data directory')
   for (const id of ['./', 'ro-crate-metadata.json', 'data/', 'readme.txt']) {
     const entity = graph.find((entry) => entry['@id'] === id)

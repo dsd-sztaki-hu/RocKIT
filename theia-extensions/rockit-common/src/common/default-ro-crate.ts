@@ -36,7 +36,6 @@ export interface DefaultRoCrateWorkspaceAdapter {
 export interface DefaultRoCrateWorkspaceOptions {
   existingIgnoredEntries?: readonly string[]
   writeIgnoredFile?: boolean
-  rootDatasetDescription?: string
 }
 
 export interface DefaultRoCrateIgnoredFilePlan {
@@ -79,9 +78,7 @@ export async function createDefaultRoCrateWorkspace(
   graph.push({
     '@id': './',
     '@type': 'Dataset',
-    name: humanizeDatasetName(adapter.rootName) || 'Root Dataset',
-    description:
-      options.rootDatasetDescription ?? `RO-Crate for the workspace: ${adapter.rootName}`,
+    name: './',
     hasPart: rootHasPart,
   })
 
