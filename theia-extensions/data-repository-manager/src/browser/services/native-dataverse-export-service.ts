@@ -1189,10 +1189,9 @@ export class NativeDataverseExportService {
         mappedRemoteResult.crate,
         options.metadataMode,
       )
-      await this.fileService.writeFile(
-        metadataUri,
-        BinaryBuffer.fromString(`${JSON.stringify(synchronizedCrate, null, 2)}\n`),
-      )
+      this.appStateService.roCrate = synchronizedCrate
+      this.appStateService.dirty = true
+      await this.roCratePersistenceService.write(rootUri, synchronizedCrate)
       await this.saveEntityIdMapping(
         rootUri, exportTarget.exportLogEntry.mappingFile, exportTarget.mapping)
       await this.appendExportLog(rootUri, {

@@ -11,6 +11,8 @@ import { FileService } from '@theia/filesystem/lib/browser/file-service'
 import { WorkspaceService } from '@theia/workspace/lib/browser/workspace-service'
 import { inject, injectable } from 'inversify'
 import { CrosswalkRegistry } from 'crosswalk-manager/lib/browser/crosswalk-registry'
+import { AppStateService } from 'app-state/lib/browser/state/app-state-service'
+import { RoCratePersistenceService } from 'save-ro-crate/lib/browser/ro-crate-persistence-service'
 
 import {
   RepositoryOperation,
@@ -38,6 +40,12 @@ type JsonObject = Record<string, unknown>
  */
 @injectable()
 export class RepositoryProviderService {
+  @inject(AppStateService)
+  protected readonly appStateService: AppStateService
+
+  @inject(RoCratePersistenceService)
+  protected readonly roCratePersistenceService: RoCratePersistenceService
+
   constructor(
     @inject(RepositoryProviderRegistry)
     protected readonly registry: RepositoryProviderRegistry,
@@ -157,7 +165,9 @@ export class RepositoryProviderService {
     }
     const merged = mergeRoCratesForSync(localCrate, mapped.crate, mode as RepositorySyncMode)
     const metadataUri = this.workspaceMetadataUri()
-    await this.writeCrate(metadataUri, merged)
+    this.appStateService.roCrate = merged
+    this.appStateService.dirty = true
+    await this.roCratePersistenceService.write(metadataUri.parent, merged)
     await this.completeZenodoLog(metadataUri.parent, repository, result, merged, 'sync')
     const { localCrate: _local, remoteCrate: _remote, repositoryMetadata: _metadata, ...summary } = result
     return { ...summary, updatedMetadataFields: mapped.updatedFields }

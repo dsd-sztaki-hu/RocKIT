@@ -1286,7 +1286,7 @@ export class DataRepositoryManagerWidget extends BaseWidget implements StatefulW
       if (!result) return
       await this.roCrateLoader.refresh()
       await this.loadData()
-      this.showTargetNotification(
+      this.messageService.info(
         nls.localize(
           'rockit/dataRepository/dataverseSyncCompleted',
           'Dataverse sync completed for {0}. Downloaded {1} new file(s), replaced {2} changed file(s), and kept {3} unchanged file(s).',
@@ -1295,8 +1295,7 @@ export class DataRepositoryManagerWidget extends BaseWidget implements StatefulW
           result.replacedFileCount,
           result.keptLocalFileCount,
         ),
-        result.target,
-        12000,
+        { timeout: 12000 },
       )
     } catch (error) {
       console.error('Dataverse provider sync failed:', error)
@@ -1331,7 +1330,7 @@ export class DataRepositoryManagerWidget extends BaseWidget implements StatefulW
       )
       await this.roCrateLoader.refresh()
       await this.loadData()
-      this.showTargetNotification(
+      this.messageService.info(
         nls.localize(
           'rockit/dataRepository/arpSyncCompleted',
           'ARP sync completed for {0}. Downloaded {1} new file(s), replaced {2} changed file(s), and kept {3} local-only file(s).',
@@ -1340,8 +1339,7 @@ export class DataRepositoryManagerWidget extends BaseWidget implements StatefulW
           result.replacedFileCount,
           result.removedRemoteFileCount,
         ),
-        result.target,
-        10000,
+        { timeout: 10000 },
       )
       if (result.unmappedEntityIds.length && result.mappingFileName) {
         const previewLimit = 15

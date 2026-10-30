@@ -1006,10 +1006,9 @@ export class ArpRoCrateExportService {
       )
       const completeMetadataMapping = extendMappingWithMetadataEntities(
         synchronizedCrate, plan.remoteCrate, plan.metadataMapping)
-      await this.fileService.writeFile(
-        rootUri.resolve('ro-crate-metadata.json'),
-        BinaryBuffer.fromString(`${JSON.stringify(synchronizedCrate, null, 2)}\n`),
-      )
+      this.appStateService.roCrate = synchronizedCrate
+      this.appStateService.dirty = true
+      await this.roCratePersistenceService.write(rootUri, synchronizedCrate)
       await this.saveEntityIdMapping(rootUri, plan.mappingFileName, completeMetadataMapping)
       await this.appendExportLog(rootUri, {
         target: plan.target,
