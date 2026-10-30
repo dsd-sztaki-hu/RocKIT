@@ -34,7 +34,6 @@ export interface DefaultRoCrateWorkspaceAdapter {
 }
 
 export interface DefaultRoCrateWorkspaceOptions {
-  datePublished?: string
   existingIgnoredEntries?: readonly string[]
   writeIgnoredFile?: boolean
   rootDatasetDescription?: string
@@ -83,7 +82,6 @@ export async function createDefaultRoCrateWorkspace(
     name: humanizeDatasetName(adapter.rootName) || 'Root Dataset',
     description:
       options.rootDatasetDescription ?? `RO-Crate for the workspace: ${adapter.rootName}`,
-    datePublished: options.datePublished ?? new Date().toISOString(),
     hasPart: rootHasPart,
   })
 
@@ -281,8 +279,6 @@ async function scanEntry(
     ...(directoryLabel ? { directoryLabel } : {}),
     encodingFormat: mime.lookup(name) || 'application/octet-stream',
     contentSize: typeof entry.size === 'number' ? `${entry.size}` : undefined,
-    dateModified:
-      typeof entry.mtimeMs === 'number' ? new Date(entry.mtimeMs).toISOString() : undefined,
     ...(hash ? { hash } : {}),
   }
   adapter.onFileScanned?.()
