@@ -10,6 +10,8 @@ import type {
 } from '@theia/core/lib/browser'
 import type { Disposable } from '@theia/core'
 import { PreferenceScope } from '@theia/core'
+import { findDuplicateRoCrateIds, type DuplicateEntityId } from '../../common/duplicate-ro-crate-ids'
+import { RoCrateDuplicateIdsDialog } from './ro-crate-duplicate-ids-dialog'
 import { CommandService, MessageService, PreferenceService } from '@theia/core/lib/common'
 import { nls } from '@theia/core/lib/common/nls'
 import { URI } from '@theia/core/lib/common/uri'
@@ -72,6 +74,9 @@ class RoCrateOpeningDeferredError extends Error {
 
 @injectable()
 export class RoCrateLoaderContribution implements FrontendApplicationContribution {
+    protected duplicateIdsDialog?: RoCrateDuplicateIdsDialog
+    protected blockedMetadataUri?: URI
+    protected blockedDuplicateIds: DuplicateEntityId[] = []
     @inject(AppStateService)
     protected readonly appStateService: AppStateService
 
@@ -371,12 +376,82 @@ export class RoCrateLoaderContribution implements FrontendApplicationContributio
         metadataUri: URI,
     ): Promise<Record<string, any>> {
         const crate = await this.readRoCrateJson(metadataUri)
+        await this.ensureUniqueEntityIds(metadataUri, crate)
         const crateWithNormalizedIds = await this.ensureRelativeIdsIfNeeded(metadataUri, crate)
         return this.ensureEntityNames(metadataUri, crateWithNormalizedIds)
     }
 
     private async readRoCrateJson(metadataUri: URI): Promise<Record<string, any>> {
         return JSON.parse(await readUtf8TextFile(this.fileService, metadataUri))
+    }
+
+    protected async ensureUniqueEntityIds(metadataUri: URI, crate: Record<string, any>): Promise<void> {
+        const duplicates = findDuplicateRoCrateIds(crate)
+        if (!duplicates.length) {
+            this.clearDuplicateIdsPause()
+            return
+        }
+        await this.pauseForDuplicateIds(metadataUri, duplicates)
+        throw new RoCrateOpeningDeferredError()
+    }
+
+    protected async pauseForDuplicateIds(metadataUri: URI, duplicates: DuplicateEntityId[], showDialog = false): Promise<void> {
+        const firstDetection = !this.blockedMetadataUri
+        this.blockedMetadataUri = metadataUri
+        this.blockedDuplicateIds = duplicates
+        this.updateState(undefined, false)
+        this.appStateService.profileList = undefined
+        this.appStateService.completeProfile = undefined
+        this.duplicateIdsDialog?.setDuplicates(duplicates)
+        if ((firstDetection || showDialog) && !this.duplicateIdsDialog) {
+            // Let startup and the original key event finish before opening a modal.
+            setTimeout(() => { void this.showDuplicateIdsDialog().catch(error => {
+                console.error('Failed to show duplicate entity IDs:', error)
+            }) }, 0)
+        }
+    }
+
+    protected clearDuplicateIdsPause(): void {
+        this.blockedMetadataUri = undefined
+        this.blockedDuplicateIds = []
+        this.duplicateIdsDialog?.close()
+        this.duplicateIdsDialog?.dispose()
+        this.duplicateIdsDialog = undefined
+    }
+
+    protected async showDuplicateIdsDialog(): Promise<void> {
+        const metadataUri = this.blockedMetadataUri
+        if (!metadataUri || this.duplicateIdsDialog) return
+        const dialog = new RoCrateDuplicateIdsDialog(this.blockedDuplicateIds, () => this.recheckDuplicateIds())
+        this.duplicateIdsDialog = dialog
+        try {
+            await dialog.open()
+            if (this.blockedMetadataUri?.toString() !== metadataUri.toString()) return
+            await this.commandService.executeCommand(WorkspaceCommands.CLOSE.id)
+        } finally {
+            if (this.duplicateIdsDialog === dialog) this.duplicateIdsDialog = undefined
+        }
+    }
+
+    protected async recheckDuplicateIds(): Promise<void> {
+        const metadataUri = this.blockedMetadataUri
+        if (!metadataUri) return
+        let crate: Record<string, any>
+        try {
+            crate = await this.readRoCrateJson(metadataUri)
+        } catch {
+            const message = nls.localize('rockit/appState/duplicateIds/parseError', 'The metadata JSON could not be read or parsed. Correct the file and save it before checking again.')
+            this.duplicateIdsDialog?.showReadError(message)
+            this.messageService.error(message)
+            return
+        }
+        if (this.blockedMetadataUri?.toString() !== metadataUri.toString()) return
+        const duplicates = findDuplicateRoCrateIds(crate)
+        if (duplicates.length) {
+            await this.pauseForDuplicateIds(metadataUri, duplicates, true)
+        } else {
+            await this.refresh()
+        }
     }
 
     private async ensureEntityNames(
@@ -738,6 +813,7 @@ export class RoCrateLoaderContribution implements FrontendApplicationContributio
     }
 
     protected disposeMetadataWatch(): void {
+        this.clearDuplicateIdsPause()
         this.metadataWatchDisposable?.dispose()
         this.metadataChangeDisposable?.dispose()
         this.metadataWatchDisposable = undefined
@@ -757,6 +833,8 @@ export class RoCrateLoaderContribution implements FrontendApplicationContributio
 
     protected async handleExternalMetadataChange(): Promise<void> {
         this.pendingExternalCheck = undefined
+        // External repairs are checked explicitly by the duplicate-ID dialog.
+        if (this.blockedMetadataUri) return
         if (this.appStateService.wasRoCrateSavedRecently()) {
             return
         }
@@ -798,6 +876,11 @@ export class RoCrateLoaderContribution implements FrontendApplicationContributio
             return
         }
 
+        const duplicates = findDuplicateRoCrateIds(parsed)
+        if (duplicates.length) {
+            await this.pauseForDuplicateIds(metadataUri, duplicates)
+            return
+        }
         const normalized = this.normalizeCrate(parsed)
         if (!normalized) {
             return
@@ -1352,7 +1435,7 @@ export class RoCrateLoaderContribution implements FrontendApplicationContributio
             }
         }
 
-        this.appStateService.updateState((prev) => ({
+        this.appStateService.updateState(() => ({
             profileList: nextList.length ? nextList : undefined,
         }))
     }
@@ -1420,7 +1503,7 @@ export class RoCrateLoaderContribution implements FrontendApplicationContributio
             profileListItems.push(loadedProfile)
         }
 
-        this.appStateService.updateState((prev) => ({
+        this.appStateService.updateState(() => ({
             profileList: profileListItems.length ? profileListItems : undefined,
         }))
     }

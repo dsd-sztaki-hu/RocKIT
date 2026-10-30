@@ -20,3 +20,7 @@ fs.copyFileSync(
   path.join(__dirname, '..', 'src', 'browser', 'state', 'ro-crate-dialog.css'),
   path.join(stateStylesDir, 'ro-crate-dialog.css'),
 )
+fs.copyFileSync(
+  path.join(__dirname, '..', 'src', 'browser', 'state', 'ro-crate-duplicate-ids.css'),
+  path.join(stateStylesDir, 'ro-crate-duplicate-ids.css'),
+)
