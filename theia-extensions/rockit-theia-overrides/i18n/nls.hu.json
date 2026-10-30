@@ -1326,6 +1326,12 @@
         "generated": "{0} hiányzó entitásnév létrehozva."
       },
       "recovery": {
+        "warningTitle": "A meglévő metaadatok felülírásra kerülnek",
+        "overwriteWarning": "Az új ro-crate-metadata.json létrehozása felülírja a meglévő fájlt. A korábbi tartalom teljes egészében elvész.",
+        "confirmTitle": "Metaadatok létrehozásának megerősítése",
+        "confirmGenerate": "Megerősítés",
+        "confirmQuestion": "Biztosan új metaadatfájlt szeretne létrehozni?",
+        "confirmDescription": "Ez felülírja a meglévő ro-crate-metadata.json fájlt. A korábbi tartalma véglegesen elvész.",
         "invalidTitle": "Érvénytelen ro-crate-metadata.json",
         "missingTitle": "A ro-crate-metadata.json nem található",
         "generateValid": "Érvényes JSON-fájl létrehozása",

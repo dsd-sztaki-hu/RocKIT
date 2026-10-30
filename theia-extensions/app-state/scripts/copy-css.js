@@ -13,3 +13,10 @@ const target = path.join(targetDir, 'app-state-panel-widget.css')
 
 fs.mkdirSync(targetDir, { recursive: true })
 fs.copyFileSync(source, target)
+
+const stateStylesDir = path.join(targetDir, 'state')
+fs.mkdirSync(stateStylesDir, { recursive: true })
+fs.copyFileSync(
+  path.join(__dirname, '..', 'src', 'browser', 'state', 'ro-crate-dialog.css'),
+  path.join(stateStylesDir, 'ro-crate-dialog.css'),
+)
