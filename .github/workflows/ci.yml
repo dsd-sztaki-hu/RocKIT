@@ -33,7 +33,7 @@ jobs:
       - name: Set up Node.js
         uses: actions/setup-node@v7
         with:
-          node-version: 22
+          node-version: 24
           cache: yarn
           cache-dependency-path: yarn.lock
 
@@ -42,6 +42,9 @@ jobs:
 
       - name: Build TypeScript extensions
         run: yarn build:extensions
+
+      - name: Build browser application
+        run: yarn download:plugins && yarn workspace browser-app bundle
 
       - name: Run unit and component tests
         run: yarn test
@@ -72,7 +75,7 @@ jobs:
       - name: Set up Node.js
         uses: actions/setup-node@v7
         with:
-          node-version: 22
+          node-version: 24
           cache: yarn
           cache-dependency-path: yarn.lock
 
@@ -85,27 +88,16 @@ jobs:
       - name: Run MCP integration and package tests
         run: yarn test:integration:mcp
 
+      - name: Set up Python for crosswalk validation
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.11'
+
+      - name: Install crosswalk validation dependencies
+        run: python -m pip install -r theia-extensions/data-repository-manager/src/browser/metadata-crosswalks/requirements.txt
+
       - name: Check metadata crosswalks
-        shell: bash
-        run: |
-          set +e
-          crosswalk_output="$(yarn test:crosswalk 2>&1)"
-          crosswalk_status=$?
-          set -e
-          printf '%s\n' "$crosswalk_output"
-
-          if [ "$crosswalk_status" -eq 0 ]; then
-            exit 0
-          fi
-
-          expected_error='- Zenodo field imprint_publisher has 0 mapping decisions; expected exactly one.'
-          validation_errors="$(printf '%s\n' "$crosswalk_output" | sed -n '/^- /p')"
-          if [ "$validation_errors" = "$expected_error" ]; then
-            echo "::warning file=theia-extensions/data-repository-manager/src/browser/metadata-crosswalks/MAPPING-REVIEW.md,line=618,title=Crosswalk review required::Zenodo imprint_publisher still needs a detailed mapping decision. This exact known failure is temporarily informational."
-            exit 0
-          fi
-
-          exit "$crosswalk_status"
+        run: yarn test:crosswalk
 
   electron-e2e:
     name: Electron end-to-end tests
@@ -121,7 +113,7 @@ jobs:
       - name: Set up Node.js
         uses: actions/setup-node@v7
         with:
-          node-version: 22
+          node-version: 24
           cache: yarn
           cache-dependency-path: yarn.lock
 
