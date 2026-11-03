@@ -9,6 +9,18 @@ export interface RoCratePathIndex {
   directories: Set<string>
 }
 
+export function hasRoCrateEntityPath(
+  index: RoCratePathIndex,
+  relativePath: string,
+  isDirectory = false,
+): boolean {
+  const normalized = normalizeRoCrateRelativePath(relativePath).toLowerCase()
+  if (!normalized) {
+    return false
+  }
+  return (isDirectory ? index.directories : index.files).has(normalized)
+}
+
 export function buildRoCrateEntityPathIndex(
   crate: Record<string, any> | undefined,
 ): RoCratePathIndex {
@@ -63,11 +75,11 @@ function deriveRelativePathFromEntityId(
     candidate = candidate.slice(2)
   }
 
-  const path = normalizeRelativePath(candidate)
+  const path = normalizeRoCrateRelativePath(candidate)
   return path || isDirectory ? { path, isDirectory } : undefined
 }
 
-function normalizeRelativePath(path: string): string {
+export function normalizeRoCrateRelativePath(path: string): string {
   let normalized = path.replace(/\\/g, '/').trim()
   while (normalized.startsWith('/')) {
     normalized = normalized.slice(1)

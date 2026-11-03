@@ -5,7 +5,7 @@
 // ******************************************************************************************
 
 import { expect } from 'chai'
-import { buildRoCrateEntityPathIndex } from './ro-crate-path-index'
+import { buildRoCrateEntityPathIndex, hasRoCrateEntityPath } from './ro-crate-path-index'
 
 describe('RO-Crate entity path index', () => {
   it('keeps local paths when the crate also contains remote entity IDs', () => {
@@ -29,5 +29,28 @@ describe('RO-Crate entity path index', () => {
 
     expect(index.files.size).to.equal(0)
     expect(index.directories.size).to.equal(0)
+  })
+
+  it('distinguishes files with the same basename by their workspace-relative path', () => {
+    const index = buildRoCrateEntityPathIndex({
+      '@graph': [
+        {
+          '@id': 'measurements/results.csv',
+          '@type': 'File',
+          name: 'results.csv',
+        },
+      ],
+    })
+
+    expect(hasRoCrateEntityPath(index, 'measurements/results.csv')).to.equal(true)
+    expect(hasRoCrateEntityPath(index, 'analysis/results.csv')).to.equal(false)
+  })
+
+  it('recognizes a described file from its @id without requiring a name', () => {
+    const index = buildRoCrateEntityPathIndex({
+      '@graph': [{ '@id': './data/results.csv', '@type': 'File' }],
+    })
+
+    expect(hasRoCrateEntityPath(index, 'data/results.csv')).to.equal(true)
   })
 })
