@@ -775,6 +775,9 @@ export class FileNavigatorWidget extends AbstractNavigatorTreeWidget {
     try {
       allFileUris = await this.fileSearchService.find('', {
         rootUris: [rootUri.toString()],
+        // RO-Crate omission is controlled by .rockit/ignored.txt. Git ignore rules
+        // must not hide otherwise undescribed workspace files from highlighting.
+        useGitIgnore: false,
       })
     } catch (error) {
       console.warn('Failed to refresh orphan file highlights:', error)
