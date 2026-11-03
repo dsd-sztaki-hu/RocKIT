@@ -88,4 +88,50 @@ describe('DataRepositoryConfigDialog', () => {
 
     act(() => dialog.reactRoot.unmount())
   })
+
+  it('delegates authentication UI to a provider-managed connection', async () => {
+    const executeForRepository = jest.fn().mockResolvedValue({
+      authenticated: true,
+      accountLabel: 'Ada Researcher',
+    })
+    const dialog = new DataRepositoryConfigDialog(
+      { ...repository, providerId: 'rohub', apiKey: undefined },
+      [{
+        id: 'rohub',
+        displayName: 'ROHub',
+        extensionId: 'SZTAKI-DSD.rohub-repository-provider',
+        protocolVersion: '1.0',
+        operations: {
+          validate: 'rockit.rohub.validate',
+          authenticate: 'rockit.rohub.authenticate',
+          authenticationStatus: 'rockit.rohub.authenticationStatus',
+          disconnect: 'rockit.rohub.disconnect',
+        },
+        connection: {
+          authentication: 'provider',
+          authenticationLabel: 'ROHub account',
+          authenticationDescription: 'Sign in through ROHub Keycloak.',
+        },
+      }],
+      { executeForRepository } as any,
+    ) as any
+
+    act(() => dialog.render())
+    expect(dialog.contentNode.textContent).toContain('ROHub account')
+    expect(dialog.contentNode.textContent).toContain('Sign in through ROHub Keycloak.')
+    expect(dialog.contentNode.textContent).not.toContain('API Token')
+
+    await act(async () => dialog.handleAuthenticate())
+
+    expect(executeForRepository).toHaveBeenCalledWith(
+      expect.objectContaining({ providerId: 'rohub' }),
+      'authenticate',
+      expect.objectContaining({ repository: expect.objectContaining({ providerId: 'rohub' }) }),
+    )
+    expect(dialog.contentNode.textContent).toContain('Signed in as Ada Researcher')
+    expect(dialog.contentNode.textContent).toContain('Reconnect')
+    expect(dialog.contentNode.textContent).toContain('Sign out')
+
+    act(() => dialog.reactRoot.unmount())
+  })
 })

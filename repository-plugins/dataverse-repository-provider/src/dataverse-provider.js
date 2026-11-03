@@ -217,7 +217,7 @@ async function activateDataverseProvider(
       placeholder: 'https://demo.dataverse.org/dataset.xhtml?persistentId=doi:...',
       fieldLabel: 'Dataset PID or URL',
     },
-    connection: { requiresApiKey: true },
+    connection: { authentication: 'apiKey', requiresApiKey: true },
   })
 }
 

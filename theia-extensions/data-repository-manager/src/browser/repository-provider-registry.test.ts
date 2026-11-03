@@ -60,7 +60,7 @@ describe('RepositoryProviderRegistry', () => {
         placeholder: 'https://example.org/records/123',
         fieldLabel: 'Record URL',
       },
-      connection: { requiresApiKey: true },
+      connection: { authentication: 'apiKey', requiresApiKey: true },
     }
 
     registry.register(provider)
@@ -71,6 +71,40 @@ describe('RepositoryProviderRegistry', () => {
       'Import Test Record',
     )
     expect(registry.get('test-repository')?.connection?.requiresApiKey).toBe(true)
+    expect(registry.get('test-repository')?.connection?.authentication).toBe('apiKey')
+  })
+
+  it('accepts provider-managed authentication with authentication commands', () => {
+    const registry = new RepositoryProviderRegistry()
+    registry.register({
+      ...testProvider(),
+      operations: {
+        validate: 'rockit.testRepository.validate',
+        authenticate: 'rockit.testRepository.authenticate',
+        authenticationStatus: 'rockit.testRepository.authenticationStatus',
+        disconnect: 'rockit.testRepository.disconnect',
+      },
+      connection: {
+        authentication: 'provider',
+        authenticationLabel: 'Test account',
+        authenticationDescription: 'Sign in through the test identity provider.',
+      },
+    })
+
+    expect(registry.get('test-repository')?.connection).toEqual({
+      authentication: 'provider',
+      authenticationLabel: 'Test account',
+      authenticationDescription: 'Sign in through the test identity provider.',
+    })
+  })
+
+  it('requires provider-managed authentication commands', () => {
+    const registry = new RepositoryProviderRegistry()
+
+    expect(() => registry.register({
+      ...testProvider(),
+      connection: { authentication: 'provider' },
+    })).toThrow("does not implement both 'authenticate' and 'authenticationStatus'")
   })
 
   it('rejects import input descriptors without a matching import operation', () => {

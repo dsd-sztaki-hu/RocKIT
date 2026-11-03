@@ -206,7 +206,7 @@ async function activateArpProvider(
       placeholder: 'https://repo.researchdata.hu/dataset.xhtml?persistentId=hdl:...',
       fieldLabel: 'Dataset PID or URL',
     },
-    connection: { requiresApiKey: true },
+    connection: { authentication: 'apiKey', requiresApiKey: true },
   })
 }
 

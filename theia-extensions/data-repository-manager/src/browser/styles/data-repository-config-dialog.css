@@ -152,6 +152,35 @@
     background-color: var(--theia-button-hoverBackground);
 }
 
+.data-repo-config__provider-authentication {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 10px;
+    border: 1px solid var(--theia-input-border, #ccc);
+    border-radius: 2px;
+    background-color: var(--theia-input-background);
+}
+
+.data-repo-config__provider-authentication-details {
+    flex: 1;
+    min-width: 0;
+}
+
+.data-repo-config__authentication-status {
+    margin-top: 5px;
+    font-size: var(--theia-ui-font-size0);
+    font-weight: 600;
+}
+
+.data-repo-config__authentication-status--connected {
+    color: var(--theia-testing-iconPassed, #2e7d32);
+}
+
+.data-repo-config__authentication-status--disconnected {
+    color: var(--theia-descriptionForeground);
+}
+
 /* Footer */
 .data-repo-config__footer {
     display: flex;

@@ -99,7 +99,7 @@ describe('Dataverse provider command boundary', () => {
           placeholder: 'https://demo.dataverse.org/dataset.xhtml?persistentId=doi:...',
           fieldLabel: 'Dataset PID or URL',
         },
-        connection: { requiresApiKey: true },
+        connection: { authentication: 'apiKey', requiresApiKey: true },
       },
     ])
     assert.deepEqual(await commands.get(VALIDATE_COMMAND)({ repository }), {

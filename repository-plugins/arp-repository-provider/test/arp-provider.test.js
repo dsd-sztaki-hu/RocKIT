@@ -88,7 +88,7 @@ describe('ARP provider command boundary', () => {
         placeholder: 'https://repo.researchdata.hu/dataset.xhtml?persistentId=hdl:...',
         fieldLabel: 'Dataset PID or URL',
       },
-      connection: { requiresApiKey: true },
+      connection: { authentication: 'apiKey', requiresApiKey: true },
     }])
     assert.deepEqual(await commands.get(VALIDATE_COMMAND)({ repository }), { valid: true })
     assert.deepEqual(await commands.get(METADATA_LANGUAGES_COMMAND)({ repository, collectionId: 'root' }),

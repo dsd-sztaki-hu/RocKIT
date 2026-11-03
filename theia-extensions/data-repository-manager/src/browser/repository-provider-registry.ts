@@ -46,6 +46,9 @@ export interface RepositoryRequiredMetadataPrompt {
 }
 
 export type RepositoryOperation =
+  | 'authenticate'
+  | 'authenticationStatus'
+  | 'disconnect'
   | 'import'
   | 'create'
   | 'update'
@@ -72,7 +75,25 @@ export interface RepositoryProviderImportInput {
 }
 
 export interface RepositoryProviderConnection {
+  /**
+   * Authentication UI and credential ownership for this provider.
+   *
+   * `apiKey` keeps the existing RocKIT-managed secret field. `provider`
+   * delegates sign-in, status, token refresh, and sign-out to provider
+   * commands. `none` is intended for repositories that need no credentials.
+   * When omitted, the legacy `requiresApiKey` flag determines the mode.
+   */
+  authentication?: 'none' | 'apiKey' | 'provider'
+  /** @deprecated Use `authentication: 'apiKey'` instead. */
   requiresApiKey?: boolean
+  authenticationLabel?: string
+  authenticationDescription?: string
+}
+
+export interface RepositoryAuthenticationResult {
+  authenticated: boolean
+  accountLabel?: string
+  expirationDate?: string
 }
 
 /** Provider-neutral location in which a repository can create a dataset. */
@@ -174,6 +195,9 @@ export class RepositoryProviderRegistry {
     }
 
     const operationNames: RepositoryOperation[] = [
+      'authenticate',
+      'authenticationStatus',
+      'disconnect',
       'import',
       'create',
       'update',
@@ -223,11 +247,33 @@ export class RepositoryProviderRegistry {
     if (
       provider.connection &&
       (typeof provider.connection !== 'object' ||
+        (provider.connection.authentication !== undefined &&
+          !['none', 'apiKey', 'provider'].includes(provider.connection.authentication)) ||
         (provider.connection.requiresApiKey !== undefined &&
-          typeof provider.connection.requiresApiKey !== 'boolean'))
+          typeof provider.connection.requiresApiKey !== 'boolean') ||
+        (provider.connection.authenticationLabel !== undefined &&
+          typeof provider.connection.authenticationLabel !== 'string') ||
+        (provider.connection.authenticationDescription !== undefined &&
+          typeof provider.connection.authenticationDescription !== 'string'))
     ) {
       throw new Error(
         `Repository provider '${provider.id}' has an invalid connection descriptor.`,
+      )
+    }
+    if (
+      provider.connection?.authentication === 'provider' &&
+      (!provider.operations.authenticate || !provider.operations.authenticationStatus)
+    ) {
+      throw new Error(
+        `Repository provider '${provider.id}' uses provider-managed authentication but does not implement both 'authenticate' and 'authenticationStatus'.`,
+      )
+    }
+    if (
+      provider.connection?.authentication === 'none' &&
+      provider.connection.requiresApiKey
+    ) {
+      throw new Error(
+        `Repository provider '${provider.id}' cannot require an API key when authentication is 'none'.`,
       )
     }
   }

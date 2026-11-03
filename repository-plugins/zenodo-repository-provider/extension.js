@@ -222,6 +222,7 @@ async function activate(context) {
       fieldLabel: 'Zenodo Upload URL',
     },
     connection: {
+      authentication: 'apiKey',
       requiresApiKey: true,
     },
   })
