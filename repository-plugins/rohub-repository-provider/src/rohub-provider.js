@@ -1,0 +1,85 @@
+// ******************************************************************************************
+// Copyright (C) 2025-2026 SZTAKI, Department of Distributed Systems (https://dsd.sztaki.hu).
+//
+// SPDX-License-Identifier: Apache-2.0
+// ******************************************************************************************
+
+const { RohubAuthenticationService } = require('./rohub-authentication')
+const { RohubClient } = require('./rohub-client')
+
+const PROVIDER_ID = 'rohub'
+const REGISTER_COMMAND = 'rockit.repositories.registerProvider'
+const UNREGISTER_COMMAND = 'rockit.repositories.unregisterProvider'
+const AUTHENTICATE_COMMAND = 'rockit.rohub.authenticate'
+const AUTHENTICATION_STATUS_COMMAND = 'rockit.rohub.authenticationStatus'
+const DISCONNECT_COMMAND = 'rockit.rohub.disconnect'
+const VALIDATE_COMMAND = 'rockit.rohub.validate'
+
+let registeredExtensionId
+
+async function activateRohubProvider(vscode, context, overrides = {}) {
+  registeredExtensionId = context.extension.id
+  const authentication = overrides.authenticationService ||
+    new RohubAuthenticationService({ vscode, context })
+  const clientFactory = overrides.clientFactory ||
+    ((repository) => new RohubClient({ baseUrl: repository.baseUrl }))
+
+  context.subscriptions.push(
+    vscode.commands.registerCommand(AUTHENTICATE_COMMAND, input =>
+      authentication.authenticate(input),
+    ),
+    vscode.commands.registerCommand(AUTHENTICATION_STATUS_COMMAND, input =>
+      authentication.status(input),
+    ),
+    vscode.commands.registerCommand(DISCONNECT_COMMAND, input =>
+      authentication.disconnect(input),
+    ),
+    vscode.commands.registerCommand(VALIDATE_COMMAND, async input => {
+      const repository = input?.repository
+      if (!repository) throw new Error('ROHub connection validation requires a repository.')
+      const accessToken = await authentication.accessToken(input)
+      const profile = await clientFactory(repository).whoAmI(accessToken)
+      const status = await authentication.status(input)
+      return {
+        valid: true,
+        userName: profile?.username || profile?.email || profile?.display_name,
+        accountLabel: status.accountLabel,
+        expirationDate: status.expirationDate,
+      }
+    }),
+  )
+
+  await vscode.commands.executeCommand(REGISTER_COMMAND, {
+    id: PROVIDER_ID,
+    displayName: 'ROHub',
+    extensionId: registeredExtensionId,
+    protocolVersion: '1.0',
+    operations: {
+      authenticate: AUTHENTICATE_COMMAND,
+      authenticationStatus: AUTHENTICATION_STATUS_COMMAND,
+      disconnect: DISCONNECT_COMMAND,
+      validate: VALIDATE_COMMAND,
+    },
+    connection: {
+      authentication: 'provider',
+      authenticationLabel: 'ROHub account',
+      authenticationDescription: 'Sign in with your ROHub email or username. RocKIT stores the resulting Keycloak tokens securely.',
+    },
+  })
+}
+
+async function deactivateRohubProvider(vscode) {
+  if (!registeredExtensionId) return
+  await vscode.commands.executeCommand(UNREGISTER_COMMAND, PROVIDER_ID, registeredExtensionId)
+  registeredExtensionId = undefined
+}
+
+module.exports = {
+  AUTHENTICATE_COMMAND,
+  AUTHENTICATION_STATUS_COMMAND,
+  DISCONNECT_COMMAND,
+  PROVIDER_ID,
+  VALIDATE_COMMAND,
+  activateRohubProvider,
+  deactivateRohubProvider,
+}

@@ -15,6 +15,7 @@ export const RepositoryProviderCommands = {
   EXECUTE: 'rockit.repositories.executeOperation',
   REPORT_PROGRESS: 'rockit.repositories.reportProgress',
   PROMPT_REQUIRED_METADATA: 'rockit.repositories.promptRequiredMetadata',
+  PROMPT_CREDENTIALS: 'rockit.repositories.promptCredentials',
   CHECKPOINT_CREATE_EXPORT: 'rockit.repositories.checkpointCreateExport',
   CHECKPOINT_UPDATE_EXPORT: 'rockit.repositories.checkpointUpdateExport',
   CHECKPOINT_SYNC_EXPORT: 'rockit.repositories.checkpointSyncExport',
@@ -43,6 +44,23 @@ export interface RepositoryRequiredMetadataPrompt {
   description?: string
   acceptLabel?: string
   fields: RepositoryMetadataPromptField[]
+}
+
+export interface RepositoryCredentialPromptField {
+  id: string
+  label: string
+  type: 'text' | 'password'
+  description?: string
+  placeholder?: string
+  required?: boolean
+}
+
+export interface RepositoryCredentialPrompt {
+  kind: 'credentials'
+  title: string
+  description?: string
+  acceptLabel?: string
+  fields: RepositoryCredentialPromptField[]
 }
 
 export type RepositoryOperation =
@@ -94,6 +112,7 @@ export interface RepositoryAuthenticationResult {
   authenticated: boolean
   accountLabel?: string
   expirationDate?: string
+  refreshExpirationDate?: string
 }
 
 /** Provider-neutral location in which a repository can create a dataset. */

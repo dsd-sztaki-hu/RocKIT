@@ -14,12 +14,14 @@ import { DATA_REPOSITORY_MANAGER_WIDGET_ID, DATA_REPOSITORY_MANAGER_LABEL, DataR
 import { nls } from '@theia/core/lib/common/nls';
 import {
     RepositoryProviderCommands,
+    RepositoryCredentialPrompt,
     RepositoryRequiredMetadataPrompt,
     RepositoryProviderRegistration,
     RepositoryProviderRegistry
 } from './repository-provider-registry';
 import { RepositoryProviderService } from './repository-provider-service';
 import { RepositoryRequiredMetadataDialog } from './components/repository-required-metadata-dialog';
+import { RepositoryCredentialsDialog } from './components/repository-credentials-dialog';
 import { ArpProviderCreateCheckpoint, ArpProviderSyncCheckpoint, ArpProviderUpdateCheckpoint, ArpRoCrateExportService } from './services/arp-ro-crate-export-service';
 import { DataverseProviderCreateCheckpoint, DataverseProviderSyncCheckpoint, DataverseProviderUpdateCheckpoint, NativeDataverseExportService } from './services/native-dataverse-export-service';
 
@@ -126,6 +128,15 @@ export class DataRepositoryManagerContribution implements CommandContribution, M
                     throw new Error(`Unsupported repository metadata prompt '${String(prompt?.kind)}'.`);
                 }
                 return this.repositoryProviderService.withUserInput(() => new RepositoryRequiredMetadataDialog(prompt).open());
+            }
+        });
+
+        commands.registerCommand({ id: RepositoryProviderCommands.PROMPT_CREDENTIALS }, {
+            execute: async (prompt: RepositoryCredentialPrompt) => {
+                if (prompt?.kind !== 'credentials') {
+                    throw new Error(`Unsupported repository credentials prompt '${String(prompt?.kind)}'.`);
+                }
+                return this.repositoryProviderService.withUserInput(() => new RepositoryCredentialsDialog(prompt).open());
             }
         });
 

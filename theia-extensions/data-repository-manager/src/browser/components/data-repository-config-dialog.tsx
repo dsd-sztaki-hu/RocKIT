@@ -573,9 +573,17 @@ export class DataRepositoryConfigDialog extends AbstractDialog<DataRepositoryCon
                                             )
                                             : nls.localize('rockit/dataRepository/notSignedIn', 'Not signed in')}
                                     </div>}
+                                    {this.authenticationResult?.authenticated && <div
+                                        className="data-repo-config__authentication-refresh-note"
+                                    >
+                                        {nls.localize(
+                                            'rockit/dataRepository/accessTokenAutomaticRefresh',
+                                            'RocKIT refreshes the access token automatically.',
+                                        )}
+                                    </div>}
                                 </div>
                                 <button
-                                    className="theia-button secondary data-repo-config__change-btn"
+                                    className="theia-button data-repo-config__change-btn data-repo-config__auth-btn data-repo-config__auth-btn--connect"
                                     disabled={this.isTesting || this.isAuthenticating}
                                     onClick={() => void this.handleAuthenticate()}
                                 >
@@ -586,7 +594,7 @@ export class DataRepositoryConfigDialog extends AbstractDialog<DataRepositoryCon
                                             : nls.localize('rockit/dataRepository/signIn', 'Sign in')}
                                 </button>
                                 {this.authenticationResult?.authenticated && selectedProvider.operations.disconnect && <button
-                                    className="theia-button secondary data-repo-config__change-btn"
+                                    className="theia-button data-repo-config__change-btn data-repo-config__auth-btn data-repo-config__auth-btn--disconnect"
                                     disabled={this.isTesting || this.isAuthenticating}
                                     onClick={() => void this.handleDisconnect()}
                                 >

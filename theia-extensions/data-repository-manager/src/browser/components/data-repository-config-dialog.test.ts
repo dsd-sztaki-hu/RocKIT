@@ -93,6 +93,8 @@ describe('DataRepositoryConfigDialog', () => {
     const executeForRepository = jest.fn().mockResolvedValue({
       authenticated: true,
       accountLabel: 'Ada Researcher',
+      expirationDate: '2026-11-03T12:00:00.000Z',
+      refreshExpirationDate: '2026-11-03T12:30:00.000Z',
     })
     const dialog = new DataRepositoryConfigDialog(
       { ...repository, providerId: 'rohub', apiKey: undefined },
@@ -129,8 +131,15 @@ describe('DataRepositoryConfigDialog', () => {
       expect.objectContaining({ repository: expect.objectContaining({ providerId: 'rohub' }) }),
     )
     expect(dialog.contentNode.textContent).toContain('Signed in as Ada Researcher')
+    expect(dialog.contentNode.textContent).toContain(
+      'RocKIT refreshes the access token automatically.',
+    )
+    expect(dialog.contentNode.textContent).not.toContain('Access token expires')
+    expect(dialog.contentNode.textContent).not.toContain('Sign-in session can refresh until')
     expect(dialog.contentNode.textContent).toContain('Reconnect')
     expect(dialog.contentNode.textContent).toContain('Sign out')
+    expect(dialog.contentNode.querySelector('.data-repo-config__auth-btn--connect')).not.toBeNull()
+    expect(dialog.contentNode.querySelector('.data-repo-config__auth-btn--disconnect')).not.toBeNull()
 
     act(() => dialog.reactRoot.unmount())
   })

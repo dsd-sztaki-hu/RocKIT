@@ -1,0 +1,65 @@
+{
+  "name": "rohub-repository-provider",
+  "displayName": "RocKIT ROHub Repository Provider",
+  "description": "ROHub repository provider for RocKIT.",
+  "version": "0.1.0",
+  "publisher": "SZTAKI-DSD",
+  "license": "Apache-2.0",
+  "private": true,
+  "homepage": "https://dsd-sztaki-hu.github.io/RocKIT/",
+  "author": {
+    "name": "SZTAKI, Department of Distributed Systems",
+    "url": "https://dsd.sztaki.hu"
+  },
+  "keywords": [
+    "ro-crate",
+    "research-data",
+    "repository",
+    "rohub",
+    "rockit"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/dsd-sztaki-hu/RocKIT.git",
+    "directory": "repository-plugins/rohub-repository-provider"
+  },
+  "files": [
+    "extension.js",
+    "src/**",
+    "README.md"
+  ],
+  "engines": {
+    "vscode": "^1.95.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "main": "./extension.js",
+  "contributes": {
+    "configuration": {
+      "title": "RocKIT ROHub Repository Provider",
+      "properties": {
+        "rockit.rohub.keycloakTokenUrl": {
+          "type": "string",
+          "default": "https://login.rohub.org/auth/realms/rohub/protocol/openid-connect/token",
+          "description": "ROHub Keycloak OpenID Connect token endpoint."
+        },
+        "rockit.rohub.keycloakClientId": {
+          "type": "string",
+          "default": "rohub2020-public-cli",
+          "description": "Public Keycloak client used to authenticate with ROHub."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "package:vsix": "vsce package --no-dependencies --skip-license",
+    "test": "jest --runInBand"
+  },
+  "devDependencies": {
+    "jest": "^29.5.0"
+  }
+}
