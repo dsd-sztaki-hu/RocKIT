@@ -463,7 +463,7 @@ export class PackageRoCrateCommandContribution implements CommandContribution {
   }
 
   protected isAllowedScheme(scheme: string): boolean {
-    return ['file', 'workspace', 'user-storage'].includes(scheme)
+    return ['file', 'gdrive', 'workspace', 'user-storage'].includes(scheme)
   }
 
   protected async addMetadataReferencedFilesToZip(
@@ -670,7 +670,7 @@ export class PackageRoCrateCommandContribution implements CommandContribution {
     if (!trimmed) {
       return undefined
     }
-    if (/^file:\/\//i.test(trimmed)) {
+    if (/^(?:file|gdrive):\/\//i.test(trimmed)) {
       return new URI(trimmed)
     }
     if (

@@ -7,6 +7,12 @@
 module.exports = {
   preset: 'ts-jest',
   testEnvironment: 'node',
+  setupFiles: ['<rootDir>/configs/jest-setup.js'],
   roots: ['<rootDir>/test'],
   moduleFileExtensions: ['ts', 'js'],
+  moduleNameMapper: {
+    '\\.(css)$': '<rootDir>/configs/style-mock.js',
+    '^vscode-languageserver-types': require.resolve('vscode-languageserver-types'),
+    '^msgpackr': require.resolve('msgpackr'),
+  },
 }

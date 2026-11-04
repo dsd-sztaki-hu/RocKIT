@@ -42,6 +42,14 @@ export const OpenGoogleDriveFolderCommand: Command = {
   ),
 }
 
+export const AddGoogleDriveDataSourceCommand: Command = {
+  id: 'data-sources.add.google-drive-folder',
+  label: nls.localize(
+    'rockit/dataSources/addGoogleDriveDataSource',
+    'Add Google Drive Folder as Data Source…',
+  ),
+}
+
 export const SwitchGoogleDriveAccountCommand: Command = {
   id: 'data-sources.google-drive.switch-account',
   label: nls.localize(
@@ -65,6 +73,12 @@ interface GoogleDriveFolderPick extends QuickPickItem {
   folder?: GoogleDriveFolder
 }
 
+interface DataSourceTypePick extends QuickPickItem {
+  sourceType: 'local' | 'google-drive'
+}
+
+type GoogleDriveFolderPurpose = 'workspace' | 'data-source'
+
 @injectable()
 export class DataSourcesContribution implements CommandContribution, MenuContribution {
   @inject(FileDialogService) protected readonly fileDialogService: FileDialogService
@@ -79,30 +93,11 @@ export class DataSourcesContribution implements CommandContribution, MenuContrib
 
   registerCommands(registry: CommandRegistry): void {
     registry.registerCommand(AddDataSourceCommand, {
-      execute: async () => {
-        const uri = await this.fileDialogService.showOpenDialog({
-          title: nls.localize(
-            'rockit/fileExplorer/selectDataSource',
-            'Select a folder to add as a data source',
-          ),
-          canSelectFolders: true,
-          canSelectFiles: false,
-          canSelectMany: false,
-        })
+      execute: () => this.addDataSource(),
+    })
 
-        if (!uri) {
-          return
-        }
-
-        await this.dataSourceService.add(uri)
-        this.messageService.info(
-          nls.localize(
-            'rockit/fileExplorer/dataSourceAdded',
-            'Added data source: {0}',
-            uri.path.toString(),
-          ),
-        )
-      },
+    registry.registerCommand(AddGoogleDriveDataSourceCommand, {
+      execute: () => this.addGoogleDriveDataSource(),
     })
 
     registry.registerCommand(OpenGoogleDriveFolderCommand, {
@@ -135,6 +130,11 @@ export class DataSourcesContribution implements CommandContribution, MenuContrib
       { sortString: '7.6' },
     )
     menus.registerMenuAction(GOOGLE_DRIVE_FILE_MENU, {
+      commandId: AddGoogleDriveDataSourceCommand.id,
+      label: AddGoogleDriveDataSourceCommand.label,
+      order: '0',
+    })
+    menus.registerMenuAction(GOOGLE_DRIVE_FILE_MENU, {
       commandId: SwitchGoogleDriveAccountCommand.id,
       label: SwitchGoogleDriveAccountCommand.label,
       order: '1',
@@ -144,6 +144,104 @@ export class DataSourcesContribution implements CommandContribution, MenuContrib
       label: DisconnectGoogleDriveCommand.label,
       order: '2',
     })
+  }
+
+  protected async addDataSource(): Promise<void> {
+    const picked = await this.quickInputService.pick<DataSourceTypePick>(
+      [
+        {
+          label: nls.localize(
+            'rockit/dataSources/localFolderDataSource',
+            '$(folder) Local folder',
+          ),
+          description: nls.localize(
+            'rockit/dataSources/localFolderDataSourceDescription',
+            'Browse this computer',
+          ),
+          sourceType: 'local',
+        },
+        {
+          label: nls.localize(
+            'rockit/dataSources/googleDriveFolderDataSource',
+            '$(cloud) Google Drive folder',
+          ),
+          description: nls.localize(
+            'rockit/dataSources/googleDriveFolderDataSourceDescription',
+            'Browse connected Google Drive',
+          ),
+          sourceType: 'google-drive',
+        },
+      ],
+      {
+        title: nls.localize(
+          'rockit/dataSources/chooseDataSourceType',
+          'Choose a data source',
+        ),
+        matchOnDescription: true,
+      },
+    )
+
+    if (picked?.sourceType === 'local') {
+      await this.addLocalDataSource()
+    } else if (picked?.sourceType === 'google-drive') {
+      await this.addGoogleDriveDataSource()
+    }
+  }
+
+  protected async addLocalDataSource(): Promise<void> {
+    const uri = await this.fileDialogService.showOpenDialog({
+      title: nls.localize(
+        'rockit/fileExplorer/selectDataSource',
+        'Select a folder to add as a data source',
+      ),
+      canSelectFolders: true,
+      canSelectFiles: false,
+      canSelectMany: false,
+    })
+
+    if (!uri) {
+      return
+    }
+
+    await this.dataSourceService.add(uri)
+    this.messageService.info(
+      nls.localize(
+        'rockit/fileExplorer/dataSourceAdded',
+        'Added data source: {0}',
+        uri.path.toString(),
+      ),
+    )
+  }
+
+  protected async addGoogleDriveDataSource(): Promise<void> {
+    try {
+      const authorization = await this.googleDriveAuthService.connect()
+      const folder = await this.pickGoogleDriveFolder('data-source')
+      if (!folder) {
+        await this.googleDriveAuthService.cancelAuthorization(authorization)
+        return
+      }
+
+      const sourceUri = await this.googleDriveAuthService.getFolderWorkspaceUri(folder)
+      await this.dataSourceService.add(sourceUri)
+      this.messageService.info(
+        nls.localize(
+          'rockit/dataSources/googleDriveDataSourceAdded',
+          'Added Google Drive data source: {0}',
+          folder.name,
+        ),
+      )
+    } catch (error) {
+      console.error('Could not add Google Drive data source:', error)
+      const detail = error instanceof Error ? ` ${error.message}` : ''
+      this.messageService.error(
+        nls.localize(
+          'rockit/dataSources/googleDriveDataSourceFailed',
+          'Could not add Google Drive data source.{0}',
+          detail,
+        ),
+      )
+    }
   }
 
   protected async openGoogleDriveFolder(
@@ -162,7 +260,7 @@ export class DataSourcesContribution implements CommandContribution, MenuContrib
         )
       }
       const authorization = await authorizationPromise
-      const folder = await this.pickGoogleDriveFolder()
+      const folder = await this.pickGoogleDriveFolder('workspace')
       if (!folder) {
         await this.googleDriveAuthService.cancelAuthorization(authorization)
         if (forceAccountSelection) {
@@ -258,7 +356,9 @@ export class DataSourcesContribution implements CommandContribution, MenuContrib
     )
   }
 
-  protected async pickGoogleDriveFolder(): Promise<GoogleDriveFolder | undefined> {
+  protected async pickGoogleDriveFolder(
+    purpose: GoogleDriveFolderPurpose,
+  ): Promise<GoogleDriveFolder | undefined> {
     const stack: GoogleDriveFolder[] = [{ id: 'root', name: 'My Drive' }]
 
     while (stack.length > 0) {
@@ -280,8 +380,12 @@ export class DataSourcesContribution implements CommandContribution, MenuContrib
       const picks: GoogleDriveFolderPick[] = [
         {
           label: nls.localize(
-            'rockit/dataSources/googleDriveOpenCurrentFolder',
-            '$(check) Open “{0}” as RO-Crate',
+            purpose === 'workspace'
+              ? 'rockit/dataSources/googleDriveOpenCurrentFolder'
+              : 'rockit/dataSources/googleDriveAddCurrentFolder',
+            purpose === 'workspace'
+              ? '$(check) Open “{0}” as RO-Crate'
+              : '$(add) Add “{0}” as data source',
             current.name,
           ),
           action: 'open',

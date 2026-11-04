@@ -15,6 +15,10 @@ const {
   repairMissingRoCrateEntityNames,
 } = require('../lib/common/ro-crate-entity-name')
 const { serializeJsonObject } = require('../lib/browser/utf8-text-file')
+const {
+  collectRoCrateExportFileReferences,
+  isLocalFileReference,
+} = require('../lib/common/ro-crate-export-file-references')
 
 async function main() {
   const files = new Map([
@@ -189,6 +193,24 @@ async function main() {
   assert.equal(
     Array.from(serializeJsonObject({ '@graph': [] })).join(''),
     '{\n  "@graph": []\n}\n',
+  )
+
+  const driveFileId = 'gdrive://drive/folder-id/Source/data.csv'
+  assert.equal(isLocalFileReference(driveFileId), true)
+  const driveReferences = collectRoCrateExportFileReferences({
+      '@graph': [
+        {
+          '@id': driveFileId,
+          '@type': 'File',
+          name: 'data.csv',
+        },
+      ],
+    })
+  assert.equal(driveReferences.length, 1)
+  assert.deepEqual(
+    driveReferences[0].sources.find((source) => source.value === driveFileId),
+    { kind: 'local', value: driveFileId },
+    'Google Drive file entities are treated as readable external sources',
   )
 
   console.log('rockit-common default RO-Crate test passed')

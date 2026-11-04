@@ -3,10 +3,12 @@
 Provides RocKIT data source registration and Google Drive RO-Crate workspaces
 for Theia extensions.
 
-The extension contributes an "Add New Data Source" command and stores selected
-folder URIs in Theia workspace storage so other RocKIT extensions can access the
-configured data source roots. Google Drive folders are mounted through the
-`gdrive:` virtual filesystem and are not downloaded eagerly.
+The extension contributes an "Add New Data Source" command for local and Google
+Drive folders and stores selected folder URIs in Theia workspace storage so
+other RocKIT extensions can access the configured data source roots. Google
+Drive folders are mounted through the `gdrive:` virtual filesystem and are not
+downloaded eagerly. Files and recursively expanded folders can be dragged from
+these sources into the structure of an already open RO-Crate.
 
 ## Google OAuth development configuration
 

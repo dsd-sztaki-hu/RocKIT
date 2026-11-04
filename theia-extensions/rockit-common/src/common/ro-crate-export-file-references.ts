@@ -146,6 +146,7 @@ export function isLocalFileReference(value: string): boolean {
   const trimmed = value.trim()
   return (
     /^file:\/\//i.test(trimmed) ||
+    /^gdrive:\/\//i.test(trimmed) ||
     /^[a-zA-Z]:[\\/]/.test(trimmed) ||
     /^[/\\]{2}[^/\\]/.test(trimmed) ||
     /^\/[^/]/.test(trimmed)
