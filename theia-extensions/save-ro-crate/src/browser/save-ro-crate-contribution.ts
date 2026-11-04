@@ -19,6 +19,7 @@ import { inject, injectable } from '@theia/core/shared/inversify'
 import { FileService } from '@theia/filesystem/lib/browser/file-service'
 import { WorkspaceService } from '@theia/workspace/lib/browser'
 import { AppStateService } from 'app-state/lib/browser/state/app-state-service'
+import { GOOGLE_DRIVE_REMOTE_RELOADED_MARKER } from 'data-sources/lib/common/google-drive-oauth-protocol'
 import { withDefaultIgnoredEntries, writeUtf8TextFile } from 'rockit-common/lib/browser'
 import { RoCratePersistenceService } from './ro-crate-persistence-service'
 import {
@@ -27,6 +28,7 @@ import {
 } from 'rockit-common/lib/common/ro-crate-technical-files'
 import { EditorWidget } from '@theia/editor/lib/browser'
 import { SaveableService } from '@theia/core/lib/browser/saveable-service'
+import { isGoogleDriveWorkspace } from './save-destination'
 
 // Make sure this string matches exactly what is defined in your EditorWidget
 const RO_CRATE_EDITOR_ID = 'rocrate-editor-widget'
@@ -119,6 +121,7 @@ export class SaveRoCrateContribution implements CommandContribution, MenuContrib
     if (!roots || roots.length === 0) return
 
     const rootUri = roots[0].resource
+    const isGoogleDrive = isGoogleDriveWorkspace(rootUri)
     const crateData = this.appStateService.roCrate
     const ignoredEntries = this.appStateService.ignoreList
 
@@ -133,25 +136,43 @@ export class SaveRoCrateContribution implements CommandContribution, MenuContrib
 
       if (crateData && Array.isArray(ignoredEntries)) {
         await this.messageService.info(
-          nls.localize(
-            'rockit/saveRoCrate/savedAll',
-            'RO-Crate, HTML preview, and ignored rules saved!',
-          ),
+          isGoogleDrive
+            ? nls.localize(
+                'rockit/saveRoCrate/savedAllGoogleDrive',
+                'RO-Crate, HTML preview, and ignored rules saved to Google Drive.',
+              )
+            : nls.localize(
+                'rockit/saveRoCrate/savedAll',
+                'RO-Crate, HTML preview, and ignored rules saved!',
+              ),
           {
             timeout: 3000,
           },
         )
       } else if (crateData) {
         await this.messageService.info(
-          nls.localize(
-            'rockit/saveRoCrate/savedCrate',
-            'RO-Crate and HTML preview file saved!',
-          ),
+          isGoogleDrive
+            ? nls.localize(
+                'rockit/saveRoCrate/savedCrateGoogleDrive',
+                'RO-Crate and HTML preview saved to Google Drive.',
+              )
+            : nls.localize(
+                'rockit/saveRoCrate/savedCrate',
+                'RO-Crate and HTML preview file saved!',
+              ),
           { timeout: 3000 },
         )
       } else if (Array.isArray(ignoredEntries)) {
         await this.messageService.info(
-          nls.localize('rockit/saveRoCrate/savedIgnored', 'Ignored rules saved!'),
+          isGoogleDrive
+            ? nls.localize(
+                'rockit/saveRoCrate/savedIgnoredGoogleDrive',
+                'Ignored rules saved to Google Drive.',
+              )
+            : nls.localize(
+                'rockit/saveRoCrate/savedIgnored',
+                'Ignored rules saved!',
+              ),
           { timeout: 3000 },
         )
       }
@@ -161,8 +182,31 @@ export class SaveRoCrateContribution implements CommandContribution, MenuContrib
         this.appStateService.dirty = false
       }
     } catch (error) {
+      if (
+        isGoogleDrive &&
+        String(error).includes(GOOGLE_DRIVE_REMOTE_RELOADED_MARKER)
+      ) {
+        await this.messageService.info(
+          nls.localize(
+            'rockit/saveRoCrate/reloadedGoogleDrive',
+            'Reloaded the newer Google Drive version. Unsaved local metadata changes were discarded.',
+          ),
+          { timeout: 5000 },
+        )
+        return
+      }
       await this.messageService.error(
-        nls.localize('rockit/saveRoCrate/failed', 'Save failed: {0}', String(error)),
+        isGoogleDrive
+          ? nls.localize(
+              'rockit/saveRoCrate/failedGoogleDrive',
+              'Could not save the RO-Crate to Google Drive: {0}',
+              String(error),
+            )
+          : nls.localize(
+              'rockit/saveRoCrate/failed',
+              'Save failed: {0}',
+              String(error),
+            ),
       )
     }
   }

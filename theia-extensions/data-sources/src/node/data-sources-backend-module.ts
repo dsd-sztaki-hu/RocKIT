@@ -8,23 +8,35 @@ import {
   ConnectionHandler,
   JsonRpcConnectionHandler,
 } from '@theia/core/lib/common/messaging'
+import { BackendApplicationContribution } from '@theia/core/lib/node'
 import { ContainerModule } from 'inversify'
 import {
   GOOGLE_DRIVE_OAUTH_PATH,
+  GoogleDriveOAuthClient,
   GoogleDriveOAuthServer,
 } from '../common/google-drive-oauth-protocol'
-import { GoogleDriveImporter } from './google-drive-importer'
 import { GoogleDriveOAuthServerImpl } from './google-drive-oauth-server'
+import { GoogleDriveOAuthCallbackContribution } from './google-drive-oauth-callback-contribution'
 
 export default new ContainerModule((bind) => {
-  bind(GoogleDriveImporter).toSelf().inSingletonScope()
-  bind(GoogleDriveOAuthServer).to(GoogleDriveOAuthServerImpl).inSingletonScope()
+  bind(GoogleDriveOAuthServerImpl).toSelf().inSingletonScope()
+  bind(GoogleDriveOAuthServer).toService(GoogleDriveOAuthServerImpl)
+  bind(GoogleDriveOAuthCallbackContribution).toSelf().inSingletonScope()
+  bind(BackendApplicationContribution).toService(
+    GoogleDriveOAuthCallbackContribution,
+  )
 
   bind(ConnectionHandler)
     .toDynamicValue(
       (context) =>
-        new JsonRpcConnectionHandler(GOOGLE_DRIVE_OAUTH_PATH, () =>
-          context.container.get(GoogleDriveOAuthServer),
+        new JsonRpcConnectionHandler<GoogleDriveOAuthClient>(
+          GOOGLE_DRIVE_OAUTH_PATH,
+          (client) => {
+            const server =
+              context.container.get<GoogleDriveOAuthServer>(GoogleDriveOAuthServer)
+            server.setClient(client)
+            return server
+          },
         ),
     )
     .inSingletonScope()

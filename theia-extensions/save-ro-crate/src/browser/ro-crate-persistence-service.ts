@@ -15,6 +15,7 @@ import {
   writeUtf8TextFile,
 } from 'rockit-common/lib/browser'
 import { LoadMaskService } from 'rockit-loadmask/lib/browser/loadmask-service'
+import { isGoogleDriveWorkspace } from './save-destination'
 
 const FULL_PREVIEW_ENTITY_LIMIT = 5_000
 
@@ -59,8 +60,14 @@ export class RoCratePersistenceService {
   ): Promise<RoCratePersistenceResult> {
     const graph = Array.isArray(crate['@graph']) ? crate['@graph'] : []
     const isLarge = graph.length > FULL_PREVIEW_ENTITY_LIMIT
+    const isGoogleDrive = isGoogleDriveWorkspace(rootUri)
     const loadMask = this.loadMaskService.show({
-      message: nls.localize('rockit/saveRoCrate/saving', 'Saving RO-Crate...'),
+      message: isGoogleDrive
+        ? nls.localize(
+            'rockit/saveRoCrate/uploadingGoogleDrive',
+            'Saving RO-Crate to Google Drive…',
+          )
+        : nls.localize('rockit/saveRoCrate/saving', 'Saving RO-Crate...'),
       delay: isLarge ? 0 : undefined,
     })
     this.appStateService.beginRoCrateSave()
@@ -73,19 +80,29 @@ export class RoCratePersistenceService {
       const metadataUri = rootUri.resolve('ro-crate-metadata.json')
       await writeJsonObjectFile(this.fileService, metadataUri, crate, (worked, total) => {
         loadMask.update({
-          message: nls.localize(
-            'rockit/saveRoCrate/savingMetadata',
-            'Saving RO-Crate metadata...',
-          ),
+          message: isGoogleDrive
+            ? nls.localize(
+                'rockit/saveRoCrate/uploadingGoogleDriveMetadata',
+                'Uploading RO-Crate metadata to Google Drive…',
+              )
+            : nls.localize(
+                'rockit/saveRoCrate/savingMetadata',
+                'Saving RO-Crate metadata...',
+              ),
           progress: { worked, total },
         })
       })
 
       loadMask.update({
-        message: nls.localize(
-          'rockit/saveRoCrate/savingPreview',
-          'Saving RO-Crate preview...',
-        ),
+        message: isGoogleDrive
+          ? nls.localize(
+              'rockit/saveRoCrate/uploadingGoogleDrivePreview',
+              'Uploading RO-Crate preview to Google Drive…',
+            )
+          : nls.localize(
+              'rockit/saveRoCrate/savingPreview',
+              'Saving RO-Crate preview...',
+            ),
         progress: null,
       })
       const previewUri = rootUri.resolve('ro-crate-preview.html')

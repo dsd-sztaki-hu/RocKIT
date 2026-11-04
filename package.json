@@ -69,7 +69,7 @@
     "rebuild:electron": "node scripts/build-electron.js --rebuild",
     "rebuild:browser": "yarn run clean && yarn && yarn run build:browser",
     "postinstall": "theia check:theia-version",
-    "start:browser": "yarn run download:plugins && yarn workspace browser-app start --plugins=local-dir:../plugins",
+    "start:browser": "yarn run download:plugins && node scripts/start-browser.js --plugins=local-dir:../plugins",
     "start:electron": "yarn run download:plugins && node scripts/start-electron.js",
     "start:rocrate-mcp": "yarn workspace @arpproject/rocrate-mcp-server start",
     "watch:browser": "lerna run --parallel watch --ignore electron-app",
