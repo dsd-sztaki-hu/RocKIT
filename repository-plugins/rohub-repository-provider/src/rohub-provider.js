@@ -6,6 +6,7 @@
 
 const { RohubAuthenticationService } = require('./rohub-authentication')
 const { RohubClient } = require('./rohub-client')
+const { RohubLinkOperation } = require('./rohub-link-operation')
 
 const PROVIDER_ID = 'rohub'
 const REGISTER_COMMAND = 'rockit.repositories.registerProvider'
@@ -13,6 +14,8 @@ const UNREGISTER_COMMAND = 'rockit.repositories.unregisterProvider'
 const AUTHENTICATE_COMMAND = 'rockit.rohub.authenticate'
 const AUTHENTICATION_STATUS_COMMAND = 'rockit.rohub.authenticationStatus'
 const DISCONNECT_COMMAND = 'rockit.rohub.disconnect'
+const LINK_COMMAND = 'rockit.rohub.link'
+const LIST_TARGETS_COMMAND = 'rockit.rohub.listTargets'
 const VALIDATE_COMMAND = 'rockit.rohub.validate'
 
 let registeredExtensionId
@@ -23,6 +26,11 @@ async function activateRohubProvider(vscode, context, overrides = {}) {
     new RohubAuthenticationService({ vscode, context })
   const clientFactory = overrides.clientFactory ||
     ((repository) => new RohubClient({ baseUrl: repository.baseUrl }))
+  const linkOperation = new RohubLinkOperation({
+    vscode,
+    clientFactory,
+    authentication,
+  })
 
   context.subscriptions.push(
     vscode.commands.registerCommand(AUTHENTICATE_COMMAND, input =>
@@ -33,6 +41,12 @@ async function activateRohubProvider(vscode, context, overrides = {}) {
     ),
     vscode.commands.registerCommand(DISCONNECT_COMMAND, input =>
       authentication.disconnect(input),
+    ),
+    vscode.commands.registerCommand(LINK_COMMAND, input =>
+      linkOperation.execute(input),
+    ),
+    vscode.commands.registerCommand(LIST_TARGETS_COMMAND, input =>
+      linkOperation.listTargets(input),
     ),
     vscode.commands.registerCommand(VALIDATE_COMMAND, async input => {
       const repository = input?.repository
@@ -58,6 +72,8 @@ async function activateRohubProvider(vscode, context, overrides = {}) {
       authenticate: AUTHENTICATE_COMMAND,
       authenticationStatus: AUTHENTICATION_STATUS_COMMAND,
       disconnect: DISCONNECT_COMMAND,
+      link: LINK_COMMAND,
+      listTargets: LIST_TARGETS_COMMAND,
       validate: VALIDATE_COMMAND,
     },
     connection: {
@@ -78,6 +94,8 @@ module.exports = {
   AUTHENTICATE_COMMAND,
   AUTHENTICATION_STATUS_COMMAND,
   DISCONNECT_COMMAND,
+  LINK_COMMAND,
+  LIST_TARGETS_COMMAND,
   PROVIDER_ID,
   VALIDATE_COMMAND,
   activateRohubProvider,

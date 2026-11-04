@@ -24,18 +24,43 @@ class RohubClient {
     this.timeoutMs = timeoutMs
   }
 
-  whoAmI(accessToken) {
-    return this.requestJson(
-      'users/whoami/',
-      {
-        method: 'GET',
-        headers: {
-          accept: 'application/json',
-          authorization: `Bearer ${requireText(accessToken, 'An ROHub access token is required.')}`,
-        },
-      },
-      'ROHub connection validation failed',
+  async whoAmI(accessToken) {
+    const profile = await this.authorizedJson(
+      'users/whoami/', accessToken, 'ROHub connection validation failed',
     )
+    if (!profile || typeof profile !== 'object' || Array.isArray(profile)) {
+      throw new Error('ROHub connection validation returned an invalid response.')
+    }
+    return profile
+  }
+
+  getResearchObject(identifier, accessToken) {
+    const id = requireText(identifier, 'An ROHub Research Object identifier is required.')
+    return this.authorizedJson(
+      `ros/${encodeURIComponent(id)}/`,
+      accessToken,
+      'ROHub Research Object lookup failed',
+    )
+  }
+
+  downloadCrateMetadata(identifier, accessToken) {
+    const id = requireText(identifier, 'An ROHub Research Object identifier is required.')
+    return this.authorizedJson(
+      `ros/${encodeURIComponent(id)}/crate/download/`,
+      accessToken,
+      'ROHub RO-Crate metadata download failed',
+      'application/ld+json',
+    )
+  }
+
+  authorizedJson(path, accessToken, errorPrefix, accept = 'application/json') {
+    return this.requestJson(path, {
+      method: 'GET',
+      headers: {
+        accept,
+        authorization: `Bearer ${requireText(accessToken, 'An ROHub access token is required.')}`,
+      },
+    }, errorPrefix)
   }
 
   async requestJson(path, init, errorPrefix) {
@@ -71,6 +96,11 @@ function normalizeApiBaseUrl(value) {
   const parsed = new URL(text)
   if (!['http:', 'https:'].includes(parsed.protocol)) {
     throw new Error('The ROHub base URL must use HTTP or HTTPS.')
+  }
+  if (['rohub.org', 'www.rohub.org'].includes(parsed.hostname.toLowerCase())) {
+    parsed.hostname = 'api.rohub.org'
+    parsed.port = ''
+    parsed.pathname = '/api/'
   }
   const trimmedPath = parsed.pathname.replace(/\/+$/, '')
   parsed.pathname = !trimmedPath || trimmedPath === '/'

@@ -1,16 +1,16 @@
 # ROHub provider implementation handoff
 
-Updated: 2026-11-03
+Updated: 2026-11-04
 
 ## Working context
 
 - Branch: `27733-ROHub-plugin-implementation`
 - Ticket: `#27733`
-- Latest commit before this work: `c839da78 refs #27733 - support provider-managed repository authentication`
+- Latest commit before this work: `da48c5e0 refs #27733 - add ROHub repository provider with Keycloak authentication`
 - Recommended commit message for the complete current uncommitted change set:
 
   ```text
-  refs #27733 - add ROHub repository provider with Keycloak authentication
+  refs #27733 - support linking local RO-Crates to ROHub Research Objects
   ```
 
 ## Current state
@@ -27,6 +27,15 @@ The basic ROHub repository provider is implemented and bundled with RocKIT. It c
 - removal of an invalid or expired refresh session after Keycloak rejects it;
 - explicit reconnect and sign-out actions;
 - authenticated connection validation through `users/whoami/`;
+- linking a local RO-Crate to an existing ROHub Research Object;
+- UUID parsing from direct identifiers, `rohub:` identifiers, API URLs, portal URLs,
+  `roedit?ro=<UUID>` editing URLs, and `w3id.org/ro-id` URLs;
+- authenticated Research Object and RO-Crate metadata retrieval;
+- normalization of the standard `www.rohub.org` portal URL to the official
+  `api.rohub.org/api/` host, including rejection of accidental HTML validation responses;
+- title mismatch preview and conservative file-entity mapping;
+- `.rockit` entity-mapping and export-log persistence for linked objects;
+- linked Research Object discovery through the provider `listTargets` operation;
 - configurable Keycloak token URL and client ID;
 - dark-mode authentication status and action styling.
 
@@ -86,7 +95,11 @@ Only connection validation currently consumes `authentication.accessToken(...)`.
 - `repository-plugins/rohub-repository-provider/src/rohub-authentication.js`
   - credentials prompt, token exchange, secure storage, refresh, and disconnect.
 - `repository-plugins/rohub-repository-provider/src/rohub-client.js`
-  - API base URL normalization and `users/whoami/` request.
+  - API base URL normalization, `users/whoami/`, Research Object lookup, and
+    RO-Crate metadata download requests.
+- `repository-plugins/rohub-repository-provider/src/rohub-link-operation.js`
+  - Research Object identifier parsing, link preview, conservative entity mapping,
+    and local link-state persistence.
 - `repository-plugins/rohub-repository-provider/src/rohub-provider.js`
   - command registration and RocKIT provider descriptor.
 - `repository-plugins/rohub-repository-provider/README.md`
@@ -102,7 +115,8 @@ Only connection validation currently consumes `authentication.accessToken(...)`.
   - ARP: 59 tests;
   - Dataverse: 32 tests;
   - Zenodo: 41 tests.
-- ROHub provider suite passed after the latest token changes: 8 tests.
+- ROHub provider suite passes: 16 tests across authentication, client, provider,
+  and link behavior.
 - ROHub VSIX packaging passed.
 - Live OpenID discovery returned the expected token endpoint.
 - The unauthenticated `users/whoami/` request correctly returned `401`.
@@ -112,7 +126,8 @@ Windows sandboxed Jest runs sometimes fail while renaming cache files under the 
 
 ## Current limitations
 
-- The provider advertises only authentication, authentication status, disconnect, and validation.
+- The provider advertises authentication, authentication status, disconnect,
+  validation, link, and linked-target listing operations.
 - There are no ROHub `import`, `create`, `update`, `sync`, `delete`, or `link` operations yet.
 - Browser/EGI SSO is not implemented.
 - No background refresh timer exists by design; refresh happens immediately before the next authenticated operation.
@@ -122,11 +137,11 @@ Windows sandboxed Jest runs sometimes fail while renaming cache files under the 
 
 Implement the first real repository operation. A useful order is:
 
-1. Add ROHub identifier/URL parsing and a `link` operation.
-2. Add RO-Crate download/import through `ros/{identifier}/crate/download/` using JSON-LD or ZIP content negotiation.
-3. Add Research Object creation and RO-Crate upload/export.
-4. Add update/synchronization and delete behavior.
-5. Add lifecycle-specific functionality such as snapshots, archives, and DOI publication later.
+1. Add RO-Crate ZIP download/import through `ros/{identifier}/crate/download/`
+   using `Accept: application/zip`.
+2. Add Research Object creation and RO-Crate upload/export.
+3. Add update/synchronization and delete behavior.
+4. Add lifecycle-specific functionality such as snapshots, archives, and DOI publication later.
 
 Before each authenticated API request, obtain the token through:
 

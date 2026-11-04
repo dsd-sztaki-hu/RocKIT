@@ -271,7 +271,7 @@ export class DataRepositoryManagerWidget extends BaseWidget implements StatefulW
         'rockit/dataRepository/linkLocalDescription',
         'Enter the dataset PID or URL where this local RO-Crate already exists in a remote repository.',
       ),
-      placeholder: 'https://repo.researchdata.hu/dataset.xhtml?persistentId=hdl:...',
+      placeholder: '',
     })
     const linkInput = await linkDialog.open()
     if (!linkInput) {
