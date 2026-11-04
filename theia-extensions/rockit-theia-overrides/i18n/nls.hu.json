@@ -367,6 +367,7 @@
       "roCratePreview": "Előnézet",
       "remoteToLocalConversion": "Távoli azonosítók helyivé alakítása",
       "filePreview": "Fájlelőnézet",
+      "plugins": "Bővítmények",
       "toggleHelpIcons": "Súgóikonok megjelenítése/elrejtése"
     },
     "crosswalkManager": {
@@ -759,6 +760,17 @@
       "missingUpper": "HIÁNYZIK"
     },
     "dataRepository": {
+      "progress": {
+        "create": "Exportálás ide: {0}…",
+        "update": "Adatcsomag frissítése itt: {0}…",
+        "sync": "Szinkronizálás innen: {0}…",
+        "import": "Importálás innen: {0}…",
+        "link": "Adatcsomag összekapcsolása ezzel: {0}…",
+        "delete": "Adatcsomag törlése innen: {0}…",
+        "finishing": "Helyi repozitóriumadatok frissítése…",
+        "refreshing": "Helyi RO-Crate frissítése…",
+        "extracting": "Letöltött adatcsomag kicsomagolása…"
+      },
       "title": "Adatrepozitórium-kezelő",
       "openDocumentation": "Az Adatrepozitórium-kezelő dokumentációjának megnyitása",
       "importRemote": "Importálás repozitóriumból",
@@ -1410,6 +1422,9 @@
     "settingsEditor2": {
       "SearchSettings.AriaLabel": "Beállítások keresése"
     },
+    "preferencesEditorInput": {
+      "preferencesEditorInputName": "Beállítások"
+    },
     "keybindingsEditorModel": {
       "user": "Felhasználó"
     },
@@ -1443,6 +1458,7 @@
       "timeline": "Idővonal",
       "mergeEditor": "Egyesítésszerkesztő",
       "chat": "Csevegés",
+      "chatAppearance": "Megjelenés",
       "experimental": "Kísérleti",
       "other": "Egyéb"
     },
@@ -1468,6 +1484,24 @@
       "terminalCategory": "Terminál",
       "task": "Feladat"
     },
+    "task.contribution": {
+      "runningTasks": "Futó feladatok megjelenítése",
+      "miRunTask": "Feladat futtatása...",
+      "miRunningTask": "Futó feladatok megjelenítése...",
+      "miRestartTask": "Futó feladat újraindítása...",
+      "miTerminateTask": "Feladat megszakítása...",
+      "miConfigureTask": "Feladatok konfigurálása...",
+      "ShowTasksAction.label": "Futó feladatok megjelenítése",
+      "TerminateAction.label": "Feladat megszakítása"
+    },
+    "taskService": {
+      "TaskSystem.terminateTask": "Feladat megszakítása"
+    },
+    "terminalMenus": {
+      "workbench.action.tasks.runTask": "Feladat futtatása...",
+      "workbench.action.tasks.configureTaskRunner": "Feladatok konfigurálása...",
+      "workbench.action.terminal.runSelectedText": "Kijelölt szöveg futtatása"
+    },
     "viewQuickAccess": {
       "channels": "Kimenet"
     },
@@ -1488,6 +1522,9 @@
     "abstractFileDialogService": {
       "saveAll": "Összes mentése"
     },
+    "callHierarchyTree": {
+      "tree.aria": "Hívási hierarchia"
+    },
     "fileActions.contribution": {
       "miAutoSave": "Automatikus mentés",
       "miNewFile": "Új szöveges fájl",
@@ -1500,7 +1537,9 @@
       "open in integrated terminal": "Megnyitás integrált terminálban"
     },
     "windowActions": {
+      "close": "Ablak bezárása",
       "closeWindow": "Ablak bezárása",
+      "miCloseWindow": "Ablak bezárása",
       "about": "Névjegy",
       "miToggleFullScreen": "Teljes képernyő",
       "zoomReset": "Nagyítás visszaállítása"
@@ -1545,6 +1584,18 @@
       "mSelection": "Kijelölés",
       "mGoto": "Ugrás"
     },
+    "menubar.contribution": {
+      "mSelection": "Kijelölés",
+      "mView": "Nézet",
+      "mTerminal": "Terminál",
+      "mHelp": "Súgó"
+    },
+    "screenshotAnnotation": {
+      "redo": "Újra"
+    },
+    "toggleRenderWhitespace": {
+      "renderWhitespace.selection": "Kijelölés"
+    },
     "dialogHandler": {
       "copy": "Másolás"
     },
@@ -1553,7 +1604,18 @@
       "smartSelect.shrink": "Kijelölés szűkítése"
     },
     "linesOperations": {
+      "miCopyLinesUp": "Sor másolása eggyel feljebb",
+      "miCopyLinesDown": "Sor másolása eggyel lejjebb",
+      "miMoveLinesUp": "Sor feljebb helyezése",
+      "miMoveLinesDown": "Sor lejjebb helyezése",
+      "miDuplicateSelection": "Kijelölés megkettőzése",
       "duplicateSelection": "Kijelölés megkettőzése"
+    },
+    "terminalNotificationHandler": {
+      "terminalNotificationSource": "Terminál"
+    },
+    "searchEditorInput": {
+      "searchTitle": "Keresés"
     },
     "multicursor": {
       "miAddSelectionToNextFindMatch": "Következő előfordulás hozzáadása",
@@ -1562,6 +1624,9 @@
     },
     "tunnelView": {
       "remote.tunnel.protocolHttp": "HTTP"
+    },
+    "typeHierarchyTree": {
+      "tree.aria": "Típushierarchia"
     },
     "keyboardLayoutService": {
       "keyboardConfigurationTitle": "Billentyűzet"
