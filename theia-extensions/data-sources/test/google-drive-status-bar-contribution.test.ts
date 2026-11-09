@@ -72,6 +72,9 @@ const createContribution = (
   contribution.workspaceService = { workspace }
   contribution.dataSourceService = { getAll: () => sources }
   contribution.connectionStatus = { check }
+  Object.defineProperty(contribution.connectionStatus, 'current', {
+    get: () => ({ state: 'connected' as const }),
+  })
   contribution.remoteChangeMonitor = {
     check: checkRemoteChange,
     clear: clearRemoteChange,
@@ -189,5 +192,25 @@ describe('GoogleDriveStatusBarContribution data-source monitoring', () => {
     expect(fixture.check).toHaveBeenCalledWith(DRIVE_A.toString(), true)
     expect(fixture.contribution.lastCheckedAt).toBe(123)
     expect(warn).toHaveBeenCalled()
+  })
+
+  test('shows a spinning status while a manual tree refresh is running', async () => {
+    const fixture = createContribution(undefined, [DRIVE_A])
+    let finishRefresh!: () => void
+    const pendingRefresh = new Promise<void>((resolve) => {
+      finishRefresh = resolve
+    })
+    fixture.refreshWorkspace.mockReturnValue(pendingRefresh)
+
+    const refresh = fixture.contribution.refresh(true)
+    await Promise.resolve()
+    await Promise.resolve()
+
+    expect(fixture.setStatus.mock.calls.some(([, entry]) =>
+      (entry as { text?: string }).text?.includes('$(sync~spin)'),
+    )).toBe(true)
+
+    finishRefresh()
+    await refresh
   })
 })

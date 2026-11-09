@@ -82,6 +82,7 @@ export class GoogleDriveStatusBarContribution
   protected readonly toDispose = new DisposableCollection()
   protected activeRefresh: Promise<void> | undefined
   protected lastCheckedAt: number | undefined
+  protected manualRefreshInProgress = false
 
   onStart(): void {
     void this.startMonitoring()
@@ -161,32 +162,41 @@ export class GoogleDriveStatusBarContribution
       return
     }
 
-    const treeRefreshes = Promise.all(
-      roots.map(async (root) => {
-        try {
-          await this.googleDriveFileSystem.refreshWorkspace(root)
-          return true
-        } catch (error) {
-          console.warn(
-            `Could not refresh Google Drive tree ${root.toString()}:`,
-            error,
-          )
-          return false
-        }
-      }),
-    )
-    if (workspace) {
-      // A remote-change decision can remain open while the user reviews local
-      // edits. Do not keep the status-bar refresh locked behind that dialog.
-      void this.remoteChangeMonitor.check(workspace.resource).catch((error) =>
-        console.warn('Could not check Google Drive metadata revision:', error),
+    if (showChecking) {
+      this.manualRefreshInProgress = true
+      await this.render(status)
+    }
+
+    try {
+      const treeRefreshes = Promise.all(
+        roots.map(async (root) => {
+          try {
+            await this.googleDriveFileSystem.refreshWorkspace(root)
+            return true
+          } catch (error) {
+            console.warn(
+              `Could not refresh Google Drive tree ${root.toString()}:`,
+              error,
+            )
+            return false
+          }
+        }),
       )
+      if (workspace) {
+        // A remote-change decision can remain open while the user reviews local
+        // edits. Do not keep the status-bar refresh locked behind that dialog.
+        void this.remoteChangeMonitor.check(workspace.resource).catch((error) =>
+          console.warn('Could not check Google Drive metadata revision:', error),
+        )
+      }
+      const treeResults = await treeRefreshes
+      if (treeResults.every(Boolean)) {
+        this.lastCheckedAt = Date.now()
+      }
+    } finally {
+      this.manualRefreshInProgress = false
+      await this.render(this.connectionStatus.current)
     }
-    const treeResults = await treeRefreshes
-    if (treeResults.every(Boolean)) {
-      this.lastCheckedAt = Date.now()
-    }
-    await this.render(status)
   }
 
   protected async reconnect(): Promise<void> {
@@ -244,6 +254,22 @@ export class GoogleDriveStatusBarContribution
     }
 
     if (status.state === 'connected') {
+      if (this.manualRefreshInProgress) {
+        const label = nls.localize(
+          'rockit/dataSources/googleDriveStatusRefreshing',
+          'Google Drive: refreshing…',
+        )
+        return {
+          ...common,
+          text: `$(sync~spin) ${label}`,
+          tooltip: nls.localize(
+            'rockit/dataSources/googleDriveStatusRefreshingTooltip',
+            'Checking “{0}” for new Google Drive changes.',
+            workspaceName,
+          ),
+          accessibilityInformation: { label, role: 'status' },
+        }
+      }
       const label = nls.localize(
         'rockit/dataSources/googleDriveStatusConnected',
         'Google Drive: {0}',

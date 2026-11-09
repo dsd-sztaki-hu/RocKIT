@@ -16,6 +16,7 @@ const WORKSPACE = new URI('gdrive://drive/1AbC/Dataset')
 const createMonitor = (
   choice: string | undefined = 'Review merge',
   dirty = true,
+  action: 'prompt' | 'merge' = 'prompt',
 ) => {
   const driveServer = {
     getRemoteChange: jest.fn(async () => ({
@@ -46,6 +47,7 @@ const createMonitor = (
     error: jest.fn(async () => undefined),
   } as unknown as jest.Mocked<MessageService>
   const monitor = new GoogleDriveRemoteChangeMonitor()
+  const preferenceService = { set: jest.fn(async () => undefined) }
   const appStateService = {
     roCrate: { '@graph': [] },
     getRoCrateSnapshotJson: jest.fn(() => '{"@graph":[{"@id":"./","name":"Original"}]}'),
@@ -65,11 +67,16 @@ const createMonitor = (
   ;(
     monitor as unknown as { appStateService: AppStateService }
   ).appStateService = appStateService
+  ;(monitor as any).preferences = {
+    'rockit.googleDrive.remoteMetadataAction': action,
+  }
+  ;(monitor as any).preferenceService = preferenceService
   return {
     appStateService,
     driveServer,
     messageService,
     monitor,
+    preferenceService,
     remoteReloadService,
   }
 }
@@ -124,22 +131,29 @@ describe('GoogleDriveRemoteChangeMonitor', () => {
     expect(messageService.warn).not.toHaveBeenCalled()
   })
 
-  test('reloads a changed Drive crate when the editor is clean', async () => {
-    const { appStateService, messageService, monitor, remoteReloadService } =
-      createMonitor(undefined, false)
+  test('prompts for every changed Drive revision when the editor is clean', async () => {
+    const { appStateService, driveServer, messageService, monitor, remoteReloadService } =
+      createMonitor('Discard & reload', false)
 
     await monitor.check(WORKSPACE)
 
     expect(appStateService.isRoCrateDirty).toHaveBeenCalled()
-    expect(messageService.warn).not.toHaveBeenCalled()
+    expect(messageService.warn).toHaveBeenCalledTimes(1)
     expect(remoteReloadService.reload).toHaveBeenCalledTimes(1)
-    expect(remoteReloadService.reload).toHaveBeenCalledWith(undefined, true)
     await monitor.check(WORKSPACE)
     expect(remoteReloadService.reload).toHaveBeenCalledTimes(1)
+
+    driveServer.getRemoteChange.mockResolvedValue({
+      name: 'ro-crate-metadata.json',
+      modifiedTime: '2026-11-03T10:01:00Z',
+      revision: 'version:3',
+    })
+    await monitor.check(WORKSPACE)
+    expect(messageService.warn).toHaveBeenCalledTimes(2)
   })
 
-  test('does not mark a failed clean reload as adopted', async () => {
-    const { monitor, remoteReloadService } = createMonitor(undefined, false)
+  test('does not mark a failed reload as adopted', async () => {
+    const { monitor, remoteReloadService } = createMonitor('Discard & reload', false)
     remoteReloadService.reload
       .mockRejectedValueOnce(new Error('temporary Drive read failure'))
       .mockResolvedValueOnce(undefined)
@@ -150,5 +164,20 @@ describe('GoogleDriveRemoteChangeMonitor', () => {
 
     expect(remoteReloadService.reload).toHaveBeenCalledTimes(2)
     warn.mockRestore()
+  })
+
+  test('remembers Always merge and skips the prompt in automatic mode', async () => {
+    const first = createMonitor('Always merge')
+    await first.monitor.check(WORKSPACE)
+    expect(first.preferenceService.set).toHaveBeenCalledWith(
+      'rockit.googleDrive.remoteMetadataAction',
+      'merge',
+      expect.anything(),
+    )
+
+    const automatic = createMonitor(undefined, true, 'merge')
+    await automatic.monitor.check(WORKSPACE)
+    expect(automatic.messageService.warn).not.toHaveBeenCalled()
+    expect(automatic.remoteReloadService.previewMerge).toHaveBeenCalledTimes(1)
   })
 })

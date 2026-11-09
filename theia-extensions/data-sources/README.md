@@ -44,6 +44,13 @@ custom folder browser. Configure the OAuth consent screen to allow
 `https://www.googleapis.com/auth/drive`. Sessions created with the older
 read-only scope are detected and must reconnect once to approve write access.
 
+## Planned sync review UX
+
+- Show a field-level summary of the changes received from Google Drive before
+  the user accepts a merge.
+- Replace the all-or-nothing overlap error with a merge-resolution view where
+  the user can choose the local or Drive value for each conflicting field.
+
 ## Google OAuth development configuration
 
 Copy `.env.example` to `.env` at the repository root and configure the secrets

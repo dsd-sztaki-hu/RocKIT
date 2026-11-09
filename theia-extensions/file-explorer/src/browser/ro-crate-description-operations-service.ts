@@ -39,6 +39,10 @@ export interface IncludeResourcesResult {
    * Whether ignored rules changed.
    */
   updatedIgnoredRules: boolean
+  /** Number of missing File/Dataset descriptions added to the RO-Crate. */
+  addedDescriptionCount: number
+  /** Whether entities or hasPart relationships changed. */
+  updatedMetadata: boolean
 }
 
 export interface OmitResourcesResult {
@@ -128,14 +132,18 @@ export class RoCrateDescriptionOperationsService {
    * 1. Removes omit effect for selected resources from ignored-rule app state
    *    (via include/negation semantics)
    *
-   * Does not create RO-Crate metadata entities automatically.
+   * 2. Creates missing File/Dataset entities and their hasPart relationships.
    */
   async includeResources(
     resources: readonly RoCrateWorkspaceResource[],
   ): Promise<IncludeResourcesResult> {
     const normalizedResources = this.normalizeResources(resources)
     if (!normalizedResources.length) {
-      return { updatedIgnoredRules: false }
+      return {
+        updatedIgnoredRules: false,
+        addedDescriptionCount: 0,
+        updatedMetadata: false,
+      }
     }
 
     return this.roCrateHistoryService.runInTransaction('Include RO-Crate resources', async () => {
@@ -145,8 +153,93 @@ export class RoCrateDescriptionOperationsService {
       )
       await this.roCrateIgnoredFilesService.removeIgnoredPaths(ignoreEntries)
       const after = JSON.stringify([...this.roCrateIgnoredFilesService.getIgnoredPaths()].sort())
+      const crate = this.appStateService.roCrate
+      if (!crate || !Array.isArray(crate['@graph'])) {
+        return {
+          updatedIgnoredRules: before !== after,
+          addedDescriptionCount: 0,
+          updatedMetadata: false,
+        }
+      }
 
-      return { updatedIgnoredRules: before !== after }
+      const graph = this.cloneValue(crate['@graph']) as Record<string, any>[]
+      const { filePaths, directoryPaths } = await this.collectInclusionPaths(
+        normalizedResources,
+      )
+      const rootEntity = graph.find((entry) => {
+        const id = typeof entry?.['@id'] === 'string' ? entry['@id'] : ''
+        return (id === './' || id === '.') && this.entityHasType(entry, 'Dataset')
+      })
+      const datasetsByPath = new Map<string, Record<string, any>>()
+      const existingFilePaths = new Set<string>()
+      for (const entry of graph) {
+        const id = typeof entry?.['@id'] === 'string' ? entry['@id'] : ''
+        const path = this.deriveRelativePathFromEntityId(id)?.toLowerCase()
+        if (!path) {
+          continue
+        }
+        if (this.entityHasType(entry, 'Dataset')) {
+          datasetsByPath.set(path, entry)
+        } else if (this.entityHasType(entry, 'File')) {
+          existingFilePaths.add(path)
+        }
+      }
+
+      let addedDescriptionCount = 0
+      let updatedMetadata = false
+      const sortedDirectories = [...directoryPaths].sort(
+        (left, right) => this.countPathSegments(left) - this.countPathSegments(right),
+      )
+      for (const directoryPath of sortedDirectories) {
+        const key = directoryPath.toLowerCase()
+        let entity = datasetsByPath.get(key)
+        if (!entity) {
+          entity = this.buildDatasetEntity(directoryPath)
+          graph.push(entity)
+          datasetsByPath.set(key, entity)
+          ++addedDescriptionCount
+          updatedMetadata = true
+        }
+        const parent = this.resolveInclusionParentContainer(
+          directoryPath,
+          datasetsByPath,
+          rootEntity,
+        )
+        if (parent && this.ensureHasPartReference(parent, entity['@id'])) {
+          updatedMetadata = true
+        }
+      }
+
+      for (const filePath of [...filePaths].sort()) {
+        if (existingFilePaths.has(filePath.toLowerCase())) {
+          continue
+        }
+        const entity = await this.buildFileEntity(filePath)
+        graph.push(entity)
+        existingFilePaths.add(filePath.toLowerCase())
+        ++addedDescriptionCount
+        updatedMetadata = true
+        const parent = this.resolveInclusionParentContainer(
+          filePath,
+          datasetsByPath,
+          rootEntity,
+        )
+        if (parent && this.ensureHasPartReference(parent, entity['@id'])) {
+          updatedMetadata = true
+        }
+      }
+
+      if (updatedMetadata) {
+        this.roCrateHistoryService.applyRoCrateChange(
+          { ...crate, '@graph': graph },
+          { label: 'Include RO-Crate resources' },
+        )
+      }
+      return {
+        updatedIgnoredRules: before !== after,
+        addedDescriptionCount,
+        updatedMetadata,
+      }
     })
   }
 
@@ -398,6 +491,9 @@ export class RoCrateDescriptionOperationsService {
 
       if (!resource.isDirectory) {
         filePaths.add(selectedPath)
+        for (const directoryPath of this.collectParentDirectories(selectedPath)) {
+          directoryPaths.add(directoryPath)
+        }
         continue
       }
 

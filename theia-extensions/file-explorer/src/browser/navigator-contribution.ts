@@ -604,7 +604,29 @@ export class FileNavigatorContribution extends AbstractViewContribution<FileNavi
         }
 
         return this.roCrateIgnoredFilesService.isIgnoredPath(normalizedPath)
-            || (resource.isDirectory && this.hasIgnoredChildrenInDirectory(normalizedPath, ignoredEntries));
+            || (resource.isDirectory && this.hasIgnoredChildrenInDirectory(normalizedPath, ignoredEntries))
+            || !this.hasRoCrateDescription(resource);
+    }
+
+    protected hasRoCrateDescription(resource: { path: string; isDirectory: boolean }): boolean {
+        const graph = this.appStateService.roCrate?.['@graph'];
+        if (!Array.isArray(graph)) {
+            return false;
+        }
+        const normalizedPath = this.normalizeRelativePath(resource.path).toLowerCase();
+        return graph.some(entry => {
+            if (!entry || typeof entry !== 'object') {
+                return false;
+            }
+            const expectedType = resource.isDirectory ? 'Dataset' : 'File';
+            if (!this.entityHasType(entry as Record<string, any>, expectedType)) {
+                return false;
+            }
+            const id = typeof (entry as Record<string, any>)['@id'] === 'string'
+                ? (entry as Record<string, any>)['@id']
+                : '';
+            return this.deriveRelativePathFromEntityId(id)?.toLowerCase() === normalizedPath;
+        });
     }
 
     protected hasIgnoredChildrenInDirectory(
@@ -698,8 +720,8 @@ export class FileNavigatorContribution extends AbstractViewContribution<FileNavi
         }
 
         const result = await this.roCrateDescriptionOperationsService.includeResources(includeableResources);
-        if (result.updatedIgnoredRules) {
-            const persisted = await this.persistRoCrateDescriptionState(false, silent);
+        if (result.updatedIgnoredRules || result.updatedMetadata) {
+            const persisted = await this.persistRoCrateDescriptionState(result.updatedMetadata, silent);
             if (!persisted) {
                 return result;
             }
@@ -708,7 +730,7 @@ export class FileNavigatorContribution extends AbstractViewContribution<FileNavi
             return result;
         }
 
-        if (!result.updatedIgnoredRules) {
+        if (!result.updatedIgnoredRules && !result.updatedMetadata) {
             this.messageService.info(nls.localize(
                 'rockit/fileExplorer/notOmitted',
                 'Selected files/folders are not currently omitted.',
@@ -716,10 +738,16 @@ export class FileNavigatorContribution extends AbstractViewContribution<FileNavi
             return result;
         }
 
-        this.messageService.info(nls.localize(
-            'rockit/fileExplorer/includeMarked',
-            'Included the selected files/folders in the RO-Crate.',
-        ));
+        this.messageService.info(result.addedDescriptionCount > 0
+            ? nls.localize(
+                'rockit/fileExplorer/includeDescriptionsAdded',
+                'Added {0} file/folder descriptions to the RO-Crate.',
+                result.addedDescriptionCount,
+            )
+            : nls.localize(
+                'rockit/fileExplorer/includeMarked',
+                'Included the selected files/folders in the RO-Crate.',
+            ));
         return result;
     }
 

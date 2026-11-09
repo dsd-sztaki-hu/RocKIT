@@ -4,7 +4,12 @@
 // SPDX-License-Identifier: Apache-2.0
 // ******************************************************************************************
 
-import { MessageService, nls } from '@theia/core/lib/common'
+import {
+  MessageService,
+  nls,
+  PreferenceScope,
+  PreferenceService,
+} from '@theia/core/lib/common'
 import URI from '@theia/core/lib/common/uri'
 import { inject, injectable } from '@theia/core/shared/inversify'
 import { AppStateService } from 'app-state/lib/browser/state/app-state-service'
@@ -13,6 +18,10 @@ import {
   GoogleDriveWriteConflict,
 } from '../common/google-drive-oauth-protocol'
 import { GoogleDriveRemoteReloadService } from './google-drive-remote-reload-service'
+import {
+  DataSourcesPreferences,
+  GoogleDriveRemoteMetadataAction,
+} from '../common/data-sources-preferences'
 
 const METADATA_FILE = 'ro-crate-metadata.json'
 
@@ -29,6 +38,12 @@ export class GoogleDriveRemoteChangeMonitor {
 
   @inject(AppStateService)
   protected readonly appStateService: AppStateService
+
+  @inject(DataSourcesPreferences)
+  protected readonly preferences: DataSourcesPreferences
+
+  @inject(PreferenceService)
+  protected readonly preferenceService: PreferenceService
 
   protected workspaceKey: string | undefined
   protected lastPromptedRevision: string | undefined
@@ -84,28 +99,7 @@ export class GoogleDriveRemoteChangeMonitor {
     const revision =
       change.revision || change.modifiedTime || `${change.name}:changed`
     const crate = this.appStateService.roCrate
-    if (!crate || !this.appStateService.isRoCrateDirty(crate)) {
-      // A tree event is not guaranteed to reload the open editor (for example
-      // when the status refresh and the file watcher run concurrently).
-      // Adopt the remote revision explicitly while there are no local edits.
-      if (revision === this.lastPromptedRevision) {
-        return
-      }
-      if (generation !== this.generation || workspaceUri.toString() !== this.workspaceKey) {
-        return
-      }
-      // A local edit may have arrived during the Drive request.
-      const currentCrate = this.appStateService.roCrate
-      if (currentCrate && this.appStateService.isRoCrateDirty(currentCrate)) {
-        // Leave this revision available for the next check's merge prompt.
-        return
-      }
-      try {
-        await this.remoteReloadService.reload(undefined, true)
-        this.lastPromptedRevision = revision
-      } catch (error) {
-        console.warn('Could not reload changed Google Drive metadata:', error)
-      }
+    if (!crate) {
       return
     }
     if (revision === this.lastPromptedRevision) {
@@ -113,32 +107,55 @@ export class GoogleDriveRemoteChangeMonitor {
     }
     this.lastPromptedRevision = revision
 
+    const dirty = this.appStateService.isRoCrateDirty(crate)
+
     const reviewMerge = nls.localize(
       'rockit/dataSources/googleDriveRemoteChangeReviewMerge',
       'Review merge',
+    )
+    const alwaysMerge = nls.localize(
+      'rockit/dataSources/googleDriveRemoteChangeAlwaysMerge',
+      'Always merge',
     )
     const reload = nls.localize(
       'rockit/dataSources/googleDriveRemoteChangeReloadDiscard',
       'Discard & reload',
     )
-    const choice = await this.messageService.warn(
-      nls.localize(
-        'rockit/dataSources/googleDriveRemoteChangeDetected',
-        'ro-crate-metadata.json changed in Google Drive while local edits are open. Merge to review the combined crate before saving, or reload and discard local edits.',
-      ),
-      reviewMerge,
-      reload,
-    )
+    const automaticMerge =
+      this.preferences[GoogleDriveRemoteMetadataAction] === 'merge'
+    const choice = automaticMerge
+      ? reviewMerge
+      : await this.messageService.warn(
+          dirty
+            ? nls.localize(
+                'rockit/dataSources/googleDriveRemoteChangeDetected',
+                'ro-crate-metadata.json changed in Google Drive while local edits are open. Merge to review the combined crate before saving, or reload and discard local edits.',
+              )
+            : nls.localize(
+                'rockit/dataSources/googleDriveRemoteChangeDetectedClean',
+                'ro-crate-metadata.json changed in Google Drive. Review the change before saving it as the current RO-Crate, or reload it directly.',
+              ),
+          reviewMerge,
+          alwaysMerge,
+          reload,
+        )
     // A notification can outlive its workspace or the edit it refers to.
     if (generation !== this.generation || workspaceUri.toString() !== this.workspaceKey) {
       return
     }
-    if (choice !== reload && choice !== reviewMerge) {
+    if (choice !== reload && choice !== reviewMerge && choice !== alwaysMerge) {
       return
     }
 
     try {
-      if (choice === reviewMerge) {
+      if (choice === alwaysMerge) {
+        await this.preferenceService.set(
+          GoogleDriveRemoteMetadataAction,
+          'merge',
+          PreferenceScope.User,
+        )
+      }
+      if (choice === reviewMerge || choice === alwaysMerge) {
         const currentCrate = this.appStateService.roCrate
         if (!currentCrate) {
           throw new Error('The open RO-Crate is no longer available.')
@@ -183,7 +200,7 @@ export class GoogleDriveRemoteChangeMonitor {
         )
       } else {
         await this.remoteReloadService.reload()
-        this.lastPromptedRevision = undefined
+        this.lastPromptedRevision = revision
         await this.messageService.info(
           nls.localize(
             'rockit/dataSources/googleDriveRemoteChangeReloaded',
@@ -196,7 +213,7 @@ export class GoogleDriveRemoteChangeMonitor {
       this.lastPromptedRevision = undefined
       const detail = error instanceof Error ? ` ${error.message}` : ''
       await this.messageService.error(
-        choice === reviewMerge
+        choice === reviewMerge || choice === alwaysMerge
           ? nls.localize(
               'rockit/dataSources/googleDriveMergePreviewFailed',
               'Could not preview the combined RO-Crate.{0}',

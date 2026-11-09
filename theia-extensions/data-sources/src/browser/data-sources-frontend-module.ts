@@ -29,6 +29,7 @@ import {
   GoogleDriveOAuthClient,
   GoogleDriveOAuthServer,
 } from '../common/google-drive-oauth-protocol'
+import { bindDataSourcesPreferences } from '../common/data-sources-preferences'
 import { DataSourceService } from './data-source-service'
 import { DataSourcesContribution } from './data-sources-contribution'
 import { GoogleDriveAuthService } from './google-drive-auth-service'
@@ -43,6 +44,7 @@ import { GoogleDriveWorkspaceService } from './google-drive-workspace-service'
 import { GoogleDriveStatusBarContribution } from './google-drive-status-bar-contribution'
 
 export default new ContainerModule((bind, _unbind, _isBound, rebind) => {
+  bindDataSourcesPreferences(bind)
   rebind(WorkspaceService).to(GoogleDriveWorkspaceService).inSingletonScope()
   bind(GoogleDriveWorkspaceService).toService(WorkspaceService)
   bind(WorkspaceOpenHandlerContribution).toService(GoogleDriveWorkspaceService)
