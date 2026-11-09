@@ -4,6 +4,11 @@
 // SPDX-License-Identifier: Apache-2.0
 // ******************************************************************************************
 
+import {
+  GoogleDriveChangeEntry,
+  GoogleDriveFieldResolution,
+} from './google-drive-json-merge'
+
 export const GOOGLE_DRIVE_OAUTH_PATH = '/services/google-drive-oauth'
 export const GOOGLE_DRIVE_OAUTH_CALLBACK_PATH = '/oauth/google-drive'
 export const GOOGLE_DRIVE_FILE_SYSTEM_SCHEME = 'gdrive'
@@ -80,6 +85,7 @@ export interface GoogleDriveWriteConflict {
   name: string
   modifiedTime?: string
   revision?: string
+  reviewRequired?: boolean
   previewOutdated?: boolean
   conflictingPaths?: string[]
   invalidJsonSource?: 'base' | 'local' | 'remote'
@@ -104,8 +110,16 @@ export type GoogleDriveMergePreview =
       revision: string
       localChangeCount: number
       remoteChangeCount: number
+      changes: GoogleDriveChangeEntry[]
     }
-  | { status: 'conflict'; conflict: GoogleDriveWriteConflict }
+  | {
+      status: 'conflict'
+      conflict: GoogleDriveWriteConflict
+      revision?: string
+      localChangeCount?: number
+      remoteChangeCount?: number
+      changes?: GoogleDriveChangeEntry[]
+    }
 
 export interface GoogleDriveOAuthClient {
   authorizationReady(requestId: string): Promise<void>
@@ -139,8 +153,10 @@ export interface GoogleDriveOAuthServer {
     resourceUri: string,
     localContent: Uint8Array,
     baseContent?: Uint8Array,
+    resolutions?: Readonly<Record<string, GoogleDriveFieldResolution>>,
   ): Promise<GoogleDriveMergePreview>
   acceptMetadataMergePreview(resourceUri: string, revision: string): Promise<void>
+  cancelMetadataMergePreview(resourceUri: string, revision: string): Promise<void>
   createDirectory(resourceUri: string): Promise<void>
   writeFile(
     resourceUri: string,

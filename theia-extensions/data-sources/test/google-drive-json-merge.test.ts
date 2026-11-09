@@ -18,7 +18,8 @@ describe('mergeGoogleDriveJson', () => {
       '@graph': [{ '@id': './', name: 'Dataset', description: 'Drive edit' }],
     }
 
-    expect(mergeGoogleDriveJson(base, local, remote)).toEqual({
+    const result = mergeGoogleDriveJson(base, local, remote)
+    expect(result).toMatchObject({
       status: 'merged',
       value: {
         '@graph': [
@@ -28,6 +29,26 @@ describe('mergeGoogleDriveJson', () => {
       localChangeCount: 1,
       remoteChangeCount: 1,
     })
+    expect(result.changes).toEqual([
+      expect.objectContaining({
+        path: '/@graph[@id="./"]/description',
+        entityId: './',
+        property: 'description',
+        source: 'remote',
+        baseValue: 'Original',
+        remoteValue: 'Drive edit',
+        resultValue: 'Drive edit',
+      }),
+      expect.objectContaining({
+        path: '/@graph[@id="./"]/name',
+        entityId: './',
+        property: 'name',
+        source: 'local',
+        baseValue: 'Dataset',
+        localValue: 'Local name',
+        resultValue: 'Local name',
+      }),
+    ])
   })
 
   test('preserves entities independently added on both sides', () => {
@@ -64,9 +85,31 @@ describe('mergeGoogleDriveJson', () => {
     const local = { '@graph': [{ '@id': './', name: 'Local name' }] }
     const remote = { '@graph': [{ '@id': './', name: 'Drive name' }] }
 
-    expect(mergeGoogleDriveJson(base, local, remote)).toEqual({
+    const result = mergeGoogleDriveJson(base, local, remote)
+    expect(result).toMatchObject({
       status: 'conflict',
       conflictingPaths: ['/@graph[@id="./"]/name'],
+    })
+    expect(result.changes).toEqual([
+      expect.objectContaining({
+        path: '/@graph[@id="./"]/name',
+        source: 'conflict',
+        localValue: 'Local name',
+        remoteValue: 'Drive name',
+      }),
+    ])
+
+    expect(mergeGoogleDriveJson(base, local, remote, {
+      '/@graph[@id="./"]/name': 'local',
+    })).toMatchObject({
+      status: 'merged',
+      value: { '@graph': [{ '@id': './', name: 'Local name' }] },
+    })
+    expect(mergeGoogleDriveJson(base, local, remote, {
+      '/@graph[@id="./"]/name': 'remote',
+    })).toMatchObject({
+      status: 'merged',
+      value: { '@graph': [{ '@id': './', name: 'Drive name' }] },
     })
   })
 
@@ -85,7 +128,7 @@ describe('mergeGoogleDriveJson', () => {
       ],
     }
 
-    expect(mergeGoogleDriveJson(base, local, remote)).toEqual({
+    expect(mergeGoogleDriveJson(base, local, remote)).toMatchObject({
       status: 'conflict',
       conflictingPaths: ['/@graph[@id="data.csv"]'],
     })

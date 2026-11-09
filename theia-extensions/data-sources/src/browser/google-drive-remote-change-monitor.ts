@@ -19,6 +19,10 @@ import {
 } from '../common/google-drive-oauth-protocol'
 import { GoogleDriveRemoteReloadService } from './google-drive-remote-reload-service'
 import {
+  GoogleDriveChangesReviewService,
+  GoogleDriveReviewPreview,
+} from './google-drive-changes-review-service'
+import {
   DataSourcesPreferences,
   GoogleDriveRemoteMetadataAction,
 } from '../common/data-sources-preferences'
@@ -32,6 +36,9 @@ export class GoogleDriveRemoteChangeMonitor {
 
   @inject(GoogleDriveRemoteReloadService)
   protected readonly remoteReloadService: GoogleDriveRemoteReloadService
+
+  @inject(GoogleDriveChangesReviewService)
+  protected readonly changesReviewService: GoogleDriveChangesReviewService
 
   @inject(MessageService)
   protected readonly messageService: MessageService
@@ -51,7 +58,7 @@ export class GoogleDriveRemoteChangeMonitor {
   protected activeCheckWorkspace: string | undefined
   protected generation = 0
 
-  check(workspaceUri: URI): Promise<void> {
+  check(workspaceUri: URI, revealPending = false): Promise<void> {
     const workspaceKey = workspaceUri.toString()
     if (workspaceKey !== this.workspaceKey) {
       this.workspaceKey = workspaceKey
@@ -60,7 +67,7 @@ export class GoogleDriveRemoteChangeMonitor {
     }
     if (!this.activeCheck || this.activeCheckWorkspace !== workspaceKey) {
       const generation = this.generation
-      const check = this.doCheck(workspaceUri, generation).finally(() => {
+      const check = this.doCheck(workspaceUri, generation, revealPending).finally(() => {
         if (this.activeCheck === check) {
           this.activeCheck = undefined
           this.activeCheckWorkspace = undefined
@@ -78,7 +85,11 @@ export class GoogleDriveRemoteChangeMonitor {
     ++this.generation
   }
 
-  protected async doCheck(workspaceUri: URI, generation: number): Promise<void> {
+  protected async doCheck(
+    workspaceUri: URI,
+    generation: number,
+    revealPending: boolean,
+  ): Promise<void> {
     let change: GoogleDriveWriteConflict | undefined
     try {
       change = await this.driveServer.getRemoteChange(
@@ -103,6 +114,12 @@ export class GoogleDriveRemoteChangeMonitor {
       return
     }
     if (revision === this.lastPromptedRevision) {
+      if (
+        revealPending &&
+        this.changesReviewService.current?.preview.revision === revision
+      ) {
+        await this.changesReviewService.reopen()
+      }
       return
     }
     this.lastPromptedRevision = revision
@@ -164,40 +181,49 @@ export class GoogleDriveRemoteChangeMonitor {
         if (!snapshot) {
           throw new Error('The original RO-Crate is no longer available. Reload from Google Drive before merging.')
         }
+        const localContent = new TextEncoder().encode(JSON.stringify(currentCrate))
+        const baseContent = new TextEncoder().encode(snapshot)
         const preview = await this.driveServer.previewMetadataMerge(
           workspaceUri.resolve(METADATA_FILE).toString(),
-          new TextEncoder().encode(JSON.stringify(currentCrate)),
-          new TextEncoder().encode(snapshot),
+          localContent,
+          baseContent,
         )
         if (generation !== this.generation || workspaceUri.toString() !== this.workspaceKey) {
           return
         }
+        let reviewPreview: GoogleDriveReviewPreview
         if (preview.status === 'conflict') {
-          const paths = preview.conflict.conflictingPaths?.join(', ')
-          throw new Error(paths
-            ? `Drive and local changes overlap at ${paths}.`
-            : 'The Google Drive changes could not be merged automatically.')
-        }
-        if (preview.status === 'current') {
+          if (
+            !preview.revision ||
+            preview.localChangeCount === undefined ||
+            preview.remoteChangeCount === undefined ||
+            !preview.changes
+          ) {
+            throw new Error('The Google Drive changes could not be merged automatically.')
+          }
+          reviewPreview = {
+            ...preview,
+            revision: preview.revision,
+            localChangeCount: preview.localChangeCount,
+            remoteChangeCount: preview.remoteChangeCount,
+            changes: preview.changes,
+          }
+        } else if (preview.status === 'current') {
           throw new Error('The Drive revision changed during the merge check. Refresh and try again.')
+        } else {
+          reviewPreview = preview
         }
-        await this.remoteReloadService.previewMerge(
-          workspaceUri.toString(),
-          preview.metadataJson,
-          currentCrate,
-        )
-        await this.driveServer.acceptMetadataMergePreview(
-          workspaceUri.resolve(METADATA_FILE).toString(),
-          preview.revision,
-        )
-        this.lastPromptedRevision = preview.revision
-        await this.messageService.info(
-          nls.localize(
-            'rockit/dataSources/googleDriveMergePreviewReady',
-            'The combined RO-Crate is shown. Review it, then save to upload it to Google Drive.',
-          ),
-          { timeout: 6000 },
-        )
+        await this.changesReviewService.showReview({
+          workspaceUri: workspaceUri.toString(),
+          metadataUri: workspaceUri.resolve(METADATA_FILE).toString(),
+          modifiedTime: change.modifiedTime,
+          preview: reviewPreview,
+          expectedCrate: currentCrate,
+          localContent,
+          baseContent,
+          applyImmediately: automaticMerge || choice === alwaysMerge,
+        })
+        this.lastPromptedRevision = reviewPreview.revision
       } else {
         await this.remoteReloadService.reload()
         this.lastPromptedRevision = revision

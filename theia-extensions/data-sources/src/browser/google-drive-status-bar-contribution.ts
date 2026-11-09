@@ -185,7 +185,7 @@ export class GoogleDriveStatusBarContribution
       if (workspace) {
         // A remote-change decision can remain open while the user reviews local
         // edits. Do not keep the status-bar refresh locked behind that dialog.
-        void this.remoteChangeMonitor.check(workspace.resource).catch((error) =>
+        void this.remoteChangeMonitor.check(workspace.resource, showChecking).catch((error) =>
           console.warn('Could not check Google Drive metadata revision:', error),
         )
       }

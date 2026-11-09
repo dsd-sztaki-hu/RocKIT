@@ -28,7 +28,7 @@ interface TestableContribution {
     ): Promise<{ state: 'connected' }>
   }
   remoteChangeMonitor: {
-    check(resource: URI): Promise<void>
+    check(resource: URI, revealPending?: boolean): Promise<void>
     clear(): void
   }
   googleDriveFileSystem: {
@@ -146,7 +146,7 @@ describe('GoogleDriveStatusBarContribution data-source monitoring', () => {
       DRIVE_A,
       DRIVE_B,
     ])
-    expect(fixture.checkRemoteChange).toHaveBeenCalledWith(DRIVE_A)
+    expect(fixture.checkRemoteChange).toHaveBeenCalledWith(DRIVE_A, false)
     expect(fixture.clearRemoteChange).not.toHaveBeenCalled()
   })
 

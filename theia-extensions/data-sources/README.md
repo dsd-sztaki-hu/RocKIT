@@ -44,12 +44,15 @@ custom folder browser. Configure the OAuth consent screen to allow
 `https://www.googleapis.com/auth/drive`. Sessions created with the older
 read-only scope are detected and must reconnect once to approve write access.
 
-## Planned sync review UX
+## Sync review UX
 
-- Show a field-level summary of the changes received from Google Drive before
-  the user accepts a merge.
-- Replace the all-or-nothing overlap error with a merge-resolution view where
-  the user can choose the local or Drive value for each conflicting field.
+When Drive and local metadata have both changed, RocKIT opens a dockable Google
+Drive Changes panel. It shows field-level before, Drive, local, and combined
+values without changing the open editor or authorizing Save. Overlapping fields
+are marked as conflicts and require an explicit **Keep local** or **Use Drive**
+choice for each field. Applying the combined preview loads it into the editor as
+a dirty crate; the user can inspect and edit it before explicitly saving it to
+Drive. The reviewed Drive revision is checked again before both Apply and Save.
 
 ## Google OAuth development configuration
 

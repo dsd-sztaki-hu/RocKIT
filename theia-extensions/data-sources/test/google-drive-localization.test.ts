@@ -10,6 +10,9 @@ import * as path from 'path'
 const sourceFiles = [
   'src/browser/data-sources-contribution.ts',
   'src/browser/google-drive-auth-service.ts',
+  'src/browser/google-drive-changes-contribution.ts',
+  'src/browser/google-drive-changes-review-service.ts',
+  'src/browser/google-drive-changes-widget.tsx',
   'src/browser/google-drive-file-system-provider.ts',
   'src/browser/google-drive-remote-change-monitor.ts',
   'src/browser/google-drive-status-bar-contribution.ts',

@@ -30,6 +30,7 @@ const createMonitor = (
       revision: 'version:2',
       localChangeCount: 1,
       remoteChangeCount: 1,
+      changes: [],
     })),
     acceptMetadataMergePreview: jest.fn(async () => undefined),
   } as unknown as jest.Mocked<GoogleDriveOAuthServer>
@@ -47,6 +48,11 @@ const createMonitor = (
     error: jest.fn(async () => undefined),
   } as unknown as jest.Mocked<MessageService>
   const monitor = new GoogleDriveRemoteChangeMonitor()
+  const changesReviewService = {
+    showReview: jest.fn(async () => undefined),
+    reopen: jest.fn(async () => undefined),
+    current: undefined as { preview: { revision: string } } | undefined,
+  }
   const preferenceService = { set: jest.fn(async () => undefined) }
   const appStateService = {
     roCrate: { '@graph': [] },
@@ -67,12 +73,14 @@ const createMonitor = (
   ;(
     monitor as unknown as { appStateService: AppStateService }
   ).appStateService = appStateService
+  ;(monitor as any).changesReviewService = changesReviewService
   ;(monitor as any).preferences = {
     'rockit.googleDrive.remoteMetadataAction': action,
   }
   ;(monitor as any).preferenceService = preferenceService
   return {
     appStateService,
+    changesReviewService,
     driveServer,
     messageService,
     monitor,
@@ -82,8 +90,8 @@ const createMonitor = (
 }
 
 describe('GoogleDriveRemoteChangeMonitor', () => {
-  test('previews the merged crate without uploading it', async () => {
-    const { appStateService, driveServer, messageService, monitor, remoteReloadService } =
+  test('opens the structured review without changing the editor or Drive', async () => {
+    const { appStateService, changesReviewService, driveServer, messageService, monitor, remoteReloadService } =
       createMonitor('Review merge')
 
     await monitor.check(WORKSPACE)
@@ -97,15 +105,63 @@ describe('GoogleDriveRemoteChangeMonitor', () => {
       new TextEncoder().encode(JSON.stringify(appStateService.roCrate)),
       new TextEncoder().encode(appStateService.getRoCrateSnapshotJson()!),
     )
-    expect(remoteReloadService.previewMerge).toHaveBeenCalledWith(
-      WORKSPACE.toString(),
-      '{"@graph":[]}',
-      appStateService.roCrate,
+    expect(remoteReloadService.previewMerge).not.toHaveBeenCalled()
+    expect(driveServer.acceptMetadataMergePreview).not.toHaveBeenCalled()
+    expect(changesReviewService.showReview).toHaveBeenCalledWith(
+      expect.objectContaining({
+        workspaceUri: WORKSPACE.toString(),
+        metadataUri: 'gdrive://drive/1AbC/Dataset/ro-crate-metadata.json',
+        expectedCrate: appStateService.roCrate,
+        applyImmediately: false,
+      }),
     )
-    expect(driveServer.acceptMetadataMergePreview).toHaveBeenCalledWith(
-      'gdrive://drive/1AbC/Dataset/ro-crate-metadata.json',
-      'version:2',
+  })
+
+  test('manual refresh reopens a hidden review for the same Drive revision', async () => {
+    const { changesReviewService, messageService, monitor } =
+      createMonitor('Review merge')
+    await monitor.check(WORKSPACE)
+    changesReviewService.current = { preview: { revision: 'version:2' } }
+
+    await monitor.check(WORKSPACE, true)
+
+    expect(messageService.warn).toHaveBeenCalledTimes(1)
+    expect(changesReviewService.reopen).toHaveBeenCalledTimes(1)
+  })
+
+  test('opens overlapping fields in the review instead of reporting an error', async () => {
+    const { changesReviewService, driveServer, messageService, monitor } =
+      createMonitor('Review merge')
+    driveServer.previewMetadataMerge.mockResolvedValue({
+      status: 'conflict',
+      revision: 'version:2',
+      localChangeCount: 1,
+      remoteChangeCount: 1,
+      conflict: {
+        name: 'ro-crate-metadata.json',
+        revision: 'version:2',
+        conflictingPaths: ['/@graph[@id="./"]/name'],
+      },
+      changes: [{
+        path: '/@graph[@id="./"]/name',
+        property: 'name',
+        kind: 'modified',
+        source: 'conflict',
+        baseValue: 'Original',
+        localValue: 'Local name',
+        remoteValue: 'Drive name',
+      }],
+    })
+
+    await monitor.check(WORKSPACE)
+
+    expect(changesReviewService.showReview).toHaveBeenCalledWith(
+      expect.objectContaining({
+        preview: expect.objectContaining({ status: 'conflict' }),
+        applyImmediately: false,
+      }),
     )
+    expect(messageService.error).not.toHaveBeenCalled()
   })
 
   test('reloads application state when the user accepts the remote revision', async () => {
@@ -178,6 +234,8 @@ describe('GoogleDriveRemoteChangeMonitor', () => {
     const automatic = createMonitor(undefined, true, 'merge')
     await automatic.monitor.check(WORKSPACE)
     expect(automatic.messageService.warn).not.toHaveBeenCalled()
-    expect(automatic.remoteReloadService.previewMerge).toHaveBeenCalledTimes(1)
+    expect(automatic.changesReviewService.showReview).toHaveBeenCalledWith(
+      expect.objectContaining({ applyImmediately: true }),
+    )
   })
 })

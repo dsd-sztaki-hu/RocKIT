@@ -491,4 +491,50 @@ describe('GoogleDriveFileSystemProvider', () => {
     expect(changes).toHaveLength(fileChangeCount)
     expect(treeChanges).toHaveLength(treeChangeCount)
   })
+
+  test('routes remote metadata updates through the Drive review without a generic file prompt', async () => {
+    const entry = (revision: string) => ({
+      id: 'metadata-id',
+      path: 'ro-crate-metadata.json',
+      name: 'ro-crate-metadata.json',
+      type: 'file' as const,
+      size: 100,
+      ctime: 1,
+      mtime: Number(revision.slice(-1)),
+      revision,
+    })
+    const driveServer = {
+      refreshTree: jest
+        .fn()
+        .mockResolvedValueOnce({ entries: [entry('version:1')] })
+        .mockResolvedValueOnce({ entries: [entry('version:2')] }),
+    } as unknown as jest.Mocked<GoogleDriveOAuthServer>
+    const provider = new GoogleDriveFileSystemProvider()
+    ;(provider as unknown as { driveServer: GoogleDriveOAuthServer }).driveServer =
+      driveServer
+    const connectionStatus = new GoogleDriveConnectionStatusService()
+    ;(
+      connectionStatus as unknown as { driveServer: GoogleDriveOAuthServer }
+    ).driveServer = driveServer
+    ;(
+      provider as unknown as {
+        connectionStatus: GoogleDriveConnectionStatusService
+      }
+    ).connectionStatus = connectionStatus
+    const fileChanges: FileChangeType[] = []
+    const treeChanges: string[] = []
+    provider.onDidChangeFile((changes) =>
+      fileChanges.push(...changes.map((change) => change.type)),
+    )
+    provider.onDidChangeTree((changes) =>
+      treeChanges.push(...changes.map((change) => change.type)),
+    )
+    const workspace = new URI('gdrive://drive/1AbC/Dataset')
+
+    await provider.refreshWorkspace(workspace)
+    await provider.refreshWorkspace(workspace)
+
+    expect(fileChanges).toEqual([])
+    expect(treeChanges).toEqual(['updated'])
+  })
 })

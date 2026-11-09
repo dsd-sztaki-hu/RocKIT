@@ -629,6 +629,7 @@ export class GoogleDriveOAuthServerImpl implements GoogleDriveOAuthServer {
     resourceUri: string,
     localContent: Uint8Array,
     baseContent?: Uint8Array,
+    resolutions: Readonly<Record<string, 'local' | 'remote'>> = {},
   ): Promise<GoogleDriveMergePreview> {
     const accessToken = await this.getAccessToken()
     const file = await this.resolveResource(accessToken, new URI(resourceUri))
@@ -645,6 +646,7 @@ export class GoogleDriveOAuthServerImpl implements GoogleDriveOAuthServer {
       resourceUri,
       localContent,
       baseContent,
+      resolutions,
     )
     if (merged?.status === 'merged') {
       this.pendingPreviewVersions.set(file.id, this.fileRevision(file))
@@ -654,6 +656,24 @@ export class GoogleDriveOAuthServerImpl implements GoogleDriveOAuthServer {
         revision: this.fileRevision(file),
         localChangeCount: merged.localChangeCount,
         remoteChangeCount: merged.remoteChangeCount,
+        changes: merged.changes,
+      }
+    }
+    if (merged?.status === 'conflict') {
+      const revision = this.fileRevision(file)
+      this.pendingPreviewVersions.set(file.id, revision)
+      return {
+        status: 'conflict',
+        revision,
+        localChangeCount: merged.localChangeCount,
+        remoteChangeCount: merged.remoteChangeCount,
+        changes: merged.changes,
+        conflict: {
+          name: file.name,
+          modifiedTime: file.modifiedTime,
+          revision,
+          conflictingPaths: merged.conflictingPaths,
+        },
       }
     }
     return {
@@ -662,9 +682,6 @@ export class GoogleDriveOAuthServerImpl implements GoogleDriveOAuthServer {
         name: file.name,
         modifiedTime: file.modifiedTime,
         revision: this.fileRevision(file),
-        conflictingPaths: merged?.status === 'conflict'
-          ? merged.conflictingPaths
-          : undefined,
         invalidJsonSource: merged?.status === 'invalid-json'
           ? merged.source
           : undefined,
@@ -683,8 +700,29 @@ export class GoogleDriveOAuthServerImpl implements GoogleDriveOAuthServer {
     if (!fileId || this.pendingPreviewVersions.get(fileId) !== revision) {
       throw new Error('The Google Drive merge preview is no longer current.')
     }
+    const accessToken = await this.getAccessToken()
+    const file = await this.resolveResource(accessToken, new URI(resourceUri))
+    if (file.id !== fileId || this.fileRevision(file) !== revision) {
+      this.pendingPreviewVersions.delete(fileId)
+      throw new Error('Google Drive changed again. Refresh and review the newer changes.')
+    }
     this.pendingPreviewVersions.delete(fileId)
     this.previewedFileVersions.set(fileId, revision)
+  }
+
+  async cancelMetadataMergePreview(
+    resourceUri: string,
+    revision: string,
+  ): Promise<void> {
+    const fileId = this.knownResourceFileIds.get(resourceUri)
+    if (fileId) {
+      if (this.previewedFileVersions.get(fileId) === revision) {
+        this.previewedFileVersions.delete(fileId)
+      }
+      if (this.pendingPreviewVersions.get(fileId) === revision) {
+        this.pendingPreviewVersions.delete(fileId)
+      }
+    }
   }
 
   async createDirectory(resourceUri: string): Promise<void> {
@@ -756,6 +794,36 @@ export class GoogleDriveOAuthServerImpl implements GoogleDriveOAuthServer {
             name,
           ),
         )
+      }
+      const pendingPreviewVersion = this.pendingPreviewVersions.get(matches[0].id)
+      if (
+        !overwriteRemoteChanges &&
+        pendingPreviewVersion &&
+        pendingPreviewVersion !== this.fileRevision(matches[0])
+      ) {
+        return {
+          status: 'conflict',
+          conflict: {
+            name,
+            modifiedTime: matches[0].modifiedTime,
+            revision: this.fileRevision(matches[0]),
+            previewOutdated: true,
+          },
+        }
+      }
+      if (!overwriteRemoteChanges && pendingPreviewVersion) {
+        // A field-level review is open, but the user has not applied its
+        // combined result to the editor yet. Do not let an ordinary Save
+        // bypass that explicit approval step.
+        return {
+          status: 'conflict',
+          conflict: {
+            name,
+            modifiedTime: matches[0].modifiedTime,
+            revision: this.fileRevision(matches[0]),
+            reviewRequired: true,
+          },
+        }
       }
       const previewedVersion = this.previewedFileVersions.get(matches[0].id)
       if (
@@ -1782,6 +1850,7 @@ export class GoogleDriveOAuthServerImpl implements GoogleDriveOAuthServer {
     resourceUri: string,
     localContent: Uint8Array,
     previewBaseContent?: Uint8Array,
+    resolutions: Readonly<Record<string, 'local' | 'remote'>> = {},
   ): Promise<
     | GoogleDriveJsonMergeResult
     | {
@@ -1832,7 +1901,7 @@ export class GoogleDriveOAuthServerImpl implements GoogleDriveOAuthServer {
         }
       }
     }
-    return mergeGoogleDriveJson(values[0], values[1], values[2])
+    return mergeGoogleDriveJson(values[0], values[1], values[2], resolutions)
   }
 
   protected hasRemoteConflict(file: DriveFile, resourceUri?: string): boolean {

@@ -10,14 +10,38 @@ export type GoogleDriveJsonMergeResult =
       value: unknown
       localChangeCount: number
       remoteChangeCount: number
+      changes: GoogleDriveChangeEntry[]
     }
-  | { status: 'conflict'; conflictingPaths: string[] }
+  | {
+      status: 'conflict'
+      value: unknown
+      conflictingPaths: string[]
+      localChangeCount: number
+      remoteChangeCount: number
+      changes: GoogleDriveChangeEntry[]
+    }
+
+export type GoogleDriveFieldResolution = 'local' | 'remote'
+
+export interface GoogleDriveChangeEntry {
+  path: string
+  entityId?: string
+  entityLabel?: string
+  property?: string
+  kind: 'added' | 'removed' | 'modified'
+  source: 'local' | 'remote' | 'both' | 'conflict'
+  baseValue?: unknown
+  localValue?: unknown
+  remoteValue?: unknown
+  resultValue?: unknown
+}
 
 const MISSING = Symbol('missing JSON value')
 type MergeValue = unknown | typeof MISSING
 
 interface MergeContext {
   readonly conflictingPaths: Set<string>
+  readonly resolutions: Readonly<Record<string, GoogleDriveFieldResolution>>
 }
 
 /**
@@ -29,13 +53,29 @@ export function mergeGoogleDriveJson(
   base: unknown,
   local: unknown,
   remote: unknown,
+  resolutions: Readonly<Record<string, GoogleDriveFieldResolution>> = {},
 ): GoogleDriveJsonMergeResult {
-  const context: MergeContext = { conflictingPaths: new Set<string>() }
+  const context: MergeContext = {
+    conflictingPaths: new Set<string>(),
+    resolutions,
+  }
   const value = mergeValue(base, local, remote, '', context)
+  const conflictingPaths = [...context.conflictingPaths].sort()
+  const changes = collectGoogleDriveChanges(
+    base,
+    local,
+    remote,
+    value === MISSING ? undefined : value,
+    conflictingPaths,
+  )
   if (context.conflictingPaths.size > 0 || value === MISSING) {
     return {
       status: 'conflict',
-      conflictingPaths: [...context.conflictingPaths].sort(),
+      value: value === MISSING ? undefined : value,
+      conflictingPaths,
+      localChangeCount: countChangedLeaves(base, local),
+      remoteChangeCount: countChangedLeaves(base, remote),
+      changes,
     }
   }
   return {
@@ -43,7 +83,195 @@ export function mergeGoogleDriveJson(
     value,
     localChangeCount: countChangedLeaves(base, local),
     remoteChangeCount: countChangedLeaves(base, remote),
+    changes,
   }
+}
+
+interface SideChange {
+  path: string
+  entityId?: string
+  entityLabel?: string
+  property?: string
+  kind: 'added' | 'removed' | 'modified'
+  baseValue?: unknown
+  value?: unknown
+}
+
+interface EntityContext {
+  entityId?: string
+  entityLabel?: string
+}
+
+export function collectGoogleDriveChanges(
+  base: unknown,
+  local: unknown,
+  remote: unknown,
+  merged?: unknown,
+  conflictingPaths: readonly string[] = [],
+): GoogleDriveChangeEntry[] {
+  const localChanges = new Map(
+    collectSideChanges(base, local).map((change) => [change.path, change]),
+  )
+  const remoteChanges = new Map(
+    collectSideChanges(base, remote).map((change) => [change.path, change]),
+  )
+  const paths = new Set([...localChanges.keys(), ...remoteChanges.keys()])
+  const entries: GoogleDriveChangeEntry[] = []
+
+  for (const path of [...paths].sort()) {
+    const localChange = localChanges.get(path)
+    const remoteChange = remoteChanges.get(path)
+    const reference = remoteChange ?? localChange
+    if (!reference) {
+      continue
+    }
+    const conflicts = conflictingPaths.some(
+      (conflictPath) =>
+        path === conflictPath ||
+        path.startsWith(`${conflictPath}/`) ||
+        conflictPath.startsWith(`${path}/`),
+    )
+    const sameChange = Boolean(
+      localChange &&
+      remoteChange &&
+      localChange.kind === remoteChange.kind &&
+      jsonEqual(localChange.value as MergeValue, remoteChange.value as MergeValue),
+    )
+    const source: GoogleDriveChangeEntry['source'] = conflicts
+      ? 'conflict'
+      : localChange && remoteChange
+        ? sameChange ? 'both' : 'conflict'
+        : remoteChange ? 'remote' : 'local'
+    const entry: GoogleDriveChangeEntry = {
+      path,
+      entityId: reference.entityId,
+      entityLabel: reference.entityLabel,
+      property: reference.property,
+      kind: reference.kind,
+      source,
+      baseValue: reference.baseValue,
+      localValue: localChange?.value,
+      remoteValue: remoteChange?.value,
+    }
+    if (source !== 'conflict') {
+      entry.resultValue = valueAtReviewPath(merged, path)
+    }
+    entries.push(entry)
+  }
+  return entries
+}
+
+function collectSideChanges(base: unknown, side: unknown): SideChange[] {
+  const changes: SideChange[] = []
+  collectSideChange(base as MergeValue, side as MergeValue, '', {}, changes)
+  return changes
+}
+
+function collectSideChange(
+  base: MergeValue,
+  side: MergeValue,
+  path: string,
+  entity: EntityContext,
+  changes: SideChange[],
+): void {
+  if (jsonEqual(base, side)) {
+    return
+  }
+  if (path === '/@graph' && Array.isArray(base) && Array.isArray(side)) {
+    const baseById = byId(base)
+    const sideById = byId(side)
+    const ids = new Set([...baseById.keys(), ...sideById.keys()])
+    for (const id of ids) {
+      const baseEntity = baseById.get(id) ?? MISSING
+      const sideEntity = sideById.get(id) ?? MISSING
+      const candidate = sideEntity === MISSING ? baseEntity : sideEntity
+      const label = isRecord(candidate) && typeof candidate.name === 'string'
+        ? candidate.name
+        : id
+      collectSideChange(
+        baseEntity,
+        sideEntity,
+        `${path}[@id=${JSON.stringify(id)}]`,
+        { entityId: id, entityLabel: label },
+        changes,
+      )
+    }
+    return
+  }
+  const kind: SideChange['kind'] = base === MISSING
+    ? 'added'
+    : side === MISSING ? 'removed' : 'modified'
+  if (base === MISSING || side === MISSING) {
+    changes.push(createSideChange(path, entity, kind, base, side))
+    return
+  }
+  if (isRecord(base) && isRecord(side)) {
+    const keys = new Set([...Object.keys(base), ...Object.keys(side)])
+    for (const key of keys) {
+      if (key === '@id' && entity.entityId) {
+        continue
+      }
+      collectSideChange(
+        valueAt(base, key),
+        valueAt(side, key),
+        childPath(path, key),
+        entity,
+        changes,
+      )
+    }
+    return
+  }
+  changes.push(createSideChange(path, entity, kind, base, side))
+}
+
+function createSideChange(
+  path: string,
+  entity: EntityContext,
+  kind: SideChange['kind'],
+  base: MergeValue,
+  value: MergeValue,
+): SideChange {
+  return {
+    path: path || '/',
+    entityId: entity.entityId,
+    entityLabel: entity.entityLabel,
+    property: entity.entityId && path.includes(']/')
+      ? propertyFromPath(path)
+      : undefined,
+    kind,
+    baseValue: base === MISSING ? undefined : base,
+    value: value === MISSING ? undefined : value,
+  }
+}
+
+function propertyFromPath(path: string): string | undefined {
+  const slash = path.lastIndexOf('/')
+  if (slash < 0) {
+    return undefined
+  }
+  return path.slice(slash + 1).replace(/~1/g, '/').replace(/~0/g, '~') || undefined
+}
+
+function valueAtReviewPath(value: unknown, path: string): unknown {
+  if (value === undefined) {
+    return undefined
+  }
+  const entityMatch = /^\/@graph\[@id=("(?:[^"\\]|\\.)*")\](?:\/(.*))?$/.exec(path)
+  if (entityMatch && isRecord(value) && Array.isArray(value['@graph'])) {
+    const id = JSON.parse(entityMatch[1]) as string
+    let current: unknown = value['@graph'].find(
+      (entry) => isRecord(entry) && entry['@id'] === id,
+    )
+    if (!entityMatch[2]) {
+      return current
+    }
+    for (const rawSegment of entityMatch[2].split('/')) {
+      const segment = rawSegment.replace(/~1/g, '/').replace(/~0/g, '~')
+      current = isRecord(current) ? current[segment] : undefined
+    }
+    return current
+  }
+  return undefined
 }
 
 function mergeValue(
@@ -95,7 +323,15 @@ function mergeValue(
     return mergeArraysById(base, local, remote, path, context)
   }
 
-  context.conflictingPaths.add(path || '/')
+  const conflictPath = path || '/'
+  const resolution = context.resolutions[conflictPath]
+  if (resolution === 'remote') {
+    return remote
+  }
+  if (resolution === 'local') {
+    return local
+  }
+  context.conflictingPaths.add(conflictPath)
   return local
 }
 

@@ -1,0 +1,205 @@
+// ******************************************************************************************
+// Copyright (C) 2025-2026 SZTAKI, Department of Distributed Systems (https://dsd.sztaki.hu).
+//
+// SPDX-License-Identifier: Apache-2.0
+// ******************************************************************************************
+
+import { GoogleDriveChangesReviewService } from '../src/browser/google-drive-changes-review-service'
+
+const preview = {
+  status: 'merged' as const,
+  metadataJson: '{"@graph":[]}',
+  revision: 'metadata-id:version:2',
+  localChangeCount: 1,
+  remoteChangeCount: 1,
+  changes: [
+    {
+      path: '/@graph[@id="./"]/description',
+      entityId: './',
+      entityLabel: 'Dataset',
+      property: 'description',
+      kind: 'modified' as const,
+      source: 'remote' as const,
+      baseValue: 'Old',
+      remoteValue: 'New',
+      resultValue: 'New',
+    },
+  ],
+}
+const localContent = new TextEncoder().encode('{"@graph":[]}')
+const baseContent = new TextEncoder().encode('{"@graph":[]}')
+
+const conflictPreview = {
+  status: 'conflict' as const,
+  revision: 'metadata-id:version:2',
+  localChangeCount: 1,
+  remoteChangeCount: 1,
+  conflict: {
+    name: 'ro-crate-metadata.json',
+    conflictingPaths: ['/@graph[@id="./"]/name'],
+  },
+  changes: [{
+    path: '/@graph[@id="./"]/name',
+    entityId: './',
+    property: 'name',
+    kind: 'modified' as const,
+    source: 'conflict' as const,
+    baseValue: 'Original',
+    localValue: 'Local name',
+    remoteValue: 'Drive name',
+  }],
+}
+
+function createService() {
+  const service = new GoogleDriveChangesReviewService() as any
+  const calls: string[] = []
+  service.changesView = {
+    open: jest.fn(async () => { calls.push('open') }),
+    close: jest.fn(async () => { calls.push('close') }),
+  }
+  service.driveServer = {
+    previewMetadataMerge: jest.fn(async () => preview),
+    acceptMetadataMergePreview: jest.fn(async () => { calls.push('accept') }),
+    cancelMetadataMergePreview: jest.fn(async () => { calls.push('cancel') }),
+  }
+  service.remoteReloadService = {
+    previewMerge: jest.fn(async () => { calls.push('apply') }),
+    reload: jest.fn(async () => { calls.push('reload') }),
+  }
+  service.appStateService = { roCrate: { '@graph': [] } }
+  service.messageService = {
+    info: jest.fn(async () => undefined),
+  }
+  return { calls, service }
+}
+
+describe('GoogleDriveChangesReviewService', () => {
+  test('opens a review without modifying the editor or accepting the revision', async () => {
+    const { calls, service } = createService()
+    await service.showReview({
+      workspaceUri: 'gdrive://drive/root/Dataset',
+      metadataUri: 'gdrive://drive/root/Dataset/ro-crate-metadata.json',
+      preview,
+      expectedCrate: { '@graph': [] },
+      localContent,
+      baseContent,
+    })
+
+    expect(calls).toEqual(['open'])
+    expect(service.current.phase).toBe('ready')
+  })
+
+  test('accepts the reviewed revision before applying it to the editor', async () => {
+    const { calls, service } = createService()
+    await service.showReview({
+      workspaceUri: 'gdrive://drive/root/Dataset',
+      metadataUri: 'gdrive://drive/root/Dataset/ro-crate-metadata.json',
+      preview,
+      expectedCrate: { '@graph': [] },
+      localContent,
+      baseContent,
+    })
+    await service.apply()
+
+    expect(calls).toEqual(['open', 'accept', 'apply'])
+    expect(service.current.phase).toBe('applied')
+  })
+
+  test('revokes Save authorization when the editor changed during review', async () => {
+    const { calls, service } = createService()
+    service.remoteReloadService.previewMerge.mockRejectedValue(
+      new Error('The open crate changed during review.'),
+    )
+    await service.showReview({
+      workspaceUri: 'gdrive://drive/root/Dataset',
+      metadataUri: 'gdrive://drive/root/Dataset/ro-crate-metadata.json',
+      preview,
+      expectedCrate: { '@graph': [] },
+      localContent,
+      baseContent,
+    })
+    await service.apply()
+
+    expect(calls).toEqual(['open', 'accept', 'cancel'])
+    expect(service.current.phase).toBe('error')
+    expect(service.current.error).toContain('open crate changed')
+  })
+
+  test('hides a review without discarding its pending state', async () => {
+    const { calls, service } = createService()
+    await service.showReview({
+      workspaceUri: 'gdrive://drive/root/Dataset',
+      metadataUri: 'gdrive://drive/root/Dataset/ro-crate-metadata.json',
+      preview,
+      expectedCrate: { '@graph': [] },
+      localContent,
+      baseContent,
+    })
+    await service.hide()
+
+    expect(calls).toEqual(['open', 'close'])
+    expect(service.current.phase).toBe('ready')
+  })
+
+  test('reopens a pending review', async () => {
+    const { calls, service } = createService()
+    await service.showReview({
+      workspaceUri: 'gdrive://drive/root/Dataset',
+      metadataUri: 'gdrive://drive/root/Dataset/ro-crate-metadata.json',
+      preview,
+      expectedCrate: { '@graph': [] },
+      localContent,
+      baseContent,
+    })
+    await service.hide()
+    await service.reopen()
+
+    expect(calls).toEqual(['open', 'close', 'open'])
+  })
+
+  test('cancels the pending review before discarding local edits', async () => {
+    const { calls, service } = createService()
+    await service.showReview({
+      workspaceUri: 'gdrive://drive/root/Dataset',
+      metadataUri: 'gdrive://drive/root/Dataset/ro-crate-metadata.json',
+      preview,
+      expectedCrate: { '@graph': [] },
+      localContent,
+      baseContent,
+    })
+    await service.reload()
+
+    expect(calls).toEqual(['open', 'cancel', 'reload'])
+    expect(service.current).toBeUndefined()
+  })
+
+  test('requires and applies a per-field conflict choice', async () => {
+    const { calls, service } = createService()
+    service.driveServer.previewMetadataMerge.mockResolvedValue(preview)
+    await service.showReview({
+      workspaceUri: 'gdrive://drive/root/Dataset',
+      metadataUri: 'gdrive://drive/root/Dataset/ro-crate-metadata.json',
+      preview: conflictPreview,
+      expectedCrate: { '@graph': [] },
+      localContent,
+      baseContent,
+    })
+
+    await service.apply()
+    expect(service.current.phase).toBe('error')
+    expect(service.driveServer.acceptMetadataMergePreview).not.toHaveBeenCalled()
+
+    service.request.phase = 'ready'
+    service.choose('/@graph[@id="./"]/name', 'remote')
+    await service.apply()
+
+    expect(service.driveServer.previewMetadataMerge).toHaveBeenCalledWith(
+      'gdrive://drive/root/Dataset/ro-crate-metadata.json',
+      localContent,
+      baseContent,
+      { '/@graph[@id="./"]/name': 'remote' },
+    )
+    expect(calls).toEqual(['open', 'accept', 'apply'])
+    expect(service.current.phase).toBe('applied')
+  })
+})

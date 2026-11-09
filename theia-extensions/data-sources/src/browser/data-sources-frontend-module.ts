@@ -6,8 +6,10 @@
 
 import {
   ApplicationShell,
+  bindViewContribution,
   FrontendApplicationContribution,
   WebSocketConnectionProvider,
+  WidgetFactory,
 } from '@theia/core/lib/browser'
 import { WindowService } from '@theia/core/lib/browser/window/window-service'
 import {
@@ -42,6 +44,12 @@ import { GoogleDriveRemoteReloadService } from './google-drive-remote-reload-ser
 import { GoogleDriveRemoteChangeMonitor } from './google-drive-remote-change-monitor'
 import { GoogleDriveWorkspaceService } from './google-drive-workspace-service'
 import { GoogleDriveStatusBarContribution } from './google-drive-status-bar-contribution'
+import { GoogleDriveChangesContribution } from './google-drive-changes-contribution'
+import { GoogleDriveChangesReviewService } from './google-drive-changes-review-service'
+import { GoogleDriveChangesWidget } from './google-drive-changes-widget'
+import { GoogleDriveChangesView } from './google-drive-changes-view'
+
+import '../../src/browser/style/google-drive-changes.css'
 
 export default new ContainerModule((bind, _unbind, _isBound, rebind) => {
   bindDataSourcesPreferences(bind)
@@ -71,6 +79,14 @@ export default new ContainerModule((bind, _unbind, _isBound, rebind) => {
   bind(GoogleDriveAuthService).toSelf().inSingletonScope()
   bind(GoogleDriveFileSystemProvider).toSelf().inSingletonScope()
   bind(GoogleDriveRemoteChangeMonitor).toSelf().inSingletonScope()
+  bindViewContribution(bind, GoogleDriveChangesContribution)
+  bind(GoogleDriveChangesView).toService(GoogleDriveChangesContribution)
+  bind(GoogleDriveChangesReviewService).toSelf().inSingletonScope()
+  bind(GoogleDriveChangesWidget).toSelf()
+  bind(WidgetFactory).toDynamicValue((context) => ({
+    id: GoogleDriveChangesWidget.ID,
+    createWidget: () => context.container.get(GoogleDriveChangesWidget),
+  })).inSingletonScope()
   bind(GoogleDriveRemoteReloadService)
     .toDynamicValue((context) => {
       const refreshEditors = (crate: Record<string, unknown>) => {

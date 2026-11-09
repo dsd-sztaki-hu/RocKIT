@@ -874,6 +874,19 @@ describe('GoogleDriveOAuthServerImpl virtual filesystem', () => {
     })
     expect(patchRequests).toBe(0)
 
+    await expect(server.previewMetadataMerge(
+      metadataUri,
+      new TextEncoder().encode('{"@graph":[{"@id":"./","name":"Local name"}]}'),
+      new TextEncoder().encode('{"@graph":[{"@id":"./","name":"Base name"}]}'),
+      { '/@graph[@id="./"]/name': 'remote' },
+    )).resolves.toMatchObject({
+      status: 'merged',
+      revision: 'metadata-id:version:2',
+      metadataJson: `${JSON.stringify({
+        '@graph': [{ '@id': './', name: 'Drive name' }],
+      }, undefined, 2)}\n`,
+    })
+
     await expect(
       server.writeFile(
         metadataUri,
@@ -887,7 +900,7 @@ describe('GoogleDriveOAuthServerImpl virtual filesystem', () => {
         name: 'ro-crate-metadata.json',
         modifiedTime: '2026-11-03T10:00:02Z',
         revision: 'metadata-id:version:2',
-        conflictingPaths: ['/@graph[@id="./"]/name'],
+        reviewRequired: true,
       },
     })
     expect(patchRequests).toBe(0)
@@ -1001,7 +1014,7 @@ describe('GoogleDriveOAuthServerImpl virtual filesystem', () => {
       localContent,
       editorBase,
     )
-    expect(preview).toEqual({
+    expect(preview).toMatchObject({
       status: 'merged',
       revision: 'metadata-id:version:2',
       localChangeCount: 1,
@@ -1015,7 +1028,13 @@ describe('GoogleDriveOAuthServerImpl virtual filesystem', () => {
     await expect(server.writeFile(
       metadataUri,
       new TextEncoder().encode(preview.metadataJson),
-    )).resolves.toMatchObject({ status: 'conflict' })
+    )).resolves.toMatchObject({
+      status: 'conflict',
+      conflict: {
+        reviewRequired: true,
+        revision: 'metadata-id:version:2',
+      },
+    })
     expect(uploadedMetadata).toBeUndefined()
     await server.acceptMetadataMergePreview(metadataUri, preview.revision)
     await expect(server.getRemoteChange(metadataUri)).resolves.toMatchObject({
@@ -1043,7 +1062,23 @@ describe('GoogleDriveOAuthServerImpl virtual filesystem', () => {
     if (latestPreview.status !== 'merged') {
       throw new Error('Expected the latest merge preview.')
     }
-    await server.acceptMetadataMergePreview(metadataUri, latestPreview.revision)
+    remoteVersion = 4
+    await expect(
+      server.acceptMetadataMergePreview(metadataUri, latestPreview.revision),
+    ).rejects.toThrow('Google Drive changed again')
+    const finalPreview = await server.previewMetadataMerge(
+      metadataUri,
+      new TextEncoder().encode(latestPreview.metadataJson),
+      editorBase,
+    )
+    expect(finalPreview).toMatchObject({
+      status: 'merged',
+      revision: 'metadata-id:version:4',
+    })
+    if (finalPreview.status !== 'merged') {
+      throw new Error('Expected the final merge preview.')
+    }
+    await server.acceptMetadataMergePreview(metadataUri, finalPreview.revision)
 
     const reviewedMetadata = {
       '@graph': [

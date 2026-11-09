@@ -42,6 +42,8 @@ import { LoadMaskService } from 'rockit-loadmask/lib/browser/loadmask-service'
 
 export type GoogleDriveConflictResolution = 'overwrite' | 'reload' | 'cancel'
 
+const RO_CRATE_METADATA_FILE = 'ro-crate-metadata.json'
+
 @injectable()
 export class GoogleDriveFileSystemProvider implements FileSystemProvider {
   readonly capabilities =
@@ -186,10 +188,16 @@ export class GoogleDriveFileSystemProvider implements FileSystemProvider {
         )
       } else if (!this.sameTreeEntry(entry, current)) {
         treeChanges.push(this.treeChange('updated', current))
-        fileChanges.push({
-          resource: resource.resolve(current.path),
-          type: FileChangeType.UPDATED,
-        })
+        // Metadata revisions are reviewed by GoogleDriveRemoteChangeMonitor.
+        // Emitting a normal filesystem update here also makes Theia display
+        // its generic "changed outside the application" prompt, competing
+        // with the structured Drive merge review.
+        if (!this.isRoCrateMetadata(current.path)) {
+          fileChanges.push({
+            resource: resource.resolve(current.path),
+            type: FileChangeType.UPDATED,
+          })
+        }
       }
     }
     for (const [id, entry] of next) {
@@ -237,6 +245,10 @@ export class GoogleDriveFileSystemProvider implements FileSystemProvider {
       left.mtime === right.mtime &&
       left.ctime === right.ctime
     )
+  }
+
+  protected isRoCrateMetadata(path: string): boolean {
+    return path.split('/').pop() === RO_CRATE_METADATA_FILE
   }
 
   mkdir(resource: URI): Promise<void> {
@@ -325,6 +337,23 @@ export class GoogleDriveFileSystemProvider implements FileSystemProvider {
     const { ConfirmDialog, ConfirmSaveDialog } = await import(
       '@theia/core/lib/browser/dialogs'
     )
+    if (conflict.reviewRequired) {
+      await new ConfirmDialog({
+        title: nls.localize(
+          'rockit/dataSources/googleDriveChangesReviewRequiredTitle',
+          'Review Google Drive changes',
+        ),
+        msg: nls.localize(
+          'rockit/dataSources/googleDriveChangesReviewRequiredMessage',
+          'Apply the combined preview in the Google Drive Changes panel before saving. Your local edits have not been uploaded.',
+        ),
+        ok: nls.localize(
+          'rockit/dataSources/googleDriveChangesReviewRequiredAction',
+          'Back to review',
+        ),
+      }).open()
+      return 'cancel'
+    }
     const changedAt = conflict.modifiedTime
       ? nls.localize(
           'rockit/dataSources/googleDriveConflictChangedAt',
