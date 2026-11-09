@@ -16,22 +16,26 @@ import {
   GoogleDriveConnectionStatus,
   GoogleDriveEntry,
   GoogleDriveFolder,
+  GoogleDriveMergePreview,
   GoogleDriveOAuthClient,
   GoogleDriveOAuthServer,
   GoogleDriveTreeEntry,
+  GoogleDriveTreeRefresh,
   GoogleDriveWriteConflict,
   GoogleDriveWriteResult,
+  GOOGLE_DRIVE_AUTHORIZATION_REQUIRED_MARKER,
   GOOGLE_DRIVE_OAUTH_CALLBACK_PATH,
 } from '../common/google-drive-oauth-protocol'
+import {
+  GoogleDriveJsonMergeResult,
+  mergeGoogleDriveJson,
+} from '../common/google-drive-json-merge'
 
 const GOOGLE_AUTH_URL = 'https://accounts.google.com/o/oauth2/v2/auth'
 const GOOGLE_TOKEN_URL = 'https://oauth2.googleapis.com/token'
 const GOOGLE_DRIVE_API_URL = 'https://www.googleapis.com/drive/v3'
 const GOOGLE_DRIVE_UPLOAD_API_URL = 'https://www.googleapis.com/upload/drive/v3'
-const GOOGLE_DRIVE_SCOPE = [
-  'https://www.googleapis.com/auth/drive.readonly',
-  'https://www.googleapis.com/auth/drive.file',
-].join(' ')
+const GOOGLE_DRIVE_SCOPE = 'https://www.googleapis.com/auth/drive'
 const CALLBACK_PATH = GOOGLE_DRIVE_OAUTH_CALLBACK_PATH
 const AUTH_TIMEOUT_MS = 5 * 60 * 1000
 const KEYTAR_SERVICE = 'RocKIT.GoogleDrive'
@@ -48,11 +52,12 @@ interface GoogleTokenResponse {
   access_token: string
   expires_in: number
   refresh_token?: string
-  scope: string
+  scope?: string
   token_type: string
 }
 
 interface StoredGoogleTokens extends GoogleTokenResponse {
+  scope: string
   clientId: string
   clientSecretEnv?: string
   obtainedAt: number
@@ -62,6 +67,8 @@ interface GoogleTokenErrorResponse {
   error?: string
   error_description?: string
 }
+
+class GoogleDriveAuthorizationExpiredError extends Error {}
 
 interface PendingAuthorization {
   readonly ready: Deferred<void>
@@ -85,16 +92,54 @@ interface DriveFile {
   id: string
   name: string
   mimeType: string
+  driveId?: string
+  parents?: string[]
   size?: string
   createdTime?: string
   modifiedTime?: string
   version?: string
+  trashed?: boolean
   capabilities?: { canDownload?: boolean }
 }
 
 interface DriveFileList {
   nextPageToken?: string
   files?: DriveFile[]
+}
+
+interface DriveChange {
+  fileId: string
+  removed?: boolean
+  file?: DriveFile
+}
+
+interface DriveChangeList {
+  changes?: DriveChange[]
+  nextPageToken?: string
+  newStartPageToken?: string
+}
+
+interface DriveStartPageToken {
+  startPageToken?: string
+}
+
+interface DriveChangesSinceToken {
+  changes: DriveChange[]
+  newStartPageToken: string
+}
+
+interface GoogleDriveTreeScan {
+  entries: GoogleDriveTreeEntry[]
+  fileIds: Set<string>
+  folderIds: Set<string>
+  driveId?: string
+}
+
+interface GoogleDriveTreeSyncState {
+  pageToken: string
+  fileIds: Set<string>
+  folderIds: Set<string>
+  driveId?: string
 }
 
 interface ExportFormat {
@@ -138,6 +183,10 @@ export class GoogleDriveOAuthServerImpl implements GoogleDriveOAuthServer {
   protected readonly pendingAuthorizations = new Map<string, PendingAuthorization>()
   protected readonly knownFileVersions = new Map<string, string>()
   protected readonly knownResourceFileIds = new Map<string, string>()
+  protected readonly knownFileContents = new Map<string, Uint8Array>()
+  protected readonly pendingPreviewVersions = new Map<string, string>()
+  protected readonly previewedFileVersions = new Map<string, string>()
+  protected readonly treeSyncStates = new Map<string, GoogleDriveTreeSyncState>()
 
   setClient(client: GoogleDriveOAuthClient | undefined): void {
     this.client = client
@@ -281,6 +330,10 @@ export class GoogleDriveOAuthServerImpl implements GoogleDriveOAuthServer {
     this.pendingAuthorizations.clear()
     this.knownFileVersions.clear()
     this.knownResourceFileIds.clear()
+    this.knownFileContents.clear()
+    this.previewedFileVersions.clear()
+    this.pendingPreviewVersions.clear()
+    this.treeSyncStates.clear()
     await this.secureStorage.deletePassword(KEYTAR_SERVICE, KEYTAR_ACCOUNT)
   }
 
@@ -366,6 +419,9 @@ export class GoogleDriveOAuthServerImpl implements GoogleDriveOAuthServer {
     if (!stored) {
       return { state: 'disconnected' }
     }
+    if (!this.hasRequiredDriveScope(stored.scope)) {
+      return { state: 'expired' }
+    }
 
     const expiresAt = stored.obtainedAt + stored.expires_in * 1000
     if (Date.now() < expiresAt - 60_000) {
@@ -379,6 +435,9 @@ export class GoogleDriveOAuthServerImpl implements GoogleDriveOAuthServer {
       await this.getAccessToken()
       return { state: 'connected' }
     } catch (error) {
+      if (error instanceof GoogleDriveAuthorizationExpiredError) {
+        return { state: 'expired' }
+      }
       return {
         state: 'error',
         message: error instanceof Error ? error.message : String(error),
@@ -434,7 +493,56 @@ export class GoogleDriveOAuthServerImpl implements GoogleDriveOAuthServer {
 
   async scanTree(resourceUri: string): Promise<GoogleDriveTreeEntry[]> {
     const accessToken = await this.getAccessToken()
+    return (await this.scanTreeWithAccessToken(accessToken, resourceUri)).entries
+  }
+
+  async refreshTree(
+    resourceUri: string,
+    forceFullScan = false,
+  ): Promise<GoogleDriveTreeRefresh> {
+    const accessToken = await this.getAccessToken()
+    const currentState = this.treeSyncStates.get(resourceUri)
+    if (forceFullScan || !currentState) {
+      const root = await this.resolveResource(accessToken, new URI(resourceUri))
+      const pageToken = await this.getStartPageToken(accessToken, root.driveId)
+      const scan = await this.scanTreeFromRoot(accessToken, root)
+      this.treeSyncStates.set(resourceUri, this.toTreeSyncState(scan, pageToken))
+      return { entries: scan.entries }
+    }
+
+    const changePage = await this.listChanges(
+      accessToken,
+      currentState.pageToken,
+      currentState.driveId,
+    )
+    const relevant = changePage.changes.some((change) =>
+      this.isTreeChangeRelevant(change, currentState),
+    )
+    if (!relevant) {
+      currentState.pageToken = changePage.newStartPageToken
+      return {}
+    }
+
+    const scan = await this.scanTreeWithAccessToken(accessToken, resourceUri)
+    this.treeSyncStates.set(
+      resourceUri,
+      this.toTreeSyncState(scan, changePage.newStartPageToken),
+    )
+    return { entries: scan.entries }
+  }
+
+  protected async scanTreeWithAccessToken(
+    accessToken: string,
+    resourceUri: string,
+  ): Promise<GoogleDriveTreeScan> {
     const root = await this.resolveResource(accessToken, new URI(resourceUri))
+    return this.scanTreeFromRoot(accessToken, root)
+  }
+
+  protected async scanTreeFromRoot(
+    accessToken: string,
+    root: DriveFile,
+  ): Promise<GoogleDriveTreeScan> {
     if (root.mimeType !== FOLDER_MIME_TYPE) {
       throw new Error(
         nls.localize(
@@ -446,6 +554,8 @@ export class GoogleDriveOAuthServerImpl implements GoogleDriveOAuthServer {
     }
 
     const entries: GoogleDriveTreeEntry[] = []
+    const fileIds = new Set<string>([root.id])
+    const folderIds = new Set<string>([root.id])
     const pending: Array<{ folder: DriveFile; path: string }> = [
       { folder: root, path: '' },
     ]
@@ -461,13 +571,21 @@ export class GoogleDriveOAuthServerImpl implements GoogleDriveOAuthServer {
         }
         const entry = this.toEntry(child)
         const path = current.path ? `${current.path}/${entry.name}` : entry.name
-        entries.push({ ...entry, path })
+        entries.push({
+          ...entry,
+          id: child.id,
+          path,
+          revision: this.fileVersionFingerprint(child),
+        })
+        fileIds.add(child.id)
         if (child.mimeType === FOLDER_MIME_TYPE) {
+          folderIds.add(child.id)
           pending.push({ folder: child, path })
         }
       }
     }
-    return entries.sort((left, right) => left.path.localeCompare(right.path))
+    entries.sort((left, right) => left.path.localeCompare(right.path))
+    return { entries, fileIds, folderIds, driveId: root.driveId }
   }
 
   async readFile(resourceUri: string): Promise<Uint8Array> {
@@ -483,7 +601,9 @@ export class GoogleDriveOAuthServerImpl implements GoogleDriveOAuthServer {
       )
     }
     const content = await this.readFileContent(accessToken, file)
-    this.rememberFileVersion(file, resourceUri)
+    if (this.rememberFileVersion(file, resourceUri)) {
+      this.knownFileContents.set(file.id, content.slice())
+    }
     return content
   }
 
@@ -503,6 +623,68 @@ export class GoogleDriveOAuthServerImpl implements GoogleDriveOAuthServer {
       modifiedTime: file.modifiedTime,
       revision: this.fileRevision(file),
     }
+  }
+
+  async previewMetadataMerge(
+    resourceUri: string,
+    localContent: Uint8Array,
+    baseContent?: Uint8Array,
+  ): Promise<GoogleDriveMergePreview> {
+    const accessToken = await this.getAccessToken()
+    const file = await this.resolveResource(accessToken, new URI(resourceUri))
+    this.previewedFileVersions.delete(file.id)
+    this.pendingPreviewVersions.delete(file.id)
+    if (!baseContent && !this.hasRemoteConflict(file, resourceUri)) {
+      return { status: 'current' }
+    }
+    // Read Drive without advancing the backend baseline. A later save is
+    // allowed only against the exact revision shown in this preview.
+    const merged = await this.tryMergeMetadataConflict(
+      accessToken,
+      file,
+      resourceUri,
+      localContent,
+      baseContent,
+    )
+    if (merged?.status === 'merged') {
+      this.pendingPreviewVersions.set(file.id, this.fileRevision(file))
+      return {
+        status: 'merged',
+        metadataJson: `${JSON.stringify(merged.value, undefined, 2)}\n`,
+        revision: this.fileRevision(file),
+        localChangeCount: merged.localChangeCount,
+        remoteChangeCount: merged.remoteChangeCount,
+      }
+    }
+    return {
+      status: 'conflict',
+      conflict: {
+        name: file.name,
+        modifiedTime: file.modifiedTime,
+        revision: this.fileRevision(file),
+        conflictingPaths: merged?.status === 'conflict'
+          ? merged.conflictingPaths
+          : undefined,
+        invalidJsonSource: merged?.status === 'invalid-json'
+          ? merged.source
+          : undefined,
+        invalidJsonMessage: merged?.status === 'invalid-json'
+          ? merged.message
+          : undefined,
+      },
+    }
+  }
+
+  async acceptMetadataMergePreview(
+    resourceUri: string,
+    revision: string,
+  ): Promise<void> {
+    const fileId = this.knownResourceFileIds.get(resourceUri)
+    if (!fileId || this.pendingPreviewVersions.get(fileId) !== revision) {
+      throw new Error('The Google Drive merge preview is no longer current.')
+    }
+    this.pendingPreviewVersions.delete(fileId)
+    this.previewedFileVersions.set(fileId, revision)
   }
 
   async createDirectory(resourceUri: string): Promise<void> {
@@ -575,9 +757,11 @@ export class GoogleDriveOAuthServerImpl implements GoogleDriveOAuthServer {
           ),
         )
       }
+      const previewedVersion = this.previewedFileVersions.get(matches[0].id)
       if (
         !overwriteRemoteChanges &&
-        this.hasRemoteConflict(matches[0], resourceUri)
+        previewedVersion &&
+        previewedVersion !== this.fileRevision(matches[0])
       ) {
         return {
           status: 'conflict',
@@ -585,6 +769,63 @@ export class GoogleDriveOAuthServerImpl implements GoogleDriveOAuthServer {
             name,
             modifiedTime: matches[0].modifiedTime,
             revision: this.fileRevision(matches[0]),
+            previewOutdated: true,
+          },
+        }
+      }
+      if (!overwriteRemoteChanges && previewedVersion) {
+        // The editor has already shown the combined crate at this exact
+        // revision. Save what the user reviewed (including further edits).
+        const updated = await this.updateFileContent(
+          accessToken,
+          matches[0].id,
+          name,
+          content,
+        )
+        this.rememberFileContent(updated, resourceUri, content)
+        return { status: 'written' }
+      }
+      if (
+        !overwriteRemoteChanges &&
+        this.hasRemoteConflict(matches[0], resourceUri)
+      ) {
+        const merged = await this.tryMergeMetadataConflict(
+          accessToken,
+          matches[0],
+          resourceUri,
+          content,
+        )
+        if (merged?.status === 'merged') {
+          const metadataJson = `${JSON.stringify(merged.value, undefined, 2)}\n`
+          const mergedContent = new TextEncoder().encode(metadataJson)
+          const updated = await this.updateFileContent(
+            accessToken,
+            matches[0].id,
+            name,
+            mergedContent,
+          )
+          this.rememberFileContent(updated, resourceUri, mergedContent)
+          return {
+            status: 'merged',
+            localChangeCount: merged.localChangeCount,
+            remoteChangeCount: merged.remoteChangeCount,
+            metadataJson,
+          }
+        }
+        return {
+          status: 'conflict',
+          conflict: {
+            name,
+            modifiedTime: matches[0].modifiedTime,
+            revision: this.fileRevision(matches[0]),
+            conflictingPaths:
+              merged?.status === 'conflict'
+                ? merged.conflictingPaths
+                : undefined,
+            invalidJsonSource:
+              merged?.status === 'invalid-json' ? merged.source : undefined,
+            invalidJsonMessage:
+              merged?.status === 'invalid-json' ? merged.message : undefined,
           },
         }
       }
@@ -594,7 +835,7 @@ export class GoogleDriveOAuthServerImpl implements GoogleDriveOAuthServer {
         name,
         content,
       )
-      this.rememberFileVersion(updated, resourceUri)
+      this.rememberFileContent(updated, resourceUri, content)
       return { status: 'written' }
     }
     const created = await this.createFileContent(
@@ -603,7 +844,7 @@ export class GoogleDriveOAuthServerImpl implements GoogleDriveOAuthServer {
       name,
       content,
     )
-    this.rememberFileVersion(created, resourceUri)
+    this.rememberFileContent(created, resourceUri, content)
     return { status: 'written' }
   }
 
@@ -762,6 +1003,7 @@ export class GoogleDriveOAuthServerImpl implements GoogleDriveOAuthServer {
     await this.deleteFile(accessToken, file.id)
     this.knownResourceFileIds.delete(resourceUri)
     this.knownFileVersions.delete(file.id)
+    this.knownFileContents.delete(file.id)
   }
 
   protected async deleteFile(accessToken: string, fileId: string): Promise<void> {
@@ -945,6 +1187,7 @@ export class GoogleDriveOAuthServerImpl implements GoogleDriveOAuthServer {
     const previousTokens = await this.readStoredTokens()
     const storedTokens: StoredGoogleTokens = {
       ...tokens,
+      scope: tokens.scope || GOOGLE_DRIVE_SCOPE,
       refresh_token:
         tokens.refresh_token ||
         (previousTokens?.clientId === clientId
@@ -969,6 +1212,14 @@ export class GoogleDriveOAuthServerImpl implements GoogleDriveOAuthServer {
           'rockit/dataSources/googleDriveReconnect',
           'Connect Google Drive again to continue.',
         ),
+      )
+    }
+    if (!this.hasRequiredDriveScope(stored.scope)) {
+      throw new GoogleDriveAuthorizationExpiredError(
+        `${GOOGLE_DRIVE_AUTHORIZATION_REQUIRED_MARKER}: ${nls.localize(
+          'rockit/dataSources/googleDriveWriteAuthorizationRequired',
+          'Google Drive authorization must be updated to allow saving. Reconnect Google Drive and approve the requested access.',
+        )}`,
       )
     }
     const expiresAt = stored.obtainedAt + stored.expires_in * 1000
@@ -1006,15 +1257,17 @@ export class GoogleDriveOAuthServerImpl implements GoogleDriveOAuthServer {
       }),
     })
     if (!response.ok) {
-      throw new Error(
-        await this.responseError(
-          response,
-          nls.localize(
-            'rockit/dataSources/googleDriveTokenRefreshFailed',
-            'Google token refresh failed',
-          ),
+      const detail = await this.responseError(
+        response,
+        nls.localize(
+          'rockit/dataSources/googleDriveTokenRefreshFailed',
+          'Google token refresh failed',
         ),
       )
+      if (response.status === 400 && detail.includes('invalid_grant')) {
+        throw new GoogleDriveAuthorizationExpiredError(detail)
+      }
+      throw new Error(detail)
     }
     const refreshed = (await response.json()) as Partial<GoogleTokenResponse>
     if (!refreshed.access_token || !refreshed.expires_in) {
@@ -1039,6 +1292,16 @@ export class GoogleDriveOAuthServerImpl implements GoogleDriveOAuthServer {
       JSON.stringify(next),
     )
     return next.access_token
+  }
+
+  protected hasRequiredDriveScope(scope: string | undefined): boolean {
+    return (scope ?? '')
+      .split(/\s+/)
+      .some(
+        (value) =>
+          value === 'drive' ||
+          value === 'https://www.googleapis.com/auth/drive',
+      )
   }
 
   protected async readStoredTokens(): Promise<StoredGoogleTokens | undefined> {
@@ -1180,11 +1443,97 @@ export class GoogleDriveOAuthServerImpl implements GoogleDriveOAuthServer {
     )
   }
 
+  protected toTreeSyncState(
+    scan: GoogleDriveTreeScan,
+    pageToken: string,
+  ): GoogleDriveTreeSyncState {
+    return {
+      pageToken,
+      fileIds: scan.fileIds,
+      folderIds: scan.folderIds,
+      driveId: scan.driveId,
+    }
+  }
+
+  protected isTreeChangeRelevant(
+    change: DriveChange,
+    state: GoogleDriveTreeSyncState,
+  ): boolean {
+    if (state.fileIds.has(change.fileId)) {
+      return true
+    }
+    return Boolean(
+      change.file?.parents?.some((parentId) => state.folderIds.has(parentId)),
+    )
+  }
+
+  protected async getStartPageToken(
+    accessToken: string,
+    driveId?: string,
+  ): Promise<string> {
+    const url = new URL(`${GOOGLE_DRIVE_API_URL}/changes/startPageToken`)
+    url.searchParams.set('supportsAllDrives', 'true')
+    if (driveId) {
+      url.searchParams.set('driveId', driveId)
+    }
+    const response = await this.requestJson<DriveStartPageToken>(accessToken, url)
+    if (!response.startPageToken) {
+      throw new Error(
+        nls.localize(
+          'rockit/dataSources/googleDriveStartPageTokenMissing',
+          'Google Drive did not return a change tracking token.',
+        ),
+      )
+    }
+    return response.startPageToken
+  }
+
+  protected async listChanges(
+    accessToken: string,
+    startPageToken: string,
+    driveId?: string,
+  ): Promise<DriveChangesSinceToken> {
+    const changes: DriveChange[] = []
+    let pageToken = startPageToken
+    while (true) {
+      const url = new URL(`${GOOGLE_DRIVE_API_URL}/changes`)
+      url.searchParams.set('pageToken', pageToken)
+      url.searchParams.set('pageSize', '1000')
+      url.searchParams.set('includeRemoved', 'true')
+      url.searchParams.set('includeItemsFromAllDrives', 'true')
+      url.searchParams.set('supportsAllDrives', 'true')
+      url.searchParams.set('spaces', 'drive')
+      url.searchParams.set(
+        'fields',
+        'nextPageToken,newStartPageToken,changes(fileId,removed,file(id,name,mimeType,driveId,parents,trashed,size,createdTime,modifiedTime,version,capabilities(canDownload)))',
+      )
+      if (driveId) {
+        url.searchParams.set('driveId', driveId)
+      }
+
+      const page = await this.requestJson<DriveChangeList>(accessToken, url)
+      changes.push(...(page.changes ?? []))
+      if (page.nextPageToken) {
+        pageToken = page.nextPageToken
+        continue
+      }
+      if (!page.newStartPageToken) {
+        throw new Error(
+          nls.localize(
+            'rockit/dataSources/googleDriveNextPageTokenMissing',
+            'Google Drive did not return the next change tracking token.',
+          ),
+        )
+      }
+      return { changes, newStartPageToken: page.newStartPageToken }
+    }
+  }
+
   protected async getFile(accessToken: string, fileId: string): Promise<DriveFile> {
     const url = new URL(`${GOOGLE_DRIVE_API_URL}/files/${encodeURIComponent(fileId)}`)
     url.searchParams.set(
       'fields',
-      'id,name,mimeType,size,createdTime,modifiedTime,version,capabilities(canDownload)',
+      'id,name,mimeType,driveId,parents,trashed,size,createdTime,modifiedTime,version,capabilities(canDownload)',
     )
     url.searchParams.set('supportsAllDrives', 'true')
     return this.requestJson<DriveFile>(accessToken, url)
@@ -1204,7 +1553,7 @@ export class GoogleDriveOAuthServerImpl implements GoogleDriveOAuthServer {
       )
       url.searchParams.set(
         'fields',
-        'nextPageToken,files(id,name,mimeType,size,createdTime,modifiedTime,version,capabilities(canDownload))',
+        'nextPageToken,files(id,name,mimeType,driveId,parents,trashed,size,createdTime,modifiedTime,version,capabilities(canDownload))',
       )
       url.searchParams.set('pageSize', '1000')
       url.searchParams.set('supportsAllDrives', 'true')
@@ -1372,14 +1721,118 @@ export class GoogleDriveOAuthServerImpl implements GoogleDriveOAuthServer {
     return (await response.json()) as DriveFile
   }
 
-  protected rememberFileVersion(file: DriveFile, resourceUri?: string): void {
+  protected rememberFileVersion(
+    file: DriveFile,
+    resourceUri?: string,
+  ): boolean {
     const fingerprint = this.fileVersionFingerprint(file)
     if (fingerprint) {
-      this.knownFileVersions.set(file.id, fingerprint)
+      const known = this.knownFileVersions.get(file.id)
+      if (!known || this.isSameOrNewerFileVersion(fingerprint, known)) {
+        this.knownFileVersions.set(file.id, fingerprint)
+      } else {
+        if (resourceUri) {
+          this.knownResourceFileIds.set(resourceUri, file.id)
+        }
+        return false
+      }
     }
     if (resourceUri) {
       this.knownResourceFileIds.set(resourceUri, file.id)
     }
+    return true
+  }
+
+  protected rememberFileContent(
+    file: DriveFile,
+    resourceUri: string,
+    content: Uint8Array,
+  ): void {
+    if (this.rememberFileVersion(file, resourceUri)) {
+      this.knownFileContents.set(file.id, content.slice())
+      this.previewedFileVersions.delete(file.id)
+      this.pendingPreviewVersions.delete(file.id)
+    }
+  }
+
+  protected isSameOrNewerFileVersion(
+    candidate: string,
+    known: string,
+  ): boolean {
+    const candidateVersion = this.numericDriveVersion(candidate)
+    const knownVersion = this.numericDriveVersion(known)
+    if (candidateVersion === undefined || knownVersion === undefined) {
+      return true
+    }
+    return (
+      candidateVersion.length > knownVersion.length ||
+      (candidateVersion.length === knownVersion.length &&
+        candidateVersion >= knownVersion)
+    )
+  }
+
+  protected numericDriveVersion(fingerprint: string): string | undefined {
+    const match = /^version:(\d+)$/.exec(fingerprint)
+    return match ? match[1].replace(/^0+(?=\d)/, '') : undefined
+  }
+
+  protected async tryMergeMetadataConflict(
+    accessToken: string,
+    file: DriveFile,
+    resourceUri: string,
+    localContent: Uint8Array,
+    previewBaseContent?: Uint8Array,
+  ): Promise<
+    | GoogleDriveJsonMergeResult
+    | {
+        status: 'invalid-json'
+        source: 'base' | 'local' | 'remote'
+        message: string
+      }
+    | undefined
+  > {
+    if (
+      file.name.toLowerCase() !== 'ro-crate-metadata.json' ||
+      this.knownResourceFileIds.get(resourceUri) !== file.id
+    ) {
+      return undefined
+    }
+    const baseContent = previewBaseContent ?? this.knownFileContents.get(file.id)
+    if (!baseContent) {
+      return undefined
+    }
+    let remoteContent: Uint8Array
+    try {
+      remoteContent = await this.readFileContent(accessToken, file)
+    } catch (error) {
+      console.warn('Could not three-way merge Google Drive RO-Crate metadata:', error)
+      return undefined
+    }
+    const decoder = new TextDecoder()
+    const inputs = [
+      ['base', baseContent],
+      ['local', localContent],
+      ['remote', remoteContent],
+    ] as const
+    const values: unknown[] = []
+    for (const [source, input] of inputs) {
+      try {
+        values.push(JSON.parse(decoder.decode(input)) as unknown)
+      } catch (error) {
+        const message =
+          error instanceof Error ? error.message : 'Unknown JSON parsing error'
+        console.warn(
+          `Could not three-way merge Google Drive RO-Crate metadata: invalid ${source} JSON:`,
+          error,
+        )
+        return {
+          status: 'invalid-json',
+          source,
+          message: message.slice(0, 300),
+        }
+      }
+    }
+    return mergeGoogleDriveJson(values[0], values[1], values[2])
   }
 
   protected hasRemoteConflict(file: DriveFile, resourceUri?: string): boolean {
@@ -1391,7 +1844,15 @@ export class GoogleDriveOAuthServerImpl implements GoogleDriveOAuthServer {
     }
     const known = this.knownFileVersions.get(file.id)
     const current = this.fileVersionFingerprint(file)
-    return Boolean(known && current && known !== current)
+    if (!known || !current || known === current) {
+      return false
+    }
+    // Drive list/read calls can briefly return an older version immediately
+    // after a write. It is not a new remote edit and must not reopen a merge.
+    if (!this.isSameOrNewerFileVersion(current, known)) {
+      return false
+    }
+    return true
   }
 
   protected fileRevision(file: DriveFile): string {

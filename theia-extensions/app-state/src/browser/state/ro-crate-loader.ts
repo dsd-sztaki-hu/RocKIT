@@ -55,6 +55,7 @@ import { RoCrateMissingNamesDialog } from './ro-crate-missing-names-dialog'
 // import { loadInitialCrateAndProfile } from './initial-state-loader'
 
 const REMOTE_RO_CRATE_CONVERSION_COMMAND_ID = 'RemoteRoCrateConversion.command'
+const GOOGLE_DRIVE_SCHEME = 'gdrive'
 
 class RoCrateOpeningCancelledError extends Error {
     constructor() {
@@ -208,10 +209,55 @@ export class RoCrateLoaderContribution implements FrontendApplicationContributio
         await this.syncRoCrateFromWorkspace()
     }
 
-    public async revertToSavedRoCrate(): Promise<boolean> {
+    /** Show a three-way merge without changing the saved snapshot or Drive. */
+    public async previewMergedRoCrate(
+        workspaceUri: string,
+        metadataJson: string,
+        expectedCrate: Record<string, any>,
+    ): Promise<boolean> {
+        const merged = JSON.parse(metadataJson) as Record<string, any>
+        if (!merged || typeof merged !== 'object' || !Array.isArray(merged['@graph'])) {
+            throw new Error('The merged RO-Crate metadata is invalid.')
+        }
+        const root = this.workspaceService.tryGetRoots()?.[0]?.resource
+        if (root?.toString() !== workspaceUri || this.appStateService.roCrate !== expectedCrate) {
+            return false
+        }
+        this.lastObservedConformsToKey = this.buildConformsToKey(merged)
+        this.roCrateHistoryService.applyRoCrateChange(merged, {
+            label: nls.localize(
+                'rockit/appState/externalChanges/mergePreviewHistory',
+                'Preview Google Drive merge',
+            ),
+            trackHistory: true,
+        })
+        this.appStateService.dirty = this.appStateService.isRoCrateDirty(merged)
+        await this.refreshProfileList(merged)
+        await this.refreshCompleteProfile(merged)
+        return true
+    }
+
+    public async revertToSavedRoCrate(
+        metadataJson?: string,
+        onlyIfClean = false,
+    ): Promise<boolean> {
         const roots = this.workspaceService.tryGetRoots()
         const rootUri = roots?.[0]?.resource
         if (!rootUri) {
+            return false
+        }
+        const initialCrate = this.appStateService.roCrate
+        const canApply = () => {
+            const currentRoot = this.workspaceService.tryGetRoots()?.[0]?.resource
+            const currentCrate = this.appStateService.roCrate
+            return currentRoot?.toString() === rootUri.toString() && (
+                !onlyIfClean || (
+                    currentCrate === initialCrate &&
+                    !this.appStateService.isRoCrateDirty(currentCrate)
+                )
+            )
+        }
+        if (!canApply()) {
             return false
         }
 
@@ -219,6 +265,9 @@ export class RoCrateLoaderContribution implements FrontendApplicationContributio
 
         const roCrateUri = rootUri.resolve('ro-crate-metadata.json')
         const exists = await this.fileService.exists(roCrateUri)
+        if (!canApply()) {
+            return false
+        }
         if (!exists) {
             await this.deleteRoCrateApprovalFiles(roCrateUri)
             this.updateState(undefined, false)
@@ -229,13 +278,24 @@ export class RoCrateLoaderContribution implements FrontendApplicationContributio
         }
 
         try {
-            const crate = await this.loadRoCrateWithNormalization(roCrateUri)
+            const crate = metadataJson === undefined
+                ? await this.loadRoCrateWithNormalization(roCrateUri)
+                : await this.normalizeLoadedRoCrate(
+                    roCrateUri,
+                    JSON.parse(metadataJson) as Record<string, any>,
+                )
             const approval = await this.loadRoCrateApprovalForMetadata(roCrateUri)
-            const changed = this.applyRevertedState(crate, approval)
+            if (!canApply()) {
+                return false
+            }
+            this.applyRevertedState(crate, approval)
             await this.refreshProfileList(crate)
             await this.refreshCompleteProfile(crate)
-            return changed
+            return true
         } catch (parseError) {
+            if (!canApply()) {
+                return false
+            }
             if (
                 parseError instanceof RoCrateOpeningCancelledError ||
                 parseError instanceof RoCrateOpeningDeferredError
@@ -371,6 +431,13 @@ export class RoCrateLoaderContribution implements FrontendApplicationContributio
         metadataUri: URI,
     ): Promise<Record<string, any>> {
         const crate = await this.readRoCrateJson(metadataUri)
+        return this.normalizeLoadedRoCrate(metadataUri, crate)
+    }
+
+    private async normalizeLoadedRoCrate(
+        metadataUri: URI,
+        crate: Record<string, any>,
+    ): Promise<Record<string, any>> {
         const crateWithNormalizedIds = await this.ensureRelativeIdsIfNeeded(metadataUri, crate)
         return this.ensureEntityNames(metadataUri, crateWithNormalizedIds)
     }
@@ -765,6 +832,18 @@ export class RoCrateLoaderContribution implements FrontendApplicationContributio
             return
         }
         const metadataUri = root.resolve('ro-crate-metadata.json')
+        const currentCrate = this.appStateService.roCrate
+        if (
+            metadataUri.scheme === GOOGLE_DRIVE_SCHEME &&
+            currentCrate &&
+            this.appStateService.isRoCrateDirty(currentCrate)
+        ) {
+            // Do not read a newer Drive revision while local edits are dirty.
+            // A Drive read advances the provider's conflict baseline, which
+            // would make the next save look current and overwrite the remote
+            // JSON instead of running the three-way merge.
+            return
+        }
         const exists = await this.metadataFileExistsWithRetry(metadataUri)
         if (exists === undefined) {
             this.scheduleExternalMetadataCheck()
@@ -965,7 +1044,7 @@ export class RoCrateLoaderContribution implements FrontendApplicationContributio
     protected async reloadExternalCrate(metadataUri: URI): Promise<void> {
         try {
             const crate = await this.loadRoCrateWithNormalization(metadataUri)
-            const approval = await this.maintainApprovalForExternalCrateChange(
+            const approval = await this.approvalForExternalCrateChange(
                 metadataUri,
                 crate,
             )
@@ -987,6 +1066,20 @@ export class RoCrateLoaderContribution implements FrontendApplicationContributio
                 ),
             )
         }
+    }
+
+    protected async approvalForExternalCrateChange(
+        metadataUri: URI,
+        nextCrate: Record<string, any>,
+    ): Promise<RoCrateApprovalFile | undefined> {
+        if (metadataUri.scheme === GOOGLE_DRIVE_SCHEME) {
+            // Drive changes come from the shared workspace, not from the local
+            // AI mutation workflow. Adopt both remote files as the new trusted
+            // baseline without manufacturing approval entries or writing the
+            // sidecar back to Drive.
+            return this.readRoCrateApprovalForMetadata(metadataUri)
+        }
+        return this.maintainApprovalForExternalCrateChange(metadataUri, nextCrate)
     }
 
     protected async maintainApprovalForExternalCrateChange(
@@ -1024,6 +1117,20 @@ export class RoCrateLoaderContribution implements FrontendApplicationContributio
         await this.writeRoCrateApprovalFile(metadataUri, legacyApproval)
         await this.deleteLegacyRoCrateApprovalFile(metadataUri)
         return legacyApproval
+    }
+
+    protected async readRoCrateApprovalForMetadata(
+        metadataUri: URI,
+    ): Promise<RoCrateApprovalFile | undefined> {
+        const approval = await this.readRoCrateApprovalFile(
+            this.getRoCrateApprovalUri(metadataUri),
+        )
+        if (approval) {
+            return approval
+        }
+        return this.readRoCrateApprovalFile(
+            this.getLegacyRoCrateApprovalUri(metadataUri),
+        )
     }
 
     protected getRoCrateApprovalUri(metadataUri: URI): URI {

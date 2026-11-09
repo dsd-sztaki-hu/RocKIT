@@ -16,15 +16,18 @@ import {
 } from '../src/browser/google-drive-file-system-provider'
 import { GoogleDriveConnectionStatusService } from '../src/browser/google-drive-connection-status-service'
 import { GoogleDriveOAuthServer } from '../src/common/google-drive-oauth-protocol'
+import { LoadMaskService } from 'rockit-loadmask/lib/browser/loadmask-service'
 
 class ConflictTestProvider extends GoogleDriveFileSystemProvider {
   resolution: GoogleDriveConflictResolution = 'overwrite'
   readonly conflicts: string[] = []
+  loadMaskVisibleDuringConflict?: boolean
 
   protected override async resolveConflict(conflict: {
     name: string
   }): Promise<GoogleDriveConflictResolution> {
     this.conflicts.push(conflict.name)
+    this.loadMaskVisibleDuringConflict = this.loadMaskService?.state.visible
     return this.resolution
   }
 }
@@ -52,6 +55,7 @@ describe('GoogleDriveFileSystemProvider', () => {
         { name: 'data.csv', type: 'file', size: 12, ctime: 1, mtime: 2 },
       ]),
       scanTree: jest.fn(),
+      refreshTree: jest.fn(),
       readFile: jest.fn(async () => new Uint8Array([1, 2])),
       getRemoteChange: jest.fn(),
       createDirectory: jest.fn(async () => undefined),
@@ -182,6 +186,8 @@ describe('GoogleDriveFileSystemProvider', () => {
       connectionStatus as unknown as { driveServer: GoogleDriveOAuthServer }
     ).driveServer = driveServer
     const provider = new ConflictTestProvider()
+    const loadMasks = new LoadMaskService()
+    const saveMask = loadMasks.show({ delay: 0, message: 'Uploading…' })
     ;(provider as unknown as { driveServer: GoogleDriveOAuthServer }).driveServer =
       driveServer
     ;(
@@ -189,6 +195,8 @@ describe('GoogleDriveFileSystemProvider', () => {
         connectionStatus: GoogleDriveConnectionStatusService
       }
     ).connectionStatus = connectionStatus
+    ;(provider as unknown as { loadMaskService: LoadMaskService }).loadMaskService =
+      loadMasks
     const resource = new URI(
       'gdrive://drive/1AbC/Dataset/ro-crate-metadata.json',
     )
@@ -199,6 +207,8 @@ describe('GoogleDriveFileSystemProvider', () => {
     })
 
     expect(provider.conflicts).toEqual(['ro-crate-metadata.json'])
+    expect(provider.loadMaskVisibleDuringConflict).toBe(false)
+    expect(loadMasks.state.visible).toBe(true)
     expect(driveServer.writeFile).toHaveBeenNthCalledWith(
       1,
       resource.toString(),
@@ -211,6 +221,49 @@ describe('GoogleDriveFileSystemProvider', () => {
       new Uint8Array([1]),
       true,
     )
+    saveMask.dispose()
+    expect(loadMasks.state.visible).toBe(false)
+  })
+
+  test('loads an automatically merged RO-Crate without showing the overwrite dialog', async () => {
+    const metadataJson = '{"@graph":[{"@id":"./","name":"Merged"}]}\n'
+    const driveServer = {
+      writeFile: jest.fn(async () => ({
+        status: 'merged' as const,
+        localChangeCount: 1,
+        remoteChangeCount: 1,
+        metadataJson,
+      })),
+    } as unknown as jest.Mocked<GoogleDriveOAuthServer>
+    const connectionStatus = new GoogleDriveConnectionStatusService()
+    ;(
+      connectionStatus as unknown as { driveServer: GoogleDriveOAuthServer }
+    ).driveServer = driveServer
+    const reload = jest.fn(async () => undefined)
+    const provider = new ConflictTestProvider()
+    ;(provider as unknown as { driveServer: GoogleDriveOAuthServer }).driveServer =
+      driveServer
+    ;(
+      provider as unknown as {
+        connectionStatus: GoogleDriveConnectionStatusService
+      }
+    ).connectionStatus = connectionStatus
+    ;(
+      provider as unknown as {
+        remoteReloadService: { reload: () => Promise<void> }
+      }
+    ).remoteReloadService = { reload }
+
+    await expect(
+      provider.writeFile(
+        new URI('gdrive://drive/1AbC/Dataset/ro-crate-metadata.json'),
+        new TextEncoder().encode('{"@graph":[]}'),
+        { create: true, overwrite: true },
+      ),
+    ).rejects.toThrow('ROCKIT_GOOGLE_DRIVE_AUTO_MERGED')
+    expect(reload).toHaveBeenCalledWith(metadataJson)
+    expect(provider.conflicts).toEqual([])
+    expect(driveServer.writeFile).toHaveBeenCalledTimes(1)
   })
 
   test('does not overwrite the remote file when the conflict warning is cancelled', async () => {
@@ -285,51 +338,103 @@ describe('GoogleDriveFileSystemProvider', () => {
     expect(driveServer.writeFile).toHaveBeenCalledTimes(1)
   })
 
-  test('emits explorer changes for remote additions, deletions, renames, and updates', async () => {
+  test('tracks remote updates and renames by Drive identity', async () => {
     const driveServer = {
-      scanTree: jest
+      refreshTree: jest
         .fn()
-        .mockResolvedValueOnce([
-          {
-            path: 'data.csv',
-            name: 'data.csv',
-            type: 'file',
-            size: 10,
-            ctime: 1,
-            mtime: 1,
-          },
-          {
-            path: 'old-name.txt',
-            name: 'old-name.txt',
-            type: 'file',
-            size: 4,
-            ctime: 1,
-            mtime: 1,
-          },
-        ])
-        .mockResolvedValueOnce([
-          {
-            path: 'data.csv',
-            name: 'data.csv',
-            type: 'file',
-            size: 12,
-            ctime: 1,
-            mtime: 2,
-          },
-          {
-            path: 'new-name.txt',
-            name: 'new-name.txt',
-            type: 'file',
-            size: 4,
-            ctime: 1,
-            mtime: 2,
-          },
-        ]),
+        .mockResolvedValueOnce({
+          entries: [
+            {
+              id: 'data-id',
+              path: 'data.csv',
+              name: 'data.csv',
+              type: 'file',
+              size: 10,
+              ctime: 1,
+              mtime: 1,
+              revision: 'version:1',
+            },
+            {
+              id: 'renamed-id',
+              path: 'old-name.txt',
+              name: 'old-name.txt',
+              type: 'file',
+              size: 4,
+              ctime: 1,
+              mtime: 1,
+              revision: 'version:1',
+            },
+          ],
+        })
+        .mockResolvedValueOnce({
+          entries: [
+            {
+              id: 'data-id',
+              path: 'data.csv',
+              name: 'data.csv',
+              type: 'file',
+              size: 12,
+              ctime: 1,
+              mtime: 2,
+              revision: 'version:2',
+            },
+            {
+              id: 'renamed-id',
+              path: 'new-name.txt',
+              name: 'new-name.txt',
+              type: 'file',
+              size: 4,
+              ctime: 1,
+              mtime: 2,
+              revision: 'version:2',
+            },
+          ],
+        })
+        .mockResolvedValueOnce({
+          entries: [
+            {
+              id: 'data-id',
+              path: 'data.csv',
+              name: 'data.csv',
+              type: 'file',
+              size: 99,
+              ctime: 1,
+              mtime: 99,
+              revision: 'version:2',
+            },
+            {
+              id: 'renamed-id',
+              path: 'new-name.txt',
+              name: 'new-name.txt',
+              type: 'file',
+              size: 4,
+              ctime: 1,
+              mtime: 99,
+              revision: 'version:2',
+            },
+          ],
+        }),
     } as unknown as jest.Mocked<GoogleDriveOAuthServer>
     const provider = new GoogleDriveFileSystemProvider()
     ;(provider as unknown as { driveServer: GoogleDriveOAuthServer }).driveServer =
       driveServer
+    const connectionStatus = new GoogleDriveConnectionStatusService()
+    ;(
+      connectionStatus as unknown as { driveServer: GoogleDriveOAuthServer }
+    ).driveServer = driveServer
+    ;(
+      provider as unknown as {
+        connectionStatus: GoogleDriveConnectionStatusService
+      }
+    ).connectionStatus = connectionStatus
     const changes: Array<{ resource: string; type: FileChangeType }> = []
+    const treeChanges: Array<{
+      type: string
+      id: string
+      path: string
+      oldPath?: string
+      revisionChanged?: boolean
+    }> = []
     provider.onDidChangeFile((event) =>
       changes.push(
         ...event.map((change) => ({
@@ -338,6 +443,7 @@ describe('GoogleDriveFileSystemProvider', () => {
         })),
       ),
     )
+    provider.onDidChangeTree((event) => treeChanges.push(...event))
     const workspace = new URI('gdrive://drive/1AbC/Dataset')
 
     await provider.refreshWorkspace(workspace)
@@ -360,5 +466,29 @@ describe('GoogleDriveFileSystemProvider', () => {
         },
       ]),
     )
+    expect(treeChanges).toEqual([
+      {
+        type: 'updated',
+        id: 'data-id',
+        path: 'data.csv',
+        entryType: 'file',
+        revision: 'version:2',
+      },
+      {
+        type: 'moved',
+        id: 'renamed-id',
+        oldPath: 'old-name.txt',
+        path: 'new-name.txt',
+        entryType: 'file',
+        revision: 'version:2',
+        revisionChanged: true,
+      },
+    ])
+
+    const fileChangeCount = changes.length
+    const treeChangeCount = treeChanges.length
+    await provider.refreshWorkspace(workspace)
+    expect(changes).toHaveLength(fileChangeCount)
+    expect(treeChanges).toHaveLength(treeChangeCount)
   })
 })

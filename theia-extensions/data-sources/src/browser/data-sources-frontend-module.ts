@@ -70,19 +70,8 @@ export default new ContainerModule((bind, _unbind, _isBound, rebind) => {
   bind(GoogleDriveFileSystemProvider).toSelf().inSingletonScope()
   bind(GoogleDriveRemoteChangeMonitor).toSelf().inSingletonScope()
   bind(GoogleDriveRemoteReloadService)
-    .toDynamicValue((context) => ({
-      reload: async () => {
-        const loader = context.container.get(RoCrateLoaderContribution)
-        await loader.revertToSavedRoCrate()
-        const appState = context.container.get(AppStateService)
-        if (!appState.roCrate || appState.isROCrateInvalid) {
-          throw new Error(
-            nls.localize(
-              'rockit/dataSources/googleDriveConflictReloadFailed',
-              'The newer Google Drive metadata could not be loaded.',
-            ),
-          )
-        }
+    .toDynamicValue((context) => {
+      const refreshEditors = (crate: Record<string, unknown>) => {
         const shell = context.container.get(ApplicationShell)
         for (const widget of shell.widgets) {
           const reloadable = widget as unknown as {
@@ -90,10 +79,46 @@ export default new ContainerModule((bind, _unbind, _isBound, rebind) => {
               crate: Record<string, unknown>,
             ) => void
           }
-          reloadable.resetDirtyStateAfterRoCrateReload?.(appState.roCrate)
+          reloadable.resetDirtyStateAfterRoCrateReload?.(crate)
         }
-      },
-    }))
+      }
+      return {
+        reload: async (metadataJson?: string, onlyIfClean = false) => {
+          const loader = context.container.get(RoCrateLoaderContribution)
+          const loaded = await loader.revertToSavedRoCrate(metadataJson, onlyIfClean)
+          const appState = context.container.get(AppStateService)
+          if (!loaded || !appState.roCrate || appState.isROCrateInvalid) {
+            throw new Error(
+              nls.localize(
+                'rockit/dataSources/googleDriveConflictReloadFailed',
+                'The newer Google Drive metadata could not be loaded.',
+              ),
+            )
+          }
+          refreshEditors(appState.roCrate)
+        },
+        previewMerge: async (
+          workspaceUri: string,
+          metadataJson: string,
+          expectedCrate: Record<string, unknown>,
+        ) => {
+          const loader = context.container.get(RoCrateLoaderContribution)
+          const applied = await loader.previewMergedRoCrate(
+            workspaceUri,
+            metadataJson,
+            expectedCrate,
+          )
+          const appState = context.container.get(AppStateService)
+          if (!applied || !appState.roCrate) {
+            throw new Error(nls.localize(
+              'rockit/dataSources/googleDriveMergePreviewChanged',
+              'The open crate changed during the merge. Refresh Google Drive and try again.',
+            ))
+          }
+          refreshEditors(appState.roCrate)
+        },
+      }
+    })
     .inSingletonScope()
   bind(GoogleDriveFileServiceContribution).toSelf().inSingletonScope()
   bind(FileServiceContribution).toService(GoogleDriveFileServiceContribution)

@@ -9,6 +9,10 @@ export const GOOGLE_DRIVE_OAUTH_CALLBACK_PATH = '/oauth/google-drive'
 export const GOOGLE_DRIVE_FILE_SYSTEM_SCHEME = 'gdrive'
 export const GOOGLE_DRIVE_REMOTE_RELOADED_MARKER =
   'ROCKIT_GOOGLE_DRIVE_REMOTE_RELOADED'
+export const GOOGLE_DRIVE_AUTO_MERGED_MARKER =
+  'ROCKIT_GOOGLE_DRIVE_AUTO_MERGED'
+export const GOOGLE_DRIVE_AUTHORIZATION_REQUIRED_MARKER =
+  'ROCKIT_GOOGLE_DRIVE_AUTHORIZATION_REQUIRED'
 export const GoogleDriveOAuthServer = Symbol('GoogleDriveOAuthServer')
 
 export interface GoogleDriveAuthorization {
@@ -30,7 +34,35 @@ export interface GoogleDriveEntry {
 }
 
 export interface GoogleDriveTreeEntry extends GoogleDriveEntry {
+  id: string
   path: string
+  revision?: string
+}
+
+export type GoogleDriveTreeChange =
+  | {
+      type: 'added' | 'deleted' | 'updated'
+      id: string
+      path: string
+      entryType: GoogleDriveEntry['type']
+      revision?: string
+    }
+  | {
+      type: 'moved'
+      id: string
+      oldPath: string
+      path: string
+      entryType: GoogleDriveEntry['type']
+      revision?: string
+      revisionChanged: boolean
+    }
+
+export interface GoogleDriveTreeRefresh {
+  /**
+   * The current tree when a baseline is required or a relevant Drive change
+   * was detected. An omitted value means the saved change cursor is current.
+   */
+  entries?: GoogleDriveTreeEntry[]
 }
 
 export type GoogleDriveConnectionState =
@@ -48,10 +80,31 @@ export interface GoogleDriveWriteConflict {
   name: string
   modifiedTime?: string
   revision?: string
+  previewOutdated?: boolean
+  conflictingPaths?: string[]
+  invalidJsonSource?: 'base' | 'local' | 'remote'
+  invalidJsonMessage?: string
 }
 
 export type GoogleDriveWriteResult =
   | { status: 'written' }
+  | {
+      status: 'merged'
+      localChangeCount: number
+      remoteChangeCount: number
+      metadataJson: string
+    }
+  | { status: 'conflict'; conflict: GoogleDriveWriteConflict }
+
+export type GoogleDriveMergePreview =
+  | { status: 'current' }
+  | {
+      status: 'merged'
+      metadataJson: string
+      revision: string
+      localChangeCount: number
+      remoteChangeCount: number
+    }
   | { status: 'conflict'; conflict: GoogleDriveWriteConflict }
 
 export interface GoogleDriveOAuthClient {
@@ -74,10 +127,20 @@ export interface GoogleDriveOAuthServer {
   stat(resourceUri: string): Promise<GoogleDriveEntry>
   readDirectory(resourceUri: string): Promise<GoogleDriveEntry[]>
   scanTree(resourceUri: string): Promise<GoogleDriveTreeEntry[]>
+  refreshTree(
+    resourceUri: string,
+    forceFullScan?: boolean,
+  ): Promise<GoogleDriveTreeRefresh>
   readFile(resourceUri: string): Promise<Uint8Array>
   getRemoteChange(
     resourceUri: string,
   ): Promise<GoogleDriveWriteConflict | undefined>
+  previewMetadataMerge(
+    resourceUri: string,
+    localContent: Uint8Array,
+    baseContent?: Uint8Array,
+  ): Promise<GoogleDriveMergePreview>
+  acceptMetadataMergePreview(resourceUri: string, revision: string): Promise<void>
   createDirectory(resourceUri: string): Promise<void>
   writeFile(
     resourceUri: string,

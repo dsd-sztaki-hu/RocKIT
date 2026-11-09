@@ -6,7 +6,7 @@
 
 import { Disposable, Emitter, Event, nls } from '@theia/core/lib/common'
 import URI from '@theia/core/lib/common/uri'
-import { inject, injectable } from '@theia/core/shared/inversify'
+import { inject, injectable, optional } from '@theia/core/shared/inversify'
 import {
   FileService,
   FileServiceContribution,
@@ -26,9 +26,11 @@ import {
   WatchOptions,
 } from '@theia/filesystem/lib/common/files'
 import {
+  GOOGLE_DRIVE_AUTO_MERGED_MARKER,
   GOOGLE_DRIVE_FILE_SYSTEM_SCHEME,
   GOOGLE_DRIVE_REMOTE_RELOADED_MARKER,
   GoogleDriveOAuthServer,
+  GoogleDriveTreeChange,
   GoogleDriveTreeEntry,
   GoogleDriveWriteConflict,
 } from '../common/google-drive-oauth-protocol'
@@ -36,6 +38,7 @@ import { GoogleDriveConnectionStatusService } from './google-drive-connection-st
 import {
   GoogleDriveRemoteReloadService,
 } from './google-drive-remote-reload-service'
+import { LoadMaskService } from 'rockit-loadmask/lib/browser/loadmask-service'
 
 export type GoogleDriveConflictResolution = 'overwrite' | 'reload' | 'cancel'
 
@@ -48,6 +51,10 @@ export class GoogleDriveFileSystemProvider implements FileSystemProvider {
   protected readonly onDidChangeFileEmitter =
     new Emitter<readonly FileChange[]>()
   readonly onDidChangeFile = this.onDidChangeFileEmitter.event
+  protected readonly onDidChangeTreeEmitter =
+    new Emitter<readonly GoogleDriveTreeChange[]>()
+  readonly onDidChangeTree: Event<readonly GoogleDriveTreeChange[]> =
+    this.onDidChangeTreeEmitter.event
   readonly onFileWatchError = Event.None
 
   protected readonly treeSnapshots = new Map<
@@ -65,30 +72,39 @@ export class GoogleDriveFileSystemProvider implements FileSystemProvider {
   @inject(GoogleDriveRemoteReloadService)
   protected readonly remoteReloadService: GoogleDriveRemoteReloadService
 
+  @inject(LoadMaskService) @optional()
+  protected readonly loadMaskService?: LoadMaskService
+
   watch(_resource: URI, _opts: WatchOptions): Disposable {
     return Disposable.NULL
   }
 
   async stat(resource: URI): Promise<Stat> {
-    const entry = await this.driveServer.stat(resource.toString())
-    return {
-      type: entry.type === 'directory' ? FileType.Directory : FileType.File,
-      ctime: entry.ctime,
-      mtime: entry.mtime,
-      size: entry.size,
-    }
+    return this.connectionStatus.runRead(async () => {
+      const entry = await this.driveServer.stat(resource.toString())
+      return {
+        type: entry.type === 'directory' ? FileType.Directory : FileType.File,
+        ctime: entry.ctime,
+        mtime: entry.mtime,
+        size: entry.size,
+      }
+    })
   }
 
-  async readdir(resource: URI): Promise<[string, FileType][]> {
-    const entries = await this.driveServer.readDirectory(resource.toString())
-    return entries.map((entry) => [
-      entry.name,
-      entry.type === 'directory' ? FileType.Directory : FileType.File,
-    ])
+  readdir(resource: URI): Promise<[string, FileType][]> {
+    return this.connectionStatus.runRead(async () => {
+      const entries = await this.driveServer.readDirectory(resource.toString())
+      return entries.map((entry) => [
+        entry.name,
+        entry.type === 'directory' ? FileType.Directory : FileType.File,
+      ])
+    })
   }
 
   readFile(resource: URI): Promise<Uint8Array> {
-    return this.driveServer.readFile(resource.toString())
+    return this.connectionStatus.runRead(() =>
+      this.driveServer.readFile(resource.toString()),
+    )
   }
 
   refreshWorkspace(resource: URI): Promise<void> {
@@ -112,32 +128,97 @@ export class GoogleDriveFileSystemProvider implements FileSystemProvider {
     this.treeSnapshots.clear()
   }
 
+  retainWorkspaceSnapshots(resources: readonly URI[]): void {
+    const retained = new Set(resources.map((resource) => resource.toString()))
+    for (const key of this.treeSnapshots.keys()) {
+      if (!retained.has(key)) {
+        this.treeSnapshots.delete(key)
+      }
+    }
+  }
+
   protected async doRefreshWorkspace(resource: URI): Promise<void> {
     const key = resource.toString()
-    const entries = await this.driveServer.scanTree(key)
-    const next = new Map(entries.map((entry) => [entry.path, entry]))
     const previous = this.treeSnapshots.get(key)
+    const { entries } = await this.connectionStatus.runRead(() =>
+      this.driveServer.refreshTree(key, !previous),
+    )
+    if (!entries) {
+      return
+    }
+    const next = new Map(entries.map((entry) => [entry.id, entry]))
     this.treeSnapshots.set(key, next)
     if (!previous) {
       return
     }
 
-    const changes: FileChange[] = []
-    for (const [path, entry] of previous) {
-      const current = next.get(path)
+    const fileChanges: FileChange[] = []
+    const treeChanges: GoogleDriveTreeChange[] = []
+    for (const [id, entry] of previous) {
+      const current = next.get(id)
       if (!current) {
-        changes.push({ resource: resource.resolve(path), type: FileChangeType.DELETED })
+        treeChanges.push(this.treeChange('deleted', entry))
+        fileChanges.push({
+          resource: resource.resolve(entry.path),
+          type: FileChangeType.DELETED,
+        })
+      } else if (entry.path !== current.path) {
+        treeChanges.push({
+          type: 'moved',
+          id,
+          oldPath: entry.path,
+          path: current.path,
+          entryType: current.type,
+          revision: current.revision,
+          revisionChanged: entry.revision !== current.revision,
+        })
+        // Theia has no move event, so keep its explorer compatible by
+        // invalidating the old URI and adding the new URI.
+        fileChanges.push(
+          {
+            resource: resource.resolve(entry.path),
+            type: FileChangeType.DELETED,
+          },
+          {
+            resource: resource.resolve(current.path),
+            type: FileChangeType.ADDED,
+          },
+        )
       } else if (!this.sameTreeEntry(entry, current)) {
-        changes.push({ resource: resource.resolve(path), type: FileChangeType.UPDATED })
+        treeChanges.push(this.treeChange('updated', current))
+        fileChanges.push({
+          resource: resource.resolve(current.path),
+          type: FileChangeType.UPDATED,
+        })
       }
     }
-    for (const path of next.keys()) {
-      if (!previous.has(path)) {
-        changes.push({ resource: resource.resolve(path), type: FileChangeType.ADDED })
+    for (const [id, entry] of next) {
+      if (!previous.has(id)) {
+        treeChanges.push(this.treeChange('added', entry))
+        fileChanges.push({
+          resource: resource.resolve(entry.path),
+          type: FileChangeType.ADDED,
+        })
       }
     }
-    if (changes.length > 0) {
-      this.onDidChangeFileEmitter.fire(changes)
+    if (treeChanges.length > 0) {
+      this.onDidChangeTreeEmitter.fire(treeChanges)
+    }
+    if (fileChanges.length > 0) {
+      this.onDidChangeFileEmitter.fire(fileChanges)
+    }
+  }
+
+  protected treeChange(
+    type: 'added' | 'deleted' | 'updated',
+    entry: GoogleDriveTreeEntry,
+  ): GoogleDriveTreeChange {
+    return {
+      type,
+      id: entry.id,
+      path: entry.path,
+      entryType: entry.type,
+      revision: entry.revision,
     }
   }
 
@@ -145,8 +226,13 @@ export class GoogleDriveFileSystemProvider implements FileSystemProvider {
     left: GoogleDriveTreeEntry,
     right: GoogleDriveTreeEntry,
   ): boolean {
+    if (left.id !== right.id || left.type !== right.type) {
+      return false
+    }
+    if (left.revision !== undefined || right.revision !== undefined) {
+      return left.revision === right.revision
+    }
     return (
-      left.type === right.type &&
       left.size === right.size &&
       left.mtime === right.mtime &&
       left.ctime === right.ctime
@@ -191,8 +277,24 @@ export class GoogleDriveFileSystemProvider implements FileSystemProvider {
     if (result.status === 'written') {
       return
     }
+    if (result.status === 'merged') {
+      await this.remoteReloadService.reload(result.metadataJson)
+      throw createFileSystemProviderError(
+        `${GOOGLE_DRIVE_AUTO_MERGED_MARKER}: ${nls.localize(
+          'rockit/dataSources/googleDriveConflictAutoMerged',
+          'Local and Google Drive metadata changes were merged and loaded.',
+        )}`,
+        FileSystemProviderErrorCode.Unavailable,
+      )
+    }
 
-    const resolution = await this.resolveConflict(result.conflict)
+    const loadMaskSuspension = this.loadMaskService?.suspend() ?? Disposable.NULL
+    let resolution: GoogleDriveConflictResolution
+    try {
+      resolution = await this.resolveConflict(result.conflict)
+    } finally {
+      loadMaskSuspension.dispose()
+    }
     if (resolution === 'reload') {
       await this.remoteReloadService.reload()
       throw createFileSystemProviderError(
@@ -220,7 +322,9 @@ export class GoogleDriveFileSystemProvider implements FileSystemProvider {
   protected async resolveConflict(
     conflict: GoogleDriveWriteConflict,
   ): Promise<GoogleDriveConflictResolution> {
-    const { ConfirmSaveDialog } = await import('@theia/core/lib/browser/dialogs')
+    const { ConfirmDialog, ConfirmSaveDialog } = await import(
+      '@theia/core/lib/browser/dialogs'
+    )
     const changedAt = conflict.modifiedTime
       ? nls.localize(
           'rockit/dataSources/googleDriveConflictChangedAt',
@@ -228,17 +332,58 @@ export class GoogleDriveFileSystemProvider implements FileSystemProvider {
           new Date(conflict.modifiedTime).toLocaleString(),
         )
       : ''
+    const conflictingPaths = conflict.conflictingPaths?.length
+      ? nls.localize(
+          'rockit/dataSources/googleDriveConflictPaths',
+          ' Conflicting JSON fields: {0}.',
+          conflict.conflictingPaths.slice(0, 5).join(', '),
+        )
+      : ''
+    if (conflict.invalidJsonSource === 'remote') {
+      const detail = conflict.invalidJsonMessage
+        ? nls.localize(
+            'rockit/dataSources/googleDriveInvalidJsonDetail',
+            ' Details: {0}',
+            conflict.invalidJsonMessage,
+          )
+        : ''
+      const overwrite = await new ConfirmDialog({
+        title: nls.localize(
+          'rockit/dataSources/googleDriveInvalidJsonTitle',
+          'Invalid Google Drive metadata',
+        ),
+        msg: nls.localize(
+          'rockit/dataSources/googleDriveInvalidJsonMessage',
+          '“{0}” in Google Drive is not valid JSON, so RocKIT cannot merge or reload it.{1} Overwrite it with the valid local metadata?',
+          conflict.name,
+          detail,
+        ),
+        ok: nls.localize(
+          'rockit/dataSources/googleDriveInvalidJsonOverwrite',
+          'Overwrite Drive file',
+        ),
+        cancel: nls.localize('rockit/common/cancel', 'Cancel'),
+      }).open()
+      return overwrite ? 'overwrite' : 'cancel'
+    }
     const result = await new ConfirmSaveDialog({
       title: nls.localize(
         'rockit/dataSources/googleDriveConflictTitle',
         'Google Drive file changed',
       ),
-      msg: nls.localize(
-        'rockit/dataSources/googleDriveConflictMessage',
-        '“{0}” changed in Google Drive after RocKIT opened it. Choose which version to keep.{1}',
-        conflict.name,
-        changedAt,
-      ),
+      msg: conflict.previewOutdated
+        ? nls.localize(
+            'rockit/dataSources/googleDriveMergePreviewOutdated',
+            '“{0}” changed again after you reviewed the merge. Cancel and refresh to review the new Drive version before saving.',
+            conflict.name,
+          )
+        : nls.localize(
+            'rockit/dataSources/googleDriveConflictMessage',
+            '“{0}” changed in Google Drive after RocKIT opened it. Choose which version to keep.{1}{2}',
+            conflict.name,
+            changedAt,
+            conflictingPaths,
+          ),
       save: nls.localize(
         'rockit/dataSources/googleDriveConflictOverwrite',
         'Overwrite remote file',

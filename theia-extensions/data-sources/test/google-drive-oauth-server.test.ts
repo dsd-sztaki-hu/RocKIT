@@ -156,16 +156,16 @@ describe('GoogleDriveOAuthServerImpl connection', () => {
         access_token: 'new-access-token',
         expires_in: 3600,
         refresh_token: 'refresh-token',
-        scope:
-          'https://www.googleapis.com/auth/drive.readonly https://www.googleapis.com/auth/drive.file',
+        scope: 'https://www.googleapis.com/auth/drive',
         token_type: 'Bearer',
       })
     }) as typeof fetch
 
     const authorization = await server.startAuthorization('desktop-client-id')
     const authorizationUrl = new URL(authorization.authorizationUrl)
-    expect(authorizationUrl.searchParams.get('scope')).toContain('drive.readonly')
-    expect(authorizationUrl.searchParams.get('scope')).toContain('drive.file')
+    expect(authorizationUrl.searchParams.get('scope')).toBe(
+      'https://www.googleapis.com/auth/drive',
+    )
     expect(authorizationUrl.searchParams.get('code_challenge_method')).toBe('S256')
 
     const redirectUri = authorizationUrl.searchParams.get('redirect_uri')
@@ -205,7 +205,7 @@ describe('GoogleDriveOAuthServerImpl connection', () => {
         access_token: 'browser-access-token',
         expires_in: 3600,
         refresh_token: 'browser-refresh-token',
-        scope: 'drive.file',
+        scope: 'https://www.googleapis.com/auth/drive',
         token_type: 'Bearer',
       })
     }) as typeof fetch
@@ -315,6 +315,49 @@ describe('GoogleDriveOAuthServerImpl connection', () => {
     await expect(server.getConnectionStatus()).resolves.toEqual({ state: 'expired' })
   })
 
+  test('requires reauthorization for an older read-only Drive session', async () => {
+    const server = new GoogleDriveOAuthServerImpl()
+    const storage = new MemorySecureStorage()
+    storage.value = JSON.stringify({
+      access_token: 'old-access-token',
+      expires_in: 3600,
+      scope:
+        'https://www.googleapis.com/auth/drive.readonly https://www.googleapis.com/auth/drive.file',
+      token_type: 'Bearer',
+      clientId: 'desktop-client-id',
+      obtainedAt: Date.now(),
+    })
+    ;(server as unknown as { secureStorage: SecureStorageService }).secureStorage =
+      storage
+
+    await expect(server.getConnectionStatus()).resolves.toEqual({
+      state: 'expired',
+    })
+    await expect(server.listFolders('root')).rejects.toThrow(
+      'authorization must be updated to allow saving',
+    )
+  })
+
+  test('reports a rejected refresh token as expired authorization', async () => {
+    process.env.ROCKIT_GOOGLE_OAUTH_CLIENT_SECRET = 'client-secret'
+    const server = new GoogleDriveOAuthServerImpl()
+    const storage = authorize(server)
+    storage.value = JSON.stringify({
+      access_token: 'expired-token',
+      expires_in: 1,
+      refresh_token: 'rejected-refresh-token',
+      scope: 'drive',
+      token_type: 'Bearer',
+      clientId: 'desktop-client-id',
+      obtainedAt: 0,
+    })
+    globalThis.fetch = jest.fn(async () =>
+      jsonResponse({ error: 'invalid_grant' }, 400),
+    ) as typeof fetch
+
+    await expect(server.getConnectionStatus()).resolves.toEqual({ state: 'expired' })
+  })
+
   test('forces the account chooser when switching Google accounts', async () => {
     process.env.ROCKIT_GOOGLE_OAUTH_CLIENT_SECRET = 'client-secret'
     const server = new CallbackTestServer()
@@ -416,7 +459,14 @@ describe('GoogleDriveOAuthServerImpl virtual filesystem', () => {
       const query = url.searchParams.get('q') ?? ''
       if (query.includes("'nested' in parents")) {
         return jsonResponse({
-          files: [{ id: 'nested-file', name: 'inside.csv', mimeType: 'text/csv' }],
+          files: [
+            {
+              id: 'nested-file',
+              name: 'inside.csv',
+              mimeType: 'text/csv',
+              version: '7',
+            },
+          ],
         })
       }
       if (url.searchParams.get('pageToken') === 'page-2') {
@@ -438,10 +488,102 @@ describe('GoogleDriveOAuthServerImpl virtual filesystem', () => {
     const tree = await server.scanTree(workspace.toString())
     expect(tree).toHaveLength(1206)
     expect(tree).toContainEqual(
-      expect.objectContaining({ path: 'Nested/inside.csv' }),
+      expect.objectContaining({
+        id: 'nested-file',
+        path: 'Nested/inside.csv',
+        revision: 'version:7',
+      }),
     )
     expect(tree).toContainEqual(expect.objectContaining({ path: 'Report.docx' }))
     expect(listRequests.some((url) => url.includes('pageToken=page-2'))).toBe(true)
+  })
+
+  test('uses a change cursor and rescans only for mounted-tree changes', async () => {
+    const server = new GoogleDriveOAuthServerImpl()
+    authorize(server)
+    let rootListingCount = 0
+    const requestedChangeTokens: string[] = []
+    globalThis.fetch = jest.fn(async (input: string | URL | Request) => {
+      const url = new URL(String(input))
+      if (url.pathname.endsWith('/changes/startPageToken')) {
+        return jsonResponse({ startPageToken: 'cursor-1' })
+      }
+      if (url.pathname.endsWith('/changes')) {
+        const pageToken = url.searchParams.get('pageToken') ?? ''
+        requestedChangeTokens.push(pageToken)
+        if (pageToken === 'cursor-1') {
+          return jsonResponse({
+            changes: [
+              {
+                fileId: 'outside-file',
+                file: {
+                  id: 'outside-file',
+                  name: 'outside.txt',
+                  mimeType: 'text/plain',
+                  parents: ['outside-folder'],
+                },
+              },
+            ],
+            nextPageToken: 'cursor-1-page-2',
+          })
+        }
+        if (pageToken === 'cursor-1-page-2') {
+          return jsonResponse({ changes: [], newStartPageToken: 'cursor-2' })
+        }
+        return jsonResponse({
+          changes: [
+            {
+              fileId: 'new-file',
+              file: {
+                id: 'new-file',
+                name: 'new.txt',
+                mimeType: 'text/plain',
+                parents: [ROOT_ID],
+              },
+            },
+          ],
+          newStartPageToken: 'cursor-3',
+        })
+      }
+      if (url.pathname.endsWith(`/files/${ROOT_ID}`)) {
+        return jsonResponse({ id: ROOT_ID, name: 'Dataset', mimeType: FOLDER })
+      }
+      if (url.pathname.endsWith('/files')) {
+        ++rootListingCount
+        return jsonResponse({
+          files: [
+            { id: 'existing-file', name: 'existing.txt', mimeType: 'text/plain' },
+            ...(rootListingCount > 1
+              ? [{ id: 'new-file', name: 'new.txt', mimeType: 'text/plain' }]
+              : []),
+          ],
+        })
+      }
+      throw new Error(`Unexpected Drive request: ${url}`)
+    }) as typeof fetch
+
+    const workspace = new URI(
+      await server.getFolderWorkspaceUri({ id: ROOT_ID, name: 'Dataset' }),
+    ).toString()
+
+    await expect(server.refreshTree(workspace, true)).resolves.toEqual({
+      entries: [expect.objectContaining({ path: 'existing.txt' })],
+    })
+    await expect(server.refreshTree(workspace)).resolves.toEqual({})
+    expect(rootListingCount).toBe(1)
+
+    await expect(server.refreshTree(workspace)).resolves.toEqual({
+      entries: [
+        expect.objectContaining({ path: 'existing.txt' }),
+        expect.objectContaining({ path: 'new.txt' }),
+      ],
+    })
+    expect(rootListingCount).toBe(2)
+    expect(requestedChangeTokens).toEqual([
+      'cursor-1',
+      'cursor-1-page-2',
+      'cursor-2',
+    ])
   })
 
   test('exports a native Google Doc only when its content is opened', async () => {
@@ -689,7 +831,11 @@ describe('GoogleDriveOAuthServerImpl virtual filesystem', () => {
         url.pathname.endsWith('/files/metadata-id') &&
         url.searchParams.get('alt') === 'media'
       ) {
-        return new Response('{"@graph":[]}', { status: 200 })
+        const name = remoteVersion === 1 ? 'Base name' : 'Drive name'
+        return new Response(
+          JSON.stringify({ '@graph': [{ '@id': './', name }] }),
+          { status: 200 },
+        )
       }
       if (url.pathname.endsWith('/files/metadata-id') && method === 'PATCH') {
         ++patchRequests
@@ -718,14 +864,30 @@ describe('GoogleDriveOAuthServerImpl virtual filesystem', () => {
       revision: 'metadata-id:version:2',
     })
 
+    await expect(server.previewMetadataMerge(
+      metadataUri,
+      new TextEncoder().encode('{"@graph":[{"@id":"./","name":"Local name"}]}'),
+      new TextEncoder().encode('{"@graph":[{"@id":"./","name":"Base name"}]}'),
+    )).resolves.toMatchObject({
+      status: 'conflict',
+      conflict: { conflictingPaths: ['/@graph[@id="./"]/name'] },
+    })
+    expect(patchRequests).toBe(0)
+
     await expect(
-      server.writeFile(metadataUri, new TextEncoder().encode('{"@graph":[{}]}')),
+      server.writeFile(
+        metadataUri,
+        new TextEncoder().encode(
+          '{"@graph":[{"@id":"./","name":"Local name"}]}',
+        ),
+      ),
     ).resolves.toEqual({
       status: 'conflict',
       conflict: {
         name: 'ro-crate-metadata.json',
         modifiedTime: '2026-11-03T10:00:02Z',
         revision: 'metadata-id:version:2',
+        conflictingPaths: ['/@graph[@id="./"]/name'],
       },
     })
     expect(patchRequests).toBe(0)
@@ -733,7 +895,9 @@ describe('GoogleDriveOAuthServerImpl virtual filesystem', () => {
     await expect(
       server.writeFile(
         metadataUri,
-        new TextEncoder().encode('{"@graph":[{}]}'),
+        new TextEncoder().encode(
+          '{"@graph":[{"@id":"./","name":"Local name"}]}',
+        ),
         true,
       ),
     ).resolves.toEqual({ status: 'written' })
@@ -741,7 +905,264 @@ describe('GoogleDriveOAuthServerImpl virtual filesystem', () => {
 
     remoteVersion = 4
     await expect(
-      server.writeFile(metadataUri, new TextEncoder().encode('{"@graph":[{},{}]}')),
+      server.writeFile(
+        metadataUri,
+        new TextEncoder().encode(
+          '{"@graph":[{"@id":"./","name":"Another local name"}]}',
+        ),
+      ),
     ).resolves.toMatchObject({ status: 'conflict' })
+  })
+
+  test('automatically merges non-overlapping RO-Crate metadata edits', async () => {
+    const server = new GoogleDriveOAuthServerImpl()
+    authorize(server)
+    let remoteVersion = 1
+    let uploadedMetadata: unknown
+    const expectedMerged = {
+      '@graph': [
+        { '@id': './', name: 'Local name', description: 'Drive edit' },
+      ],
+    }
+    globalThis.fetch = jest.fn(async (input: string | URL | Request, init = {}) => {
+      const url = new URL(String(input))
+      const method = init.method ?? 'GET'
+      if (url.pathname.endsWith(`/files/${ROOT_ID}`)) {
+        return jsonResponse({ id: ROOT_ID, name: 'Dataset', mimeType: FOLDER })
+      }
+      if (url.pathname.endsWith('/files') && method === 'GET') {
+        return jsonResponse({
+          files: [
+            {
+              id: 'metadata-id',
+              name: 'ro-crate-metadata.json',
+              mimeType: 'application/json',
+              modifiedTime: `2026-11-03T10:00:0${remoteVersion}Z`,
+              version: String(remoteVersion),
+            },
+          ],
+        })
+      }
+      if (
+        url.pathname.endsWith('/files/metadata-id') &&
+        url.searchParams.get('alt') === 'media'
+      ) {
+        return new Response(
+          JSON.stringify({
+            '@graph': [
+              {
+                '@id': './',
+                name: remoteVersion === 1 ? 'Old cached name' : 'Dataset',
+                description: remoteVersion === 1 ? 'Original' : 'Drive edit',
+              },
+            ],
+          }),
+          { status: 200 },
+        )
+      }
+      if (url.pathname.endsWith('/files/metadata-id') && method === 'PATCH') {
+        const body = init.body as ArrayBuffer
+        uploadedMetadata = JSON.parse(
+          new TextDecoder().decode(new Uint8Array(body)),
+        ) as unknown
+        ++remoteVersion
+        return jsonResponse({
+          id: 'metadata-id',
+          name: 'ro-crate-metadata.json',
+          mimeType: 'application/json',
+          modifiedTime: `2026-11-03T10:00:0${remoteVersion}Z`,
+          version: String(remoteVersion),
+        })
+      }
+      throw new Error(`Unexpected Drive request: ${method} ${url}`)
+    }) as typeof fetch
+
+    const workspace = new URI(
+      await server.getFolderWorkspaceUri({ id: ROOT_ID, name: 'Dataset' }),
+    )
+    const metadataUri = workspace.resolve('ro-crate-metadata.json').toString()
+    await server.readFile(metadataUri)
+    remoteVersion = 2
+
+    const localContent = new TextEncoder().encode(JSON.stringify({
+      '@graph': [
+        { '@id': './', name: 'Local name', description: 'Original' },
+      ],
+    }))
+    // The backend may have cached an older read than the crate displayed by
+    // the editor. The editor snapshot is the actual three-way merge base.
+    const editorBase = new TextEncoder().encode(JSON.stringify({
+      '@graph': [
+        { '@id': './', name: 'Dataset', description: 'Original' },
+      ],
+    }))
+    const preview = await server.previewMetadataMerge(
+      metadataUri,
+      localContent,
+      editorBase,
+    )
+    expect(preview).toEqual({
+      status: 'merged',
+      revision: 'metadata-id:version:2',
+      localChangeCount: 1,
+      remoteChangeCount: 1,
+      metadataJson: `${JSON.stringify(expectedMerged, undefined, 2)}\n`,
+    })
+    if (preview.status !== 'merged') {
+      throw new Error('Expected a merge preview.')
+    }
+    expect(uploadedMetadata).toBeUndefined()
+    await expect(server.writeFile(
+      metadataUri,
+      new TextEncoder().encode(preview.metadataJson),
+    )).resolves.toMatchObject({ status: 'conflict' })
+    expect(uploadedMetadata).toBeUndefined()
+    await server.acceptMetadataMergePreview(metadataUri, preview.revision)
+    await expect(server.getRemoteChange(metadataUri)).resolves.toMatchObject({
+      revision: 'metadata-id:version:2',
+    })
+
+    remoteVersion = 3
+    await expect(server.writeFile(
+      metadataUri,
+      new TextEncoder().encode(preview.metadataJson),
+    )).resolves.toMatchObject({
+      status: 'conflict',
+      conflict: { previewOutdated: true, revision: 'metadata-id:version:3' },
+    })
+    expect(uploadedMetadata).toBeUndefined()
+    const latestPreview = await server.previewMetadataMerge(
+      metadataUri,
+      new TextEncoder().encode(preview.metadataJson),
+      editorBase,
+    )
+    expect(latestPreview).toMatchObject({
+      status: 'merged',
+      revision: 'metadata-id:version:3',
+    })
+    if (latestPreview.status !== 'merged') {
+      throw new Error('Expected the latest merge preview.')
+    }
+    await server.acceptMetadataMergePreview(metadataUri, latestPreview.revision)
+
+    const reviewedMetadata = {
+      '@graph': [
+        { '@id': './', name: 'Local name', description: 'Reviewed Drive edit' },
+      ],
+    }
+    await expect(
+      server.writeFile(
+        metadataUri,
+        new TextEncoder().encode(JSON.stringify(reviewedMetadata)),
+      ),
+    ).resolves.toEqual({ status: 'written' })
+    expect(uploadedMetadata).toEqual(reviewedMetadata)
+    await expect(server.getRemoteChange(metadataUri)).resolves.toBeUndefined()
+  })
+
+  test('reports malformed remote metadata instead of treating it as a normal merge conflict', async () => {
+    const server = new GoogleDriveOAuthServerImpl()
+    authorize(server)
+    let remoteVersion = 1
+    globalThis.fetch = jest.fn(async (input: string | URL | Request, init = {}) => {
+      const url = new URL(String(input))
+      const method = init.method ?? 'GET'
+      if (url.pathname.endsWith(`/files/${ROOT_ID}`)) {
+        return jsonResponse({ id: ROOT_ID, name: 'Dataset', mimeType: FOLDER })
+      }
+      if (url.pathname.endsWith('/files') && method === 'GET') {
+        return jsonResponse({
+          files: [
+            {
+              id: 'metadata-id',
+              name: 'ro-crate-metadata.json',
+              mimeType: 'application/json',
+              modifiedTime: `2026-11-03T10:00:0${remoteVersion}Z`,
+              version: String(remoteVersion),
+            },
+          ],
+        })
+      }
+      if (
+        url.pathname.endsWith('/files/metadata-id') &&
+        url.searchParams.get('alt') === 'media'
+      ) {
+        const content =
+          remoteVersion === 1
+            ? '{"@graph":[{"@id":"./","name":"Dataset"}]}'
+            : '{"@graph":[{"@id":"./","description":"line one\nline two"}]}'
+        return new Response(content, { status: 200 })
+      }
+      throw new Error(`Unexpected Drive request: ${method} ${url}`)
+    }) as typeof fetch
+
+    const workspace = new URI(
+      await server.getFolderWorkspaceUri({ id: ROOT_ID, name: 'Dataset' }),
+    )
+    const metadataUri = workspace.resolve('ro-crate-metadata.json').toString()
+    await server.readFile(metadataUri)
+    remoteVersion = 2
+
+    await expect(
+      server.writeFile(
+        metadataUri,
+        new TextEncoder().encode(
+          '{"@graph":[{"@id":"./","name":"Local edit"}]}',
+        ),
+      ),
+    ).resolves.toMatchObject({
+      status: 'conflict',
+      conflict: {
+        name: 'ro-crate-metadata.json',
+        invalidJsonSource: 'remote',
+        invalidJsonMessage: expect.stringContaining('control character'),
+      },
+    })
+  })
+
+  test('does not regress the conflict baseline after a stale post-write read', () => {
+    const server = new GoogleDriveOAuthServerImpl() as unknown as {
+      knownFileContents: Map<string, Uint8Array>
+      knownFileVersions: Map<string, string>
+      rememberFileContent(
+        file: { id: string; name: string; mimeType: string; version: string },
+        resourceUri: string,
+        content: Uint8Array,
+      ): void
+      hasRemoteConflict(
+        file: { id: string; name: string; mimeType: string; version: string },
+        resourceUri: string,
+      ): boolean
+    }
+    const resourceUri =
+      'gdrive://drive/1AbC/Dataset/ro-crate-metadata.json'
+    const file = {
+      id: 'metadata-id',
+      name: 'ro-crate-metadata.json',
+      mimeType: 'application/json',
+      version: '12',
+    }
+    server.rememberFileContent(
+      file,
+      resourceUri,
+      new TextEncoder().encode('{"version":12}'),
+    )
+
+    server.rememberFileContent(
+      { ...file, version: '9' },
+      resourceUri,
+      new TextEncoder().encode('{"version":9}'),
+    )
+
+    expect(server.knownFileVersions.get(file.id)).toBe('version:12')
+    expect(
+      new TextDecoder().decode(server.knownFileContents.get(file.id)),
+    ).toBe('{"version":12}')
+    expect(
+      server.hasRemoteConflict({ ...file, version: '9' }, resourceUri),
+    ).toBe(false)
+    expect(
+      server.hasRemoteConflict({ ...file, version: '13' }, resourceUri),
+    ).toBe(true)
   })
 })

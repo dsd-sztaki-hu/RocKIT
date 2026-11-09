@@ -9,5 +9,10 @@ export const GoogleDriveRemoteReloadService = Symbol(
 )
 
 export interface GoogleDriveRemoteReloadService {
-  reload(): Promise<void>
+  reload(metadataJson?: string, onlyIfClean?: boolean): Promise<void>
+  previewMerge(
+    workspaceUri: string,
+    metadataJson: string,
+    expectedCrate: Record<string, unknown>,
+  ): Promise<void>
 }

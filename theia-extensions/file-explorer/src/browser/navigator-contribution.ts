@@ -87,6 +87,7 @@ import {
     RoCrateDescriptionOperationsService,
     RoCrateWorkspaceResource
 } from './ro-crate-description-operations-service';
+import { findWorkspaceFiles } from './workspace-file-search';
 import {
     openRockitDocumentationPage,
     ROCKIT_DOCUMENTATION_PAGES,
@@ -869,9 +870,11 @@ export class FileNavigatorContribution extends AbstractViewContribution<FileNavi
 
             let fileUris: string[] = [];
             try {
-                fileUris = await this.fileSearchService.find('', {
-                    rootUris: [selected.uri.toString()],
-                });
+                fileUris = await findWorkspaceFiles(
+                    selected.uri,
+                    this.fileSearchService,
+                    this.fileService,
+                );
             } catch (error) {
                 console.warn('Failed to resolve selected directory files for include operation:', error);
                 continue;

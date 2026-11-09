@@ -16,6 +16,7 @@ import { AppStateService } from 'app-state/lib/browser/state/app-state-service'
 import { RoCrateHistoryService } from 'app-state/lib/browser/state/ro-crate-history-service'
 import { RoCratePersistenceService } from 'save-ro-crate/lib/browser/ro-crate-persistence-service'
 import { RoCrateIgnoredFilesService } from './ro-crate-ignored-files-service'
+import { findWorkspaceFiles } from './workspace-file-search'
 
 export interface RoCrateWorkspaceResource {
   /**
@@ -409,9 +410,11 @@ export class RoCrateDescriptionOperationsService {
 
       let fileUris: string[] = []
       try {
-        fileUris = await this.fileSearchService.find('', {
-          rootUris: [scanRootUri.toString()],
-        })
+        fileUris = await findWorkspaceFiles(
+          scanRootUri,
+          this.fileSearchService,
+          this.fileService,
+        )
       } catch (error) {
         console.warn(
           'Failed to resolve selected directory files for include operation:',

@@ -62,6 +62,57 @@ const crateWithFileId = (fileId: string): Record<string, any> => ({
 })
 
 describe('RoCrateEditorWidget dirty state', () => {
+  it('forces the embedded editor to remount after a Drive reload', () => {
+    const widget = new RoCrateEditorWidget() as any
+    const mergedCrate = crateWithFileId('merged.jpg')
+    widget.appStateService = { dirty: false, roCrate: mergedCrate }
+    widget.assignedEntityId = './'
+    widget.setDirtyState = jest.fn()
+    widget.updateTitleLabel = jest.fn()
+    widget.update = jest.fn()
+    widget.localCrate = crateWithFileId('original.jpg')
+    const before = (widget.render() as any).props.children
+
+    widget.resetDirtyStateAfterRoCrateReload(mergedCrate)
+    const after = (widget.render() as any).props.children
+
+    expect(widget.localCrate).toBe(mergedCrate)
+    expect(widget.recrateReloadRevision).toBe(1)
+    expect(after.props.crate).toBe(mergedCrate)
+    expect(after.key).not.toBe(before.key)
+    expect(widget.setDirtyState).toHaveBeenCalledWith(false)
+    expect(widget.update).toHaveBeenCalledTimes(1)
+  })
+
+  it('shows a merge preview while keeping the editor unsaved', () => {
+    const widget = new RoCrateEditorWidget() as any
+    const mergedCrate = crateWithFileId('drive-edit.jpg')
+    widget.appStateService = { dirty: true, roCrate: mergedCrate }
+    widget.assignedEntityId = './'
+    widget.setDirtyState = jest.fn()
+    widget.updateTitleLabel = jest.fn()
+    widget.update = jest.fn()
+
+    widget.resetDirtyStateAfterRoCrateReload(mergedCrate)
+    const editor = (widget.render() as any).props.children
+
+    expect(editor.props.crate).toBe(mergedCrate)
+    expect(widget.setDirtyState).toHaveBeenCalledWith(true)
+  })
+
+  it('does not write an approval sidecar merely because approval state was loaded', () => {
+    const widget = new RoCrateEditorWidget() as any
+    const approval = [{ '@id': './', approval: [] }]
+    widget.update = jest.fn()
+    widget.writeRoCrateApprovalFile = jest.fn()
+
+    widget.handleRoCrateApprovalStateChange(approval)
+
+    expect(widget.localRoCrateApproval).toBe(approval)
+    expect(widget.writeRoCrateApprovalFile).not.toHaveBeenCalled()
+    expect(widget.update).toHaveBeenCalledTimes(1)
+  })
+
   it('stays dirty when rejecting an external entity-id rename changes the crate in memory', async () => {
     const externallyRenamedCrate = crateWithFileId('dino1111.jpg')
     const rejectedCrate = crateWithFileId('dino11.jpg')

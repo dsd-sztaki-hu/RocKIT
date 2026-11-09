@@ -58,6 +58,7 @@ import {
   WorkspaceRootNode,
 } from './navigator-tree'
 import { RoCrateIgnoredFilesService } from './ro-crate-ignored-files-service'
+import { findWorkspaceFiles } from './workspace-file-search'
 
 export const FILE_NAVIGATOR_ID = 'files'
 export const LABEL = nls.localize('rockit/fileExplorer/workspace', 'Workspace')
@@ -883,9 +884,11 @@ export class FileNavigatorWidget extends AbstractNavigatorTreeWidget {
 
     let allFileUris: string[]
     try {
-      allFileUris = await this.fileSearchService.find('', {
-        rootUris: [rootUri.toString()],
-      })
+      allFileUris = await findWorkspaceFiles(
+        rootUri,
+        this.fileSearchService,
+        this.fileService,
+      )
     } catch (error) {
       console.warn('Failed to refresh orphan file highlights:', error)
       return

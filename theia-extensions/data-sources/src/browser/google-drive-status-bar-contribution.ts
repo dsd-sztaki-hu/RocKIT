@@ -19,9 +19,11 @@ import {
   MessageService,
   nls,
 } from '@theia/core/lib/common'
+import URI from '@theia/core/lib/common/uri'
 import { inject, injectable } from '@theia/core/shared/inversify'
 import { WorkspaceService } from '@theia/workspace/lib/browser'
 import { GOOGLE_DRIVE_FILE_SYSTEM_SCHEME } from '../common/google-drive-oauth-protocol'
+import { DataSourceService } from './data-source-service'
 import { GoogleDriveAuthService } from './google-drive-auth-service'
 import {
   GoogleDriveConnectionStatusService,
@@ -41,6 +43,14 @@ export const ReconnectGoogleDriveCommand: Command = {
   ),
 }
 
+export const RefreshGoogleDriveCommand: Command = {
+  id: 'data-sources.google-drive.refresh',
+  label: nls.localize(
+    'rockit/dataSources/googleDriveRefreshAction',
+    'Refresh Google Drive Now',
+  ),
+}
+
 @injectable()
 export class GoogleDriveStatusBarContribution
   implements FrontendApplicationContribution, CommandContribution
@@ -50,6 +60,9 @@ export class GoogleDriveStatusBarContribution
 
   @inject(WorkspaceService)
   protected readonly workspaceService: WorkspaceService
+
+  @inject(DataSourceService)
+  protected readonly dataSourceService: DataSourceService
 
   @inject(GoogleDriveConnectionStatusService)
   protected readonly connectionStatus: GoogleDriveConnectionStatusService
@@ -67,19 +80,22 @@ export class GoogleDriveStatusBarContribution
   protected readonly messageService: MessageService
 
   protected readonly toDispose = new DisposableCollection()
+  protected activeRefresh: Promise<void> | undefined
+  protected lastCheckedAt: number | undefined
 
   onStart(): void {
     void this.startMonitoring()
   }
 
   protected async startMonitoring(): Promise<void> {
-    await this.workspaceService.ready
+    await Promise.all([this.workspaceService.ready, this.dataSourceService.ready])
     this.toDispose.push(
       this.workspaceService.onWorkspaceChanged(() => void this.refresh()),
     )
     this.toDispose.push(
       this.workspaceService.onWorkspaceLocationChanged(() => void this.refresh()),
     )
+    this.toDispose.push(this.dataSourceService.onDidChange(() => void this.refresh()))
     this.toDispose.push(
       this.connectionStatus.onDidChange((status) => void this.render(status)),
     )
@@ -98,40 +114,89 @@ export class GoogleDriveStatusBarContribution
   registerCommands(commands: CommandRegistry): void {
     commands.registerCommand(ReconnectGoogleDriveCommand, {
       execute: () => this.reconnect(),
-      isEnabled: () => Boolean(this.googleDriveWorkspace()),
-      isVisible: () => Boolean(this.googleDriveWorkspace()),
+      isEnabled: () => Boolean(this.googleDriveTarget()),
+      isVisible: () => Boolean(this.googleDriveTarget()),
+    })
+    commands.registerCommand(RefreshGoogleDriveCommand, {
+      execute: () => this.refresh(true),
+      isEnabled: () => Boolean(this.googleDriveTarget()),
+      isVisible: () => Boolean(this.googleDriveTarget()),
     })
   }
 
-  protected async refresh(): Promise<void> {
+  protected refresh(showChecking = false): Promise<void> {
+    if (this.activeRefresh) {
+      return this.activeRefresh
+    }
+    const refresh = this.doRefresh(showChecking)
+    this.activeRefresh = refresh
+    const clear = () => {
+      if (this.activeRefresh === refresh) {
+        this.activeRefresh = undefined
+      }
+    }
+    void refresh.then(clear, clear)
+    return refresh
+  }
+
+  protected async doRefresh(showChecking: boolean): Promise<void> {
     const workspace = this.googleDriveWorkspace()
-    if (!workspace) {
+    const roots = this.monitoredGoogleDriveRoots()
+    this.googleDriveFileSystem.retainWorkspaceSnapshots(roots)
+    if (roots.length === 0) {
+      this.lastCheckedAt = undefined
       this.remoteChangeMonitor.clear()
-      this.googleDriveFileSystem.clearWorkspaceSnapshots()
       await this.statusBar.removeElement(GOOGLE_DRIVE_STATUS_BAR_ID)
       return
     }
-    const status = await this.connectionStatus.check(workspace.resource.toString())
-    if (status.state === 'connected') {
-      await Promise.all([
-        this.remoteChangeMonitor.check(workspace.resource),
-        this.googleDriveFileSystem
-          .refreshWorkspace(workspace.resource)
-          .catch((error) =>
-            console.warn('Could not refresh Google Drive workspace tree:', error),
-          ),
-      ])
+    if (!workspace) {
+      this.remoteChangeMonitor.clear()
     }
+    const status = await this.connectionStatus.check(
+      roots[0].toString(),
+      showChecking,
+    )
+    if (status.state !== 'connected') {
+      await this.render(status)
+      return
+    }
+
+    const treeRefreshes = Promise.all(
+      roots.map(async (root) => {
+        try {
+          await this.googleDriveFileSystem.refreshWorkspace(root)
+          return true
+        } catch (error) {
+          console.warn(
+            `Could not refresh Google Drive tree ${root.toString()}:`,
+            error,
+          )
+          return false
+        }
+      }),
+    )
+    if (workspace) {
+      // A remote-change decision can remain open while the user reviews local
+      // edits. Do not keep the status-bar refresh locked behind that dialog.
+      void this.remoteChangeMonitor.check(workspace.resource).catch((error) =>
+        console.warn('Could not check Google Drive metadata revision:', error),
+      )
+    }
+    const treeResults = await treeRefreshes
+    if (treeResults.every(Boolean)) {
+      this.lastCheckedAt = Date.now()
+    }
+    await this.render(status)
   }
 
   protected async reconnect(): Promise<void> {
-    const workspace = this.googleDriveWorkspace()
-    if (!workspace) {
+    const target = this.googleDriveTarget()
+    if (!target) {
       return
     }
     try {
       await this.authService.connect(true)
-      const status = await this.connectionStatus.check(workspace.resource.toString())
+      const status = await this.connectionStatus.check(target.resource.toString())
       if (status.state !== 'connected') {
         throw new Error(status.message || status.state)
       }
@@ -155,13 +220,13 @@ export class GoogleDriveStatusBarContribution
   }
 
   protected async render(status: GoogleDriveConnectionViewState): Promise<void> {
-    const workspace = this.googleDriveWorkspace()
-    if (!workspace) {
+    const target = this.googleDriveTarget()
+    if (!target) {
       await this.statusBar.removeElement(GOOGLE_DRIVE_STATUS_BAR_ID)
       return
     }
 
-    const entry = this.statusEntry(status, workspace.name)
+    const entry = this.statusEntry(status, target.name)
     await this.statusBar.setElement(GOOGLE_DRIVE_STATUS_BAR_ID, entry)
   }
 
@@ -184,15 +249,45 @@ export class GoogleDriveStatusBarContribution
         'Google Drive: {0}',
         workspaceName,
       )
+      const checkedLabel = this.lastCheckedAt
+        ? nls.localize(
+            'rockit/dataSources/googleDriveStatusCheckedAt',
+            'checked {0}',
+            new Date(this.lastCheckedAt).toLocaleTimeString([], {
+              hour: '2-digit',
+              minute: '2-digit',
+            }),
+          )
+        : nls.localize(
+            'rockit/dataSources/googleDriveStatusNotChecked',
+            'not checked yet',
+          )
+      const refreshLabel = nls.localize(
+        'rockit/dataSources/googleDriveRefreshShort',
+        'Refresh',
+      )
+      const accessibleLabel = nls.localize(
+        'rockit/dataSources/googleDriveStatusRefreshAccessible',
+        '{0}. {1}. Click to refresh now.',
+        label,
+        checkedLabel,
+      )
       return {
         ...common,
-        text: `$(cloud) ${label}`,
+        text: `$(cloud) ${label} · ${checkedLabel} · $(refresh) ${refreshLabel}`,
         tooltip: nls.localize(
           'rockit/dataSources/googleDriveStatusConnectedTooltip',
-          'Connected to “{0}”. Files are opened from Google Drive and supported changes are written back.',
+          'Connected to “{0}”. Last checked: {1}. Click to refresh now. Files are opened from Google Drive and supported changes are written back.',
           workspaceName,
+          this.lastCheckedAt
+            ? new Date(this.lastCheckedAt).toLocaleString()
+            : nls.localize(
+                'rockit/dataSources/googleDriveStatusNotChecked',
+                'not checked yet',
+              ),
         ),
-        accessibilityInformation: { label, role: 'status' },
+        command: RefreshGoogleDriveCommand.id,
+        accessibilityInformation: { label: accessibleLabel, role: 'button' },
       }
     }
 
@@ -283,5 +378,44 @@ export class GoogleDriveStatusBarContribution
     return workspace?.resource.scheme === GOOGLE_DRIVE_FILE_SYSTEM_SCHEME
       ? workspace
       : undefined
+  }
+
+  protected googleDriveTarget(): { resource: URI; name: string } | undefined {
+    const workspace = this.googleDriveWorkspace()
+    if (workspace) {
+      return { resource: workspace.resource, name: workspace.name }
+    }
+    const resource = this.googleDriveDataSources()[0]
+    return resource
+      ? {
+          resource,
+          name:
+            resource.path.name ||
+            nls.localize('rockit/dataSources/googleDriveMenu', 'Google Drive'),
+        }
+      : undefined
+  }
+
+  protected googleDriveDataSources(): URI[] {
+    return this.dataSourceService
+      .getAll()
+      .filter((resource) => resource.scheme === GOOGLE_DRIVE_FILE_SYSTEM_SCHEME)
+  }
+
+  protected monitoredGoogleDriveRoots(): URI[] {
+    const workspace = this.googleDriveWorkspace()
+    const roots = [
+      ...(workspace ? [workspace.resource] : []),
+      ...this.googleDriveDataSources(),
+    ]
+    const seen = new Set<string>()
+    return roots.filter((root) => {
+      const key = root.toString()
+      if (seen.has(key)) {
+        return false
+      }
+      seen.add(key)
+      return true
+    })
   }
 }

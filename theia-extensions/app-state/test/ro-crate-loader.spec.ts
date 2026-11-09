@@ -74,6 +74,173 @@ function createLoader(action: ROCrateExternalChangeActionValue = 'prompt'): any 
 }
 
 describe('RoCrateLoaderContribution external metadata changes', () => {
+  it('shows local and Drive edits together without marking the crate saved', async () => {
+    const loader = createLoader()
+    const localCrate = {
+      '@graph': [{ '@id': './', '@type': 'Dataset', name: 'Local name', description: 'Original' }],
+    }
+    const mergedCrate = {
+      '@graph': [{ '@id': './', '@type': 'Dataset', name: 'Local name', description: 'Drive description' }],
+    }
+    const state = loader.appStateService
+    state.roCrate = localCrate
+    state.dirty = true
+    state.setRoCrateSnapshot = jest.fn()
+    loader.roCrateHistoryService = {
+      applyRoCrateChange: jest.fn((crate) => { state.roCrate = crate; return true }),
+    }
+    loader.refreshProfileList = jest.fn().mockResolvedValue(undefined)
+    loader.refreshCompleteProfile = jest.fn().mockResolvedValue(undefined)
+    const previousKnownMetadata = loader.lastKnownMetadataJson
+
+    await expect(loader.previewMergedRoCrate(
+      'file:///workspace/',
+      JSON.stringify(mergedCrate),
+      localCrate,
+    )).resolves.toBe(true)
+
+    expect(state.roCrate).toEqual(mergedCrate)
+    expect(state.dirty).toBe(true)
+    expect(state.setRoCrateSnapshot).not.toHaveBeenCalled()
+    expect(loader.lastKnownMetadataJson).toBe(previousKnownMetadata)
+  })
+
+  it('does not replace edits made while the merge preview was prepared', async () => {
+    const loader = createLoader()
+    const expectedCrate = loader.appStateService.roCrate
+    loader.appStateService.roCrate = {
+      '@graph': [{ '@id': './', '@type': 'Dataset', name: 'Later edit' }],
+    }
+    loader.roCrateHistoryService = { applyRoCrateChange: jest.fn() }
+
+    await expect(loader.previewMergedRoCrate(
+      'file:///workspace/',
+      JSON.stringify(externalCrate),
+      expectedCrate,
+    )).resolves.toBe(false)
+
+    expect(loader.roCrateHistoryService.applyRoCrateChange).not.toHaveBeenCalled()
+    expect(loader.appStateService.roCrate['@graph'][0].name).toBe('Later edit')
+  })
+
+  it('keeps edits made while a clean Drive reload is reading', async () => {
+    const loader = createLoader()
+    const state = loader.appStateService
+    state.isRoCrateDirty.mockReturnValue(false)
+    loader.fileService = { exists: jest.fn().mockResolvedValue(true) }
+    loader.ensureMetadataWatch = jest.fn()
+    let finishRead!: (crate: typeof externalCrate) => void
+    loader.loadRoCrateWithNormalization = jest.fn().mockReturnValue(
+      new Promise((resolve) => { finishRead = resolve }),
+    )
+    loader.loadRoCrateApprovalForMetadata = jest.fn().mockResolvedValue(undefined)
+    loader.applyRevertedState = jest.fn()
+
+    const reload = loader.revertToSavedRoCrate(undefined, true)
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    state.roCrate = { '@graph': [{ '@id': './', name: 'New local edit' }] }
+    state.isRoCrateDirty.mockReturnValue(true)
+    finishRead(externalCrate)
+
+    await expect(reload).resolves.toBe(false)
+    expect(loader.applyRevertedState).not.toHaveBeenCalled()
+    expect(state.roCrate['@graph'][0].name).toBe('New local edit')
+  })
+
+  it('loads the exact merged metadata returned by the Drive write', async () => {
+    const loader = createLoader()
+    loader.fileService = { exists: jest.fn().mockResolvedValue(true) }
+    loader.ensureMetadataWatch = jest.fn()
+    loader.normalizeLoadedRoCrate = jest
+      .fn()
+      .mockImplementation(async (_uri: URI, crate: Record<string, any>) => crate)
+    loader.loadRoCrateWithNormalization = jest.fn()
+    loader.loadRoCrateApprovalForMetadata = jest.fn().mockResolvedValue(undefined)
+    loader.applyRevertedState = jest.fn().mockReturnValue(true)
+    loader.refreshProfileList = jest.fn().mockResolvedValue(undefined)
+    loader.refreshCompleteProfile = jest.fn().mockResolvedValue(undefined)
+    const metadataJson = JSON.stringify(externalCrate)
+
+    await expect(loader.revertToSavedRoCrate(metadataJson)).resolves.toBe(true)
+
+    expect(loader.normalizeLoadedRoCrate).toHaveBeenCalledWith(
+      new URI('file:///workspace/ro-crate-metadata.json'),
+      externalCrate,
+    )
+    expect(loader.loadRoCrateWithNormalization).not.toHaveBeenCalled()
+    expect(loader.applyRevertedState).toHaveBeenCalledWith(
+      externalCrate,
+      undefined,
+    )
+  })
+
+  it('does not read a newer Drive revision over unsaved local edits', async () => {
+    const loader = createLoader('auto')
+    loader.workspaceService.tryGetRoots.mockReturnValue([
+      { resource: new URI('gdrive://drive/folder/Dataset') },
+    ])
+
+    await loader.handleExternalMetadataChange()
+
+    expect(loader.metadataFileExistsWithRetry).not.toHaveBeenCalled()
+    expect(loader.readRoCrateJson).not.toHaveBeenCalled()
+    expect(loader.reloadExternalCrate).not.toHaveBeenCalled()
+    expect(loader.lastKnownMetadataJson).toBe(JSON.stringify(currentCrate))
+  })
+
+  it('treats Google Drive metadata and approval files as a trusted baseline', async () => {
+    const loader = createLoader()
+    const remoteApproval = [
+      {
+        '@id': './',
+        approval: [
+          {
+            propertyName: 'name',
+            operation: 'update',
+            approved: false,
+            timestamp: '2026-11-06T10:00:00.000Z',
+          },
+        ],
+      },
+    ]
+    loader.readRoCrateApprovalForMetadata = jest
+      .fn()
+      .mockResolvedValue(remoteApproval)
+    loader.maintainApprovalForExternalCrateChange = jest.fn()
+
+    await expect(
+      loader.approvalForExternalCrateChange(
+        new URI('gdrive://drive/folder/ro-crate-metadata.json'),
+        externalCrate,
+      ),
+    ).resolves.toBe(remoteApproval)
+
+    expect(loader.readRoCrateApprovalForMetadata).toHaveBeenCalledTimes(1)
+    expect(loader.maintainApprovalForExternalCrateChange).not.toHaveBeenCalled()
+  })
+
+  it('keeps approval tracking for external changes to local workspaces', async () => {
+    const loader = createLoader()
+    const maintainedApproval = [{ '@id': './', approval: [] }]
+    loader.readRoCrateApprovalForMetadata = jest.fn()
+    loader.maintainApprovalForExternalCrateChange = jest
+      .fn()
+      .mockResolvedValue(maintainedApproval)
+
+    await expect(
+      loader.approvalForExternalCrateChange(
+        new URI('file:///workspace/ro-crate-metadata.json'),
+        externalCrate,
+      ),
+    ).resolves.toBe(maintainedApproval)
+
+    expect(loader.maintainApprovalForExternalCrateChange).toHaveBeenCalledWith(
+      new URI('file:///workspace/ro-crate-metadata.json'),
+      externalCrate,
+    )
+    expect(loader.readRoCrateApprovalForMetadata).not.toHaveBeenCalled()
+  })
+
   it.each([
     ['off', false, false],
     ['auto', true, true],

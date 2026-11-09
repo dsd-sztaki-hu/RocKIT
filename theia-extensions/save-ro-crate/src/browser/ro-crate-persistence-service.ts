@@ -16,6 +16,7 @@ import {
 } from 'rockit-common/lib/browser'
 import { LoadMaskService } from 'rockit-loadmask/lib/browser/loadmask-service'
 import { isGoogleDriveWorkspace } from './save-destination'
+import { GOOGLE_DRIVE_AUTO_MERGED_MARKER } from 'data-sources/lib/common/google-drive-oauth-protocol'
 
 const FULL_PREVIEW_ENTITY_LIMIT = 5_000
 
@@ -58,8 +59,9 @@ export class RoCratePersistenceService {
     rootUri: URI,
     crate: Record<string, unknown>,
   ): Promise<RoCratePersistenceResult> {
-    const graph = Array.isArray(crate['@graph']) ? crate['@graph'] : []
-    const isLarge = graph.length > FULL_PREVIEW_ENTITY_LIMIT
+    let savedCrate = crate
+    let graph = Array.isArray(crate['@graph']) ? crate['@graph'] : []
+    let isLarge = graph.length > FULL_PREVIEW_ENTITY_LIMIT
     const isGoogleDrive = isGoogleDriveWorkspace(rootUri)
     const loadMask = this.loadMaskService.show({
       message: isGoogleDrive
@@ -78,20 +80,36 @@ export class RoCratePersistenceService {
       }
 
       const metadataUri = rootUri.resolve('ro-crate-metadata.json')
-      await writeJsonObjectFile(this.fileService, metadataUri, crate, (worked, total) => {
-        loadMask.update({
-          message: isGoogleDrive
-            ? nls.localize(
-                'rockit/saveRoCrate/uploadingGoogleDriveMetadata',
-                'Uploading RO-Crate metadata to Google Drive…',
-              )
-            : nls.localize(
-                'rockit/saveRoCrate/savingMetadata',
-                'Saving RO-Crate metadata...',
-              ),
-          progress: { worked, total },
+      try {
+        await writeJsonObjectFile(this.fileService, metadataUri, crate, (worked, total) => {
+          loadMask.update({
+            message: isGoogleDrive
+              ? nls.localize(
+                  'rockit/saveRoCrate/uploadingGoogleDriveMetadata',
+                  'Uploading RO-Crate metadata to Google Drive…',
+                )
+              : nls.localize(
+                  'rockit/saveRoCrate/savingMetadata',
+                  'Saving RO-Crate metadata...',
+                ),
+            progress: { worked, total },
+          })
         })
-      })
+      } catch (error) {
+        if (!isGoogleDrive || !String(error).includes(GOOGLE_DRIVE_AUTO_MERGED_MARKER)) {
+          throw error
+        }
+        // The provider uploaded and loaded the exact merged JSON. Complete
+        // this save using it, rather than treating the successful merge as a
+        // failed save or snapshotting the original local input again.
+        const mergedCrate = this.appStateService.roCrate
+        if (!mergedCrate) {
+          throw error
+        }
+        savedCrate = mergedCrate
+        graph = Array.isArray(savedCrate['@graph']) ? savedCrate['@graph'] : []
+        isLarge = graph.length > FULL_PREVIEW_ENTITY_LIMIT
+      }
 
       loadMask.update({
         message: isGoogleDrive
@@ -108,10 +126,10 @@ export class RoCratePersistenceService {
       const previewUri = rootUri.resolve('ro-crate-preview.html')
       const preview = isLarge
         ? this.createLimitedPreview(graph.length)
-        : this.htmlGenerator.generate(crate)
+        : this.htmlGenerator.generate(savedCrate)
       await writeUtf8TextFile(this.fileService, previewUri, preview)
 
-      this.appStateService.markRoCrateSaved(crate)
+      this.appStateService.markRoCrateSaved(savedCrate)
 
       return { previewLimited: isLarge }
     } finally {

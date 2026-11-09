@@ -19,7 +19,10 @@ import { inject, injectable } from '@theia/core/shared/inversify'
 import { FileService } from '@theia/filesystem/lib/browser/file-service'
 import { WorkspaceService } from '@theia/workspace/lib/browser'
 import { AppStateService } from 'app-state/lib/browser/state/app-state-service'
-import { GOOGLE_DRIVE_REMOTE_RELOADED_MARKER } from 'data-sources/lib/common/google-drive-oauth-protocol'
+import {
+  GOOGLE_DRIVE_AUTO_MERGED_MARKER,
+  GOOGLE_DRIVE_REMOTE_RELOADED_MARKER,
+} from 'data-sources/lib/common/google-drive-oauth-protocol'
 import { withDefaultIgnoredEntries, writeUtf8TextFile } from 'rockit-common/lib/browser'
 import { RoCratePersistenceService } from './ro-crate-persistence-service'
 import {
@@ -177,11 +180,21 @@ export class SaveRoCrateContribution implements CommandContribution, MenuContrib
         )
       }
 
-      if (crateData) {
-        this.appStateService.setRoCrateSnapshot(crateData)
-        this.appStateService.dirty = false
-      }
+      // Persistence owns the saved snapshot, which may be a merged crate.
     } catch (error) {
+      if (
+        isGoogleDrive &&
+        String(error).includes(GOOGLE_DRIVE_AUTO_MERGED_MARKER)
+      ) {
+        await this.messageService.info(
+          nls.localize(
+            'rockit/saveRoCrate/mergedGoogleDrive',
+            'Merged the local and Google Drive metadata changes. The combined RO-Crate is now loaded.',
+          ),
+          { timeout: 5000 },
+        )
+        return
+      }
       if (
         isGoogleDrive &&
         String(error).includes(GOOGLE_DRIVE_REMOTE_RELOADED_MARKER)
