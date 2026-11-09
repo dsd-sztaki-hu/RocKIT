@@ -100,13 +100,13 @@ describe('mergeGoogleDriveJson', () => {
     ])
 
     expect(mergeGoogleDriveJson(base, local, remote, {
-      '/@graph[@id="./"]/name': 'local',
+      '/@graph[@id="./"]/name': { source: 'local' },
     })).toMatchObject({
       status: 'merged',
       value: { '@graph': [{ '@id': './', name: 'Local name' }] },
     })
     expect(mergeGoogleDriveJson(base, local, remote, {
-      '/@graph[@id="./"]/name': 'remote',
+      '/@graph[@id="./"]/name': { source: 'remote' },
     })).toMatchObject({
       status: 'merged',
       value: { '@graph': [{ '@id': './', name: 'Drive name' }] },
@@ -128,9 +128,37 @@ describe('mergeGoogleDriveJson', () => {
       ],
     }
 
-    expect(mergeGoogleDriveJson(base, local, remote)).toMatchObject({
+    const result = mergeGoogleDriveJson(base, local, remote)
+    expect(result).toMatchObject({
       status: 'conflict',
       conflictingPaths: ['/@graph[@id="data.csv"]'],
+    })
+    expect(result.changes).toContainEqual(expect.objectContaining({
+      path: '/@graph[@id="data.csv"]',
+      source: 'conflict',
+      localValue: undefined,
+      remoteValue: { '@id': 'data.csv', name: 'Renamed data' },
+    }))
+  })
+
+  test('accepts a custom item-level resolution for conflicting lists', () => {
+    const base = { '@graph': [{ '@id': './', keywords: ['base'] }] }
+    const local = { '@graph': [{ '@id': './', keywords: ['base', 'local'] }] }
+    const remote = { '@graph': [{ '@id': './', keywords: ['base', 'remote'] }] }
+
+    expect(mergeGoogleDriveJson(base, local, remote, {
+      '/@graph[@id="./"]/keywords': {
+        source: 'custom',
+        value: ['base', 'local', 'remote'],
+      },
+    })).toMatchObject({
+      status: 'merged',
+      value: {
+        '@graph': [{
+          '@id': './',
+          keywords: ['base', 'local', 'remote'],
+        }],
+      },
     })
   })
 })

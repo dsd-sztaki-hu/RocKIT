@@ -29,6 +29,9 @@ export class GoogleDriveChangesWidget extends ReactWidget {
 
   protected review: GoogleDriveChangesReviewState | undefined
   protected filter: ChangeFilter = 'remote'
+  protected readonly customEditors = new Set<string>()
+  protected readonly customDrafts = new Map<string, string>()
+  protected readonly customErrors = new Map<string, string>()
 
   @postConstruct()
   protected init(): void {
@@ -44,6 +47,9 @@ export class GoogleDriveChangesWidget extends ReactWidget {
       this.review = review
       if (review?.preview.revision !== previousRevision) {
         this.filter = 'remote'
+        this.customEditors.clear()
+        this.customDrafts.clear()
+        this.customErrors.clear()
       }
       this.update()
     }))
@@ -103,6 +109,17 @@ export class GoogleDriveChangesWidget extends ReactWidget {
           )}</span>
         </div>
       </div>
+
+      {conflictPaths.length > 0 && this.renderResolutionSummary(conflictPaths)}
+      {review.preservedResolutionCount > 0 &&
+        <div className='google-drive-changes-preserved'>
+          <span className='codicon codicon-history' />{' '}
+          {nls.localize(
+            'rockit/dataSources/googleDriveChangesPreserved',
+            'Preserved {0} compatible decision(s) from the previous Drive revision.',
+            review.preservedResolutionCount,
+          )}
+        </div>}
 
       <div className='google-drive-changes-filters' role='tablist'>
         {this.filterButton('remote', nls.localize(
@@ -224,25 +241,28 @@ export class GoogleDriveChangesWidget extends ReactWidget {
         <span className={`google-drive-change-badge ${entry.source}`}>{this.sourceLabel(entry.source)}</span>
       </div>
       <div className='google-drive-change-property'>{property}</div>
+      {entry.source === 'conflict' && <div className='google-drive-conflict-description'>
+        {this.conflictDescription(entry)}
+      </div>}
       <div className='google-drive-change-values'>
         {this.renderValue(nls.localize(
           'rockit/dataSources/googleDriveChangesBefore',
           'Before',
-        ), entry.baseValue, entry.kind === 'added')}
+        ), entry.baseValue, entry.baseValue === undefined)}
         {(entry.source === 'remote' || entry.source === 'both' || entry.source === 'conflict') &&
           this.renderValue(nls.localize(
             'rockit/dataSources/googleDriveChangesDriveValue',
             'Drive',
-          ), entry.remoteValue, entry.kind === 'removed')}
+          ), entry.remoteValue, entry.remoteValue === undefined)}
         {(entry.source === 'local' || entry.source === 'both' || entry.source === 'conflict') &&
           this.renderValue(nls.localize(
             'rockit/dataSources/googleDriveChangesLocalValue',
             'Local',
-          ), entry.localValue, entry.kind === 'removed')}
+          ), entry.localValue, entry.localValue === undefined)}
         {entry.source !== 'conflict' && this.renderValue(nls.localize(
           'rockit/dataSources/googleDriveChangesResult',
           'Result',
-        ), entry.resultValue, false)}
+        ), entry.resultValue, entry.resultValue === undefined)}
       </div>
       {this.isResolvableConflict(entry) && this.renderConflictChoices(entry)}
     </section>
@@ -256,8 +276,8 @@ export class GoogleDriveChangesWidget extends ReactWidget {
         'Choose the value to keep:',
       )}</span>
       <button
-        className={`theia-button secondary ${selected === 'local' ? 'selected' : ''}`}
-        aria-pressed={selected === 'local'}
+        className={`theia-button secondary ${selected?.source === 'local' ? 'selected' : ''}`}
+        aria-pressed={selected?.source === 'local'}
         onClick={() => this.reviewService.choose(entry.path, 'local')}
       >
         {nls.localize(
@@ -266,8 +286,8 @@ export class GoogleDriveChangesWidget extends ReactWidget {
         )}
       </button>
       <button
-        className={`theia-button secondary ${selected === 'remote' ? 'selected' : ''}`}
-        aria-pressed={selected === 'remote'}
+        className={`theia-button secondary ${selected?.source === 'remote' ? 'selected' : ''}`}
+        aria-pressed={selected?.source === 'remote'}
         onClick={() => this.reviewService.choose(entry.path, 'remote')}
       >
         {nls.localize(
@@ -275,7 +295,243 @@ export class GoogleDriveChangesWidget extends ReactWidget {
           'Use Drive',
         )}
       </button>
+      <button
+        className={`theia-button secondary ${selected?.source === 'custom' ? 'selected' : ''}`}
+        aria-pressed={selected?.source === 'custom'}
+        onClick={() => this.toggleCustomEditor(entry)}
+      >
+        {nls.localize(
+          'rockit/dataSources/googleDriveChangesCustomValue',
+          'Custom value…',
+        )}
+      </button>
+      {this.renderListChoices(entry)}
+      {this.renderCustomEditor(entry)}
     </div>
+  }
+
+  protected renderResolutionSummary(conflictPaths: readonly string[]): React.ReactNode {
+    const resolutions = this.review?.resolutions ?? {}
+    const counts = { local: 0, remote: 0, custom: 0 }
+    for (const path of conflictPaths) {
+      const source = resolutions[path]?.source
+      if (source) {
+        ++counts[source]
+      }
+    }
+    const resolved = counts.local + counts.remote + counts.custom
+    return <div className='google-drive-resolution-summary'>
+      <strong>{nls.localize(
+        'rockit/dataSources/googleDriveChangesResolutionSummary',
+        'Resolved {0} of {1}',
+        resolved,
+        conflictPaths.length,
+      )}</strong>
+      <span>{nls.localize(
+        'rockit/dataSources/googleDriveChangesResolutionCounts',
+        '{0} local · {1} Drive · {2} custom',
+        counts.local,
+        counts.remote,
+        counts.custom,
+      )}</span>
+      <div className='google-drive-resolution-bulk-actions'>
+        <button
+          className='theia-button secondary'
+          disabled={this.review?.phase !== 'ready'}
+          onClick={() => this.reviewService.chooseAll('local')}
+        >{nls.localize(
+          'rockit/dataSources/googleDriveChangesKeepAllLocal',
+          'Keep all local',
+        )}</button>
+        <button
+          className='theia-button secondary'
+          disabled={this.review?.phase !== 'ready'}
+          onClick={() => this.reviewService.chooseAll('remote')}
+        >{nls.localize(
+          'rockit/dataSources/googleDriveChangesUseAllDrive',
+          'Use all Drive',
+        )}</button>
+      </div>
+    </div>
+  }
+
+  protected conflictDescription(entry: GoogleDriveChangeEntry): string {
+    if (entry.localValue === undefined && entry.remoteValue !== undefined) {
+      return nls.localize(
+        'rockit/dataSources/googleDriveChangesDeletedLocalEditedDrive',
+        'Deleted locally, but edited in Google Drive.',
+      )
+    }
+    if (entry.remoteValue === undefined && entry.localValue !== undefined) {
+      return nls.localize(
+        'rockit/dataSources/googleDriveChangesEditedLocalDeletedDrive',
+        'Edited locally, but deleted in Google Drive.',
+      )
+    }
+    if (entry.baseValue === undefined) {
+      return nls.localize(
+        'rockit/dataSources/googleDriveChangesAddedDifferently',
+        'Added differently in both versions.',
+      )
+    }
+    return nls.localize(
+      'rockit/dataSources/googleDriveChangesEditedBoth',
+      'Edited differently in both versions.',
+    )
+  }
+
+  protected renderListChoices(entry: GoogleDriveChangeEntry): React.ReactNode {
+    if (!Array.isArray(entry.localValue) || !Array.isArray(entry.remoteValue)) {
+      return undefined
+    }
+    const items = this.uniqueItems([...entry.localValue, ...entry.remoteValue])
+    const resolution = this.review?.resolutions[entry.path]
+    const selectedItems = resolution?.source === 'custom' && Array.isArray(resolution.value)
+      ? resolution.value
+      : resolution?.source === 'local'
+        ? entry.localValue
+        : resolution?.source === 'remote'
+          ? entry.remoteValue
+          : items
+    const selectedKeys = new Set(selectedItems.map((item) => this.valueKey(item)))
+    const localKeys = new Set(entry.localValue.map((item) => this.valueKey(item)))
+    const remoteKeys = new Set(entry.remoteValue.map((item) => this.valueKey(item)))
+    return <div className='google-drive-list-resolution'>
+      <div className='google-drive-list-resolution-title'>
+        {nls.localize(
+          'rockit/dataSources/googleDriveChangesListItems',
+          'Select individual list items:',
+        )}
+      </div>
+      {items.map((item) => {
+        const key = this.valueKey(item)
+        return <label key={key}>
+          <input
+            type='checkbox'
+            checked={selectedKeys.has(key)}
+            onChange={() => this.toggleListItem(entry, item, items)}
+          />
+          <code>{this.formatCompactValue(item)}</code>
+          {localKeys.has(key) && <span className='google-drive-list-origin local'>
+            {this.sourceLabel('local')}
+          </span>}
+          {remoteKeys.has(key) && <span className='google-drive-list-origin remote'>
+            {this.sourceLabel('remote')}
+          </span>}
+        </label>
+      })}
+      <button
+        className='theia-button secondary'
+        onClick={() => this.reviewService.chooseCustom(entry.path, items)}
+      >{nls.localize(
+        'rockit/dataSources/googleDriveChangesCombineLists',
+        'Use combined list',
+      )}</button>
+    </div>
+  }
+
+  protected toggleListItem(
+    entry: GoogleDriveChangeEntry,
+    item: unknown,
+    union: unknown[],
+  ): void {
+    const resolution = this.review?.resolutions[entry.path]
+    const current = resolution?.source === 'custom' && Array.isArray(resolution.value)
+      ? [...resolution.value]
+      : [...union]
+    const key = this.valueKey(item)
+    const index = current.findIndex((candidate) => this.valueKey(candidate) === key)
+    if (index >= 0) {
+      current.splice(index, 1)
+    } else {
+      current.push(item)
+    }
+    this.reviewService.chooseCustom(entry.path, current)
+  }
+
+  protected toggleCustomEditor(entry: GoogleDriveChangeEntry): void {
+    if (this.customEditors.has(entry.path)) {
+      this.customEditors.delete(entry.path)
+    } else {
+      this.customEditors.add(entry.path)
+      if (!this.customDrafts.has(entry.path)) {
+        const selected = this.review?.resolutions[entry.path]
+        const initial = selected?.source === 'custom' ? selected.value : entry.localValue
+        this.customDrafts.set(
+          entry.path,
+          JSON.stringify(initial, undefined, 2) ?? 'null',
+        )
+      }
+    }
+    this.update()
+  }
+
+  protected renderCustomEditor(entry: GoogleDriveChangeEntry): React.ReactNode {
+    if (!this.customEditors.has(entry.path)) {
+      return undefined
+    }
+    return <div className='google-drive-custom-resolution'>
+      <textarea
+        rows={5}
+        value={this.customDrafts.get(entry.path) ?? ''}
+        aria-label={nls.localize(
+          'rockit/dataSources/googleDriveChangesCustomValueEditor',
+          'Custom JSON value',
+        )}
+        onChange={(event) => {
+          this.customDrafts.set(entry.path, event.currentTarget.value)
+          this.customErrors.delete(entry.path)
+          this.update()
+        }}
+      />
+      {this.customErrors.get(entry.path) && <div className='google-drive-custom-error'>
+        {this.customErrors.get(entry.path)}
+      </div>}
+      <button
+        className='theia-button main'
+        onClick={() => this.applyCustomDraft(entry.path)}
+      >{nls.localize(
+        'rockit/dataSources/googleDriveChangesApplyCustom',
+        'Use custom value',
+      )}</button>
+    </div>
+  }
+
+  protected applyCustomDraft(path: string): void {
+    try {
+      const value = JSON.parse(this.customDrafts.get(path) ?? '') as unknown
+      this.customErrors.delete(path)
+      this.reviewService.chooseCustom(path, value)
+    } catch (error) {
+      this.customErrors.set(path, nls.localize(
+        'rockit/dataSources/googleDriveChangesCustomInvalid',
+        'Enter a valid JSON value: {0}',
+        error instanceof Error ? error.message : String(error),
+      ))
+      this.update()
+    }
+  }
+
+  protected uniqueItems(items: unknown[]): unknown[] {
+    const seen = new Set<string>()
+    return items.filter((item) => {
+      const key = this.valueKey(item)
+      if (seen.has(key)) {
+        return false
+      }
+      seen.add(key)
+      return true
+    })
+  }
+
+  protected valueKey(value: unknown): string {
+    return JSON.stringify(value) ?? String(value)
+  }
+
+  protected formatCompactValue(value: unknown): string {
+    return typeof value === 'string'
+      ? value
+      : JSON.stringify(value) ?? String(value)
   }
 
   protected isResolvableConflict(entry: GoogleDriveChangeEntry): boolean {
@@ -290,7 +546,15 @@ export class GoogleDriveChangesWidget extends ReactWidget {
       : this.formatValue(value)
     return <div className='google-drive-change-value'>
       <span>{label}</span>
-      <pre>{rendered}</pre>
+      {rendered.length > 240
+        ? <details>
+            <summary>{nls.localize(
+              'rockit/dataSources/googleDriveChangesShowValue',
+              'Show value',
+            )}</summary>
+            <pre>{rendered}</pre>
+          </details>
+        : <pre>{rendered}</pre>}
     </div>
   }
 

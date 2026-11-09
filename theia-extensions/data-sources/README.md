@@ -50,9 +50,13 @@ When Drive and local metadata have both changed, RocKIT opens a dockable Google
 Drive Changes panel. It shows field-level before, Drive, local, and combined
 values without changing the open editor or authorizing Save. Overlapping fields
 are marked as conflicts and require an explicit **Keep local** or **Use Drive**
-choice for each field. Applying the combined preview loads it into the editor as
-a dirty crate; the user can inspect and edit it before explicitly saving it to
-Drive. The reviewed Drive revision is checked again before both Apply and Save.
+choice for each field. The review also supports bulk choices, custom JSON values,
+and item-level selection for conflicting lists. It summarizes the decisions,
+validates the resolved RO-Crate structure before Apply, and carries forward only
+decisions that remain compatible if Drive changes again. Applying the combined
+preview loads it into the editor as a dirty crate; the user can inspect and edit
+it before explicitly saving it to Drive. The reviewed Drive revision is checked
+again before both Apply and Save.
 
 ## Google OAuth development configuration
 

@@ -21,7 +21,10 @@ export type GoogleDriveJsonMergeResult =
       changes: GoogleDriveChangeEntry[]
     }
 
-export type GoogleDriveFieldResolution = 'local' | 'remote'
+export type GoogleDriveFieldResolution =
+  | { source: 'local' }
+  | { source: 'remote' }
+  | { source: 'custom'; value: unknown }
 
 export interface GoogleDriveChangeEntry {
   path: string
@@ -125,12 +128,7 @@ export function collectGoogleDriveChanges(
     if (!reference) {
       continue
     }
-    const conflicts = conflictingPaths.some(
-      (conflictPath) =>
-        path === conflictPath ||
-        path.startsWith(`${conflictPath}/`) ||
-        conflictPath.startsWith(`${path}/`),
-    )
+    const conflicts = conflictingPaths.includes(path)
     const sameChange = Boolean(
       localChange &&
       remoteChange &&
@@ -149,9 +147,9 @@ export function collectGoogleDriveChanges(
       property: reference.property,
       kind: reference.kind,
       source,
-      baseValue: reference.baseValue,
-      localValue: localChange?.value,
-      remoteValue: remoteChange?.value,
+      baseValue: conflicts ? valueAtReviewPath(base, path) : reference.baseValue,
+      localValue: conflicts ? valueAtReviewPath(local, path) : localChange?.value,
+      remoteValue: conflicts ? valueAtReviewPath(remote, path) : remoteChange?.value,
     }
     if (source !== 'conflict') {
       entry.resultValue = valueAtReviewPath(merged, path)
@@ -271,7 +269,19 @@ function valueAtReviewPath(value: unknown, path: string): unknown {
     }
     return current
   }
-  return undefined
+  if (path === '/' || path === '') {
+    return value
+  }
+  let current: unknown = value
+  for (const rawSegment of path.replace(/^\//, '').split('/')) {
+    const segment = rawSegment.replace(/~1/g, '/').replace(/~0/g, '~')
+    if (Array.isArray(current) && /^\d+$/.test(segment)) {
+      current = current[Number(segment)]
+    } else {
+      current = isRecord(current) ? current[segment] : undefined
+    }
+  }
+  return current
 }
 
 function mergeValue(
@@ -325,11 +335,14 @@ function mergeValue(
 
   const conflictPath = path || '/'
   const resolution = context.resolutions[conflictPath]
-  if (resolution === 'remote') {
+  if (resolution?.source === 'remote') {
     return remote
   }
-  if (resolution === 'local') {
+  if (resolution?.source === 'local') {
     return local
+  }
+  if (resolution?.source === 'custom') {
+    return resolution.value
   }
   context.conflictingPaths.add(conflictPath)
   return local

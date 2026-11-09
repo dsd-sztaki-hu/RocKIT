@@ -34,6 +34,7 @@ export interface GoogleDriveChangesReviewState {
   modifiedTime?: string
   preview: GoogleDriveReviewPreview
   resolutions: Readonly<Record<string, GoogleDriveFieldResolution>>
+  preservedResolutionCount: number
   phase: 'ready' | 'applying' | 'applied' | 'reloading' | 'error'
   error?: string
 }
@@ -89,6 +90,8 @@ export class GoogleDriveChangesReviewService {
     baseContent: Uint8Array
     applyImmediately?: boolean
   }): Promise<void> {
+    const previous = this.request
+    const resolutions = this.compatibleResolutions(previous, options.preview)
     this.request = {
       workspaceUri: options.workspaceUri,
       metadataUri: options.metadataUri,
@@ -97,7 +100,8 @@ export class GoogleDriveChangesReviewService {
       expectedCrate: options.expectedCrate,
       localContent: options.localContent,
       baseContent: options.baseContent,
-      resolutions: {},
+      resolutions,
+      preservedResolutionCount: Object.keys(resolutions).length,
       phase: 'ready',
     }
     this.fireChanged()
@@ -107,12 +111,42 @@ export class GoogleDriveChangesReviewService {
     }
   }
 
-  choose(path: string, resolution: GoogleDriveFieldResolution): void {
+  choose(path: string, source: 'local' | 'remote'): void {
     const request = this.request
     if (!request || request.phase !== 'ready') {
       return
     }
-    request.resolutions = { ...request.resolutions, [path]: resolution }
+    request.resolutions = { ...request.resolutions, [path]: { source } }
+    request.preservedResolutionCount = 0
+    request.error = undefined
+    this.fireChanged()
+  }
+
+  chooseCustom(path: string, value: unknown): void {
+    const request = this.request
+    if (!request || request.phase !== 'ready') {
+      return
+    }
+    request.resolutions = {
+      ...request.resolutions,
+      [path]: { source: 'custom', value },
+    }
+    request.preservedResolutionCount = 0
+    request.error = undefined
+    this.fireChanged()
+  }
+
+  chooseAll(source: 'local' | 'remote'): void {
+    const request = this.request
+    if (!request || request.phase !== 'ready' || request.preview.status !== 'conflict') {
+      return
+    }
+    const resolutions = { ...request.resolutions }
+    for (const path of request.preview.conflict.conflictingPaths ?? []) {
+      resolutions[path] = { source }
+    }
+    request.resolutions = resolutions
+    request.preservedResolutionCount = 0
     request.error = undefined
     this.fireChanged()
   }
@@ -172,6 +206,7 @@ export class GoogleDriveChangesReviewService {
       } else {
         metadataJson = request.preview.metadataJson
       }
+      this.validateCombinedCrate(metadataJson)
       await this.driveServer.acceptMetadataMergePreview(
         request.metadataUri,
         revision,
@@ -252,5 +287,83 @@ export class GoogleDriveChangesReviewService {
 
   protected fireChanged(): void {
     this.onDidChangeEmitter.fire(this.current)
+  }
+
+  protected compatibleResolutions(
+    previous: ReviewRequest | undefined,
+    preview: GoogleDriveReviewPreview,
+  ): Record<string, GoogleDriveFieldResolution> {
+    if (!previous || preview.status !== 'conflict') {
+      return {}
+    }
+    const result: Record<string, GoogleDriveFieldResolution> = {}
+    for (const path of preview.conflict.conflictingPaths ?? []) {
+      const resolution = previous.resolutions[path]
+      const before = previous.preview.changes.find((change) => change.path === path)
+      const after = preview.changes.find((change) => change.path === path)
+      if (!resolution || !before || !after) {
+        continue
+      }
+      const compatible = resolution.source === 'remote'
+        ? this.sameJson(before.remoteValue, after.remoteValue)
+        : resolution.source === 'local'
+          ? this.sameJson(before.localValue, after.localValue)
+          : this.sameJson(before.localValue, after.localValue) &&
+            this.sameJson(before.remoteValue, after.remoteValue)
+      if (compatible) {
+        result[path] = resolution
+      }
+    }
+    return result
+  }
+
+  protected sameJson(left: unknown, right: unknown): boolean {
+    return JSON.stringify(left) === JSON.stringify(right)
+  }
+
+  protected validateCombinedCrate(metadataJson: string): void {
+    let value: unknown
+    try {
+      value = JSON.parse(metadataJson) as unknown
+    } catch (error) {
+      throw new Error(nls.localize(
+        'rockit/dataSources/googleDriveChangesInvalidResultJson',
+        'The resolved metadata is not valid JSON: {0}',
+        error instanceof Error ? error.message : String(error),
+      ))
+    }
+    if (!value || typeof value !== 'object' || Array.isArray(value)) {
+      throw new Error(nls.localize(
+        'rockit/dataSources/googleDriveChangesInvalidResultObject',
+        'The resolved metadata must be a JSON object.',
+      ))
+    }
+    const graph = (value as Record<string, unknown>)['@graph']
+    if (!Array.isArray(graph)) {
+      throw new Error(nls.localize(
+        'rockit/dataSources/googleDriveChangesInvalidResultGraph',
+        'The resolved metadata must contain an @graph array.',
+      ))
+    }
+    const ids = new Set<string>()
+    for (const entity of graph) {
+      const id = entity && typeof entity === 'object' && !Array.isArray(entity)
+        ? (entity as Record<string, unknown>)['@id']
+        : undefined
+      if (typeof id !== 'string' || !id) {
+        throw new Error(nls.localize(
+          'rockit/dataSources/googleDriveChangesInvalidResultEntity',
+          'Every resolved @graph entity must have a non-empty @id.',
+        ))
+      }
+      if (ids.has(id)) {
+        throw new Error(nls.localize(
+          'rockit/dataSources/googleDriveChangesDuplicateResultEntity',
+          'The resolved metadata contains the duplicate entity ID “{0}”.',
+          id,
+        ))
+      }
+      ids.add(id)
+    }
   }
 }

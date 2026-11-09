@@ -878,7 +878,7 @@ describe('GoogleDriveOAuthServerImpl virtual filesystem', () => {
       metadataUri,
       new TextEncoder().encode('{"@graph":[{"@id":"./","name":"Local name"}]}'),
       new TextEncoder().encode('{"@graph":[{"@id":"./","name":"Base name"}]}'),
-      { '/@graph[@id="./"]/name': 'remote' },
+      { '/@graph[@id="./"]/name': { source: 'remote' } },
     )).resolves.toMatchObject({
       status: 'merged',
       revision: 'metadata-id:version:2',

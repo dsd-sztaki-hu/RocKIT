@@ -123,10 +123,110 @@
 
 .google-drive-conflict-choices {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: flex-end;
   gap: 8px;
   padding: 0 10px 10px;
+}
+
+.google-drive-conflict-description {
+  padding: 5px 10px 0;
+  color: var(--theia-charts-red);
+}
+
+.google-drive-resolution-summary {
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--theia-panel-border);
+  background: var(--theia-sideBar-background);
+}
+
+.google-drive-resolution-summary > span {
+  color: var(--theia-descriptionForeground);
+}
+
+.google-drive-resolution-bulk-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.google-drive-changes-preserved {
+  padding: 7px 14px;
+  color: var(--theia-charts-blue);
+  border-bottom: 1px solid var(--theia-panel-border);
+}
+
+.google-drive-list-resolution,
+.google-drive-custom-resolution {
+  flex: 0 0 100%;
+  box-sizing: border-box;
+  padding: 8px;
+  border-radius: 3px;
+  background: var(--theia-editor-background);
+}
+
+.google-drive-list-resolution-title {
+  margin-bottom: 6px;
+  font-weight: 600;
+}
+
+.google-drive-list-resolution label {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 24px;
+}
+
+.google-drive-list-resolution code {
+  overflow-wrap: anywhere;
+}
+
+.google-drive-list-origin {
+  border-radius: 8px;
+  padding: 1px 6px;
+  color: white;
+  font-size: 9px;
+  font-weight: 600;
+}
+
+.google-drive-list-origin.local { background: var(--theia-charts-green); }
+.google-drive-list-origin.remote { background: var(--theia-charts-blue); }
+
+.google-drive-list-resolution > .theia-button {
+  margin-top: 8px;
+}
+
+.google-drive-custom-resolution textarea {
+  box-sizing: border-box;
+  width: 100%;
+  resize: vertical;
+  padding: 7px;
+  color: var(--theia-input-foreground);
+  background: var(--theia-input-background);
+  border: 1px solid var(--theia-input-border);
+  font-family: var(--theia-code-font-family);
+}
+
+.google-drive-custom-error {
+  margin: 5px 0;
+  color: var(--theia-errorForeground);
+}
+
+.google-drive-custom-resolution > .theia-button {
+  margin-top: 7px;
+}
+
+.google-drive-change-value details {
+  margin-top: 4px;
+}
+
+.google-drive-change-value summary {
+  cursor: pointer;
+  color: var(--theia-textLink-foreground);
 }
 
 .google-drive-conflict-choices > span {

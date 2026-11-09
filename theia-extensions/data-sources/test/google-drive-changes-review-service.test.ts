@@ -197,9 +197,91 @@ describe('GoogleDriveChangesReviewService', () => {
       'gdrive://drive/root/Dataset/ro-crate-metadata.json',
       localContent,
       baseContent,
-      { '/@graph[@id="./"]/name': 'remote' },
+      { '/@graph[@id="./"]/name': { source: 'remote' } },
     )
     expect(calls).toEqual(['open', 'accept', 'apply'])
     expect(service.current.phase).toBe('applied')
+  })
+
+  test('supports bulk and custom conflict decisions', async () => {
+    const { service } = createService()
+    await service.showReview({
+      workspaceUri: 'gdrive://drive/root/Dataset',
+      metadataUri: 'gdrive://drive/root/Dataset/ro-crate-metadata.json',
+      preview: conflictPreview,
+      expectedCrate: { '@graph': [] },
+      localContent,
+      baseContent,
+    })
+
+    service.chooseAll('local')
+    expect(service.current.resolutions).toEqual({
+      '/@graph[@id="./"]/name': { source: 'local' },
+    })
+    service.chooseCustom('/@graph[@id="./"]/name', 'Reviewed name')
+    expect(service.current.resolutions).toEqual({
+      '/@graph[@id="./"]/name': {
+        source: 'custom',
+        value: 'Reviewed name',
+      },
+    })
+  })
+
+  test('preserves only decisions compatible with a newer Drive revision', async () => {
+    const { service } = createService()
+    const options = {
+      workspaceUri: 'gdrive://drive/root/Dataset',
+      metadataUri: 'gdrive://drive/root/Dataset/ro-crate-metadata.json',
+      preview: conflictPreview,
+      expectedCrate: { '@graph': [] },
+      localContent,
+      baseContent,
+    }
+    await service.showReview(options)
+    service.choose('/@graph[@id="./"]/name', 'remote')
+
+    await service.showReview({
+      ...options,
+      preview: { ...conflictPreview, revision: 'metadata-id:version:3' },
+    })
+    expect(service.current.resolutions).toEqual({
+      '/@graph[@id="./"]/name': { source: 'remote' },
+    })
+    expect(service.current.preservedResolutionCount).toBe(1)
+
+    await service.showReview({
+      ...options,
+      preview: {
+        ...conflictPreview,
+        revision: 'metadata-id:version:4',
+        changes: conflictPreview.changes.map((change) => ({
+          ...change,
+          remoteValue: 'A newer Drive name',
+        })),
+      },
+    })
+    expect(service.current.resolutions).toEqual({})
+    expect(service.current.preservedResolutionCount).toBe(0)
+  })
+
+  test('blocks a structurally invalid resolved RO-Crate before authorization', async () => {
+    const { calls, service } = createService()
+    await service.showReview({
+      workspaceUri: 'gdrive://drive/root/Dataset',
+      metadataUri: 'gdrive://drive/root/Dataset/ro-crate-metadata.json',
+      preview: {
+        ...preview,
+        metadataJson: '{"@graph":[{}]}',
+      },
+      expectedCrate: { '@graph': [] },
+      localContent,
+      baseContent,
+    })
+
+    await service.apply()
+
+    expect(calls).toEqual(['open'])
+    expect(service.current.phase).toBe('error')
+    expect(service.current.error).toContain('@id')
   })
 })

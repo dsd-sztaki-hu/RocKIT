@@ -27,6 +27,7 @@ import {
   GOOGLE_DRIVE_OAUTH_CALLBACK_PATH,
 } from '../common/google-drive-oauth-protocol'
 import {
+  GoogleDriveFieldResolution,
   GoogleDriveJsonMergeResult,
   mergeGoogleDriveJson,
 } from '../common/google-drive-json-merge'
@@ -629,7 +630,7 @@ export class GoogleDriveOAuthServerImpl implements GoogleDriveOAuthServer {
     resourceUri: string,
     localContent: Uint8Array,
     baseContent?: Uint8Array,
-    resolutions: Readonly<Record<string, 'local' | 'remote'>> = {},
+    resolutions: Readonly<Record<string, GoogleDriveFieldResolution>> = {},
   ): Promise<GoogleDriveMergePreview> {
     const accessToken = await this.getAccessToken()
     const file = await this.resolveResource(accessToken, new URI(resourceUri))
@@ -1850,7 +1851,7 @@ export class GoogleDriveOAuthServerImpl implements GoogleDriveOAuthServer {
     resourceUri: string,
     localContent: Uint8Array,
     previewBaseContent?: Uint8Array,
-    resolutions: Readonly<Record<string, 'local' | 'remote'>> = {},
+    resolutions: Readonly<Record<string, GoogleDriveFieldResolution>> = {},
   ): Promise<
     | GoogleDriveJsonMergeResult
     | {
