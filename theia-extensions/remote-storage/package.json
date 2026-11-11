@@ -1,0 +1,64 @@
+{
+  "name": "remote-storage",
+  "description": "Provider-neutral remote storage and synchronization infrastructure for RocKIT.",
+  "keywords": [
+    "theia-extension",
+    "remote-storage",
+    "synchronization"
+  ],
+  "version": "1.0.0",
+  "license": "Apache-2.0",
+  "author": {
+    "name": "SZTAKI, Department of Distributed Systems",
+    "url": "https://dsd.sztaki.hu"
+  },
+  "files": [
+    "i18n",
+    "lib",
+    "src"
+  ],
+  "dependencies": {
+    "@theia/core": "1.76.0",
+    "@theia/filesystem": "1.76.0",
+    "@theia/workspace": "1.76.0",
+    "app-state": "0.0.1",
+    "data-sources": "1.0.0",
+    "rockit-common": "1.0.0",
+    "rockit-loadmask": "1.0.0"
+  },
+  "devDependencies": {
+    "@types/jest": "^29.0.0",
+    "jest": "^29.0.0",
+    "rimraf": "^5.0.0",
+    "ts-jest": "^29.1.0",
+    "typescript": "~5.9.3"
+  },
+  "scripts": {
+    "clean": "rimraf lib",
+    "build": "tsc -b",
+    "test": "jest --config jest.config.js --runInBand",
+    "watch": "tsc -b -w"
+  },
+  "theiaExtensions": [
+    {
+      "frontend": "lib/browser/remote-storage-frontend-module",
+      "backend": "lib/node/remote-storage-backend-module"
+    }
+  ],
+  "contributors": [
+    {
+      "name": "Kadosa Nagy",
+      "email": "nagykadosa@sztaki.hu",
+      "url": "https://dsd.sztaki.hu"
+    },
+    {
+      "name": "Reka Csontos",
+      "email": "csontosreka@sztaki.hu"
+    },
+    {
+      "name": "Zoltan Toth",
+      "email": "zoltan.toth@sztaki.hu",
+      "url": "https://dsd.sztaki.hu"
+    }
+  ]
+}

@@ -217,6 +217,7 @@ const createPersistence = (
   persistence.fileService = fileService
   persistence.htmlGenerator = new RoCrateHtmlGeneratorImpl()
   persistence.appStateService = appState
+  persistence.remoteSaveCoordinator = { handles: () => false }
   persistence.loadMaskService = {
     show: jest.fn(() => ({ update: jest.fn(), dispose: jest.fn() })),
   }

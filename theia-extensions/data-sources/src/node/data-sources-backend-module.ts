@@ -4,40 +4,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // ******************************************************************************************
 
-import {
-  ConnectionHandler,
-  JsonRpcConnectionHandler,
-} from '@theia/core/lib/common/messaging'
-import { BackendApplicationContribution } from '@theia/core/lib/node'
-import { ContainerModule } from 'inversify'
-import {
-  GOOGLE_DRIVE_OAUTH_PATH,
-  GoogleDriveOAuthClient,
-  GoogleDriveOAuthServer,
-} from '../common/google-drive-oauth-protocol'
-import { GoogleDriveOAuthServerImpl } from './google-drive-oauth-server'
-import { GoogleDriveOAuthCallbackContribution } from './google-drive-oauth-callback-contribution'
+import { ContainerModule } from '@theia/core/shared/inversify'
 
-export default new ContainerModule((bind) => {
-  bind(GoogleDriveOAuthServerImpl).toSelf().inSingletonScope()
-  bind(GoogleDriveOAuthServer).toService(GoogleDriveOAuthServerImpl)
-  bind(GoogleDriveOAuthCallbackContribution).toSelf().inSingletonScope()
-  bind(BackendApplicationContribution).toService(
-    GoogleDriveOAuthCallbackContribution,
-  )
-
-  bind(ConnectionHandler)
-    .toDynamicValue(
-      (context) =>
-        new JsonRpcConnectionHandler<GoogleDriveOAuthClient>(
-          GOOGLE_DRIVE_OAUTH_PATH,
-          (client) => {
-            const server =
-              context.container.get<GoogleDriveOAuthServer>(GoogleDriveOAuthServer)
-            server.setClient(client)
-            return server
-          },
-        ),
-    )
-    .inSingletonScope()
-})
+/** Data-source persistence is frontend-only; remote backends live elsewhere. */
+export default new ContainerModule(() => undefined)

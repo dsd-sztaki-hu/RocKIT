@@ -20,17 +20,21 @@
     "@theia/core": "1.76.0",
     "@theia/filesystem": "1.76.0",
     "app-state": "0.0.1",
-    "data-sources": "1.0.0",
+    "remote-storage": "1.0.0",
     "rockit-common": "1.0.0",
     "rockit-loadmask": "1.0.0"
   },
   "devDependencies": {
+    "@types/jest": "^29.0.0",
+    "jest": "^29.0.0",
     "rimraf": "^5.0.0",
+    "ts-jest": "^29.1.0",
     "typescript": "~5.9.3"
   },
   "scripts": {
     "clean": "rimraf lib",
     "build": "tsc -b",
+    "test": "jest --config jest.config.js --runInBand",
     "watch": "tsc -w"
   },
   "theiaExtensions": [

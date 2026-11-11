@@ -5,6 +5,7 @@
 // ******************************************************************************************
 
 import { ApplicationShell, CommonCommands, CommonMenus } from '@theia/core/lib/browser'
+import { SaveableService } from '@theia/core/lib/browser/saveable-service'
 import {
   Command,
   CommandContribution,
@@ -16,22 +17,17 @@ import {
 } from '@theia/core/lib/common'
 import URI from '@theia/core/lib/common/uri'
 import { inject, injectable } from '@theia/core/shared/inversify'
+import { EditorWidget } from '@theia/editor/lib/browser'
 import { FileService } from '@theia/filesystem/lib/browser/file-service'
 import { WorkspaceService } from '@theia/workspace/lib/browser'
 import { AppStateService } from 'app-state/lib/browser/state/app-state-service'
-import {
-  GOOGLE_DRIVE_AUTO_MERGED_MARKER,
-  GOOGLE_DRIVE_REMOTE_RELOADED_MARKER,
-} from 'data-sources/lib/common/google-drive-oauth-protocol'
+import { RemoteStorageSaveCoordinator } from 'remote-storage/lib/browser/remote-storage-save-api'
 import { withDefaultIgnoredEntries, writeUtf8TextFile } from 'rockit-common/lib/browser'
-import { RoCratePersistenceService } from './ro-crate-persistence-service'
 import {
   ROCKIT_IGNORE_DIR,
   ROCKIT_IGNORE_FILE,
 } from 'rockit-common/lib/common/ro-crate-technical-files'
-import { EditorWidget } from '@theia/editor/lib/browser'
-import { SaveableService } from '@theia/core/lib/browser/saveable-service'
-import { isGoogleDriveWorkspace } from './save-destination'
+import { RoCratePersistenceService } from './ro-crate-persistence-service'
 
 // Make sure this string matches exactly what is defined in your EditorWidget
 const RO_CRATE_EDITOR_ID = 'rocrate-editor-widget'
@@ -63,6 +59,9 @@ export class SaveRoCrateContribution implements CommandContribution, MenuContrib
 
   @inject(SaveableService)
   protected readonly saveableService!: SaveableService
+
+  @inject(RemoteStorageSaveCoordinator)
+  protected readonly remoteSaveCoordinator!: RemoteStorageSaveCoordinator
 
   registerCommands(registry: CommandRegistry): void {
     registry.registerCommand(SaveRoCrateCommand, {
@@ -124,13 +123,28 @@ export class SaveRoCrateContribution implements CommandContribution, MenuContrib
     if (!roots || roots.length === 0) return
 
     const rootUri = roots[0].resource
-    const isGoogleDrive = isGoogleDriveWorkspace(rootUri)
+    const remoteTarget = this.remoteSaveCoordinator.target(rootUri)
     const crateData = this.appStateService.roCrate
     const ignoredEntries = this.appStateService.ignoreList
 
     try {
+      let remoteAction: 'merged' | 'reloaded' | undefined
       if (crateData) {
-        await this.persistenceService.write(rootUri, crateData)
+        const result = await this.persistenceService.write(rootUri, crateData)
+        remoteAction = result.remoteAction
+      }
+
+      if (remoteAction === 'reloaded') {
+        await this.messageService.info(
+          nls.localize(
+            'rockit/saveRoCrate/reloadedRemote',
+            'Reloaded the newer {0} version. Unsaved local metadata changes were discarded.',
+            remoteTarget?.providerLabel ??
+              nls.localize('rockit/remoteStorage/provider', 'remote storage'),
+          ),
+          { timeout: 5000 },
+        )
+        return
       }
 
       if (Array.isArray(ignoredEntries)) {
@@ -139,10 +153,11 @@ export class SaveRoCrateContribution implements CommandContribution, MenuContrib
 
       if (crateData && Array.isArray(ignoredEntries)) {
         await this.messageService.info(
-          isGoogleDrive
+          remoteTarget
             ? nls.localize(
-                'rockit/saveRoCrate/savedAllGoogleDrive',
-                'RO-Crate, HTML preview, and ignored rules saved to Google Drive.',
+                'rockit/saveRoCrate/savedAllRemote',
+                'RO-Crate, HTML preview, and ignored rules saved to {0}.',
+                remoteTarget.providerLabel,
               )
             : nls.localize(
                 'rockit/saveRoCrate/savedAll',
@@ -154,10 +169,11 @@ export class SaveRoCrateContribution implements CommandContribution, MenuContrib
         )
       } else if (crateData) {
         await this.messageService.info(
-          isGoogleDrive
+          remoteTarget
             ? nls.localize(
-                'rockit/saveRoCrate/savedCrateGoogleDrive',
-                'RO-Crate and HTML preview saved to Google Drive.',
+                'rockit/saveRoCrate/savedCrateRemote',
+                'RO-Crate and HTML preview saved to {0}.',
+                remoteTarget.providerLabel,
               )
             : nls.localize(
                 'rockit/saveRoCrate/savedCrate',
@@ -167,59 +183,28 @@ export class SaveRoCrateContribution implements CommandContribution, MenuContrib
         )
       } else if (Array.isArray(ignoredEntries)) {
         await this.messageService.info(
-          isGoogleDrive
+          remoteTarget
             ? nls.localize(
-                'rockit/saveRoCrate/savedIgnoredGoogleDrive',
-                'Ignored rules saved to Google Drive.',
+                'rockit/saveRoCrate/savedIgnoredRemote',
+                'Ignored rules saved to {0}.',
+                remoteTarget.providerLabel,
               )
-            : nls.localize(
-                'rockit/saveRoCrate/savedIgnored',
-                'Ignored rules saved!',
-              ),
+            : nls.localize('rockit/saveRoCrate/savedIgnored', 'Ignored rules saved!'),
           { timeout: 3000 },
         )
       }
 
       // Persistence owns the saved snapshot, which may be a merged crate.
     } catch (error) {
-      if (
-        isGoogleDrive &&
-        String(error).includes(GOOGLE_DRIVE_AUTO_MERGED_MARKER)
-      ) {
-        await this.messageService.info(
-          nls.localize(
-            'rockit/saveRoCrate/mergedGoogleDrive',
-            'Merged the local and Google Drive metadata changes. The combined RO-Crate is now loaded.',
-          ),
-          { timeout: 5000 },
-        )
-        return
-      }
-      if (
-        isGoogleDrive &&
-        String(error).includes(GOOGLE_DRIVE_REMOTE_RELOADED_MARKER)
-      ) {
-        await this.messageService.info(
-          nls.localize(
-            'rockit/saveRoCrate/reloadedGoogleDrive',
-            'Reloaded the newer Google Drive version. Unsaved local metadata changes were discarded.',
-          ),
-          { timeout: 5000 },
-        )
-        return
-      }
       await this.messageService.error(
-        isGoogleDrive
+        remoteTarget
           ? nls.localize(
-              'rockit/saveRoCrate/failedGoogleDrive',
-              'Could not save the RO-Crate to Google Drive: {0}',
+              'rockit/saveRoCrate/failedRemote',
+              'Could not save the RO-Crate to {0}: {1}',
+              remoteTarget.providerLabel,
               String(error),
             )
-          : nls.localize(
-              'rockit/saveRoCrate/failed',
-              'Save failed: {0}',
-              String(error),
-            ),
+          : nls.localize('rockit/saveRoCrate/failed', 'Save failed: {0}', String(error)),
       )
     }
   }

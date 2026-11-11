@@ -46,7 +46,7 @@ import {
   getSharedDatasetIconClass,
   getSharedFileIconClass,
 } from 'rockit-common/lib/browser'
-import { DataSourceService } from 'data-sources/lib/browser/data-source-service'
+import { DataSourceService } from 'data-sources/lib/browser'
 import { AbstractNavigatorTreeWidget } from './abstract-navigator-tree-widget'
 import { NavigatorContextKeyService } from './navigator-context-key-service'
 import { FileNavigatorFilter } from './navigator-filter'

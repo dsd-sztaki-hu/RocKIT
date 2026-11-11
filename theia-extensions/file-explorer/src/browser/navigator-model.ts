@@ -25,7 +25,7 @@ import { FrontendApplicationStateService } from '@theia/core/lib/browser/fronten
 import { ProgressService } from '@theia/core/lib/common/progress-service';
 import { Deferred } from '@theia/core/lib/common/promise-util';
 import { Disposable } from '@theia/core/lib/common/disposable';
-import { DataSourceService } from 'data-sources/lib/browser/data-source-service';
+import { DataSourceService } from 'data-sources/lib/browser';
 import { nls } from '@theia/core/lib/common/nls';
 
 @injectable()

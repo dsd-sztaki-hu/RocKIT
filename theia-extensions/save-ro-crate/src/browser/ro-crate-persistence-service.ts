@@ -4,24 +4,28 @@
 // SPDX-License-Identifier: Apache-2.0
 // ******************************************************************************************
 
-import URI from '@theia/core/lib/common/uri'
 import { nls } from '@theia/core/lib/common'
+import URI from '@theia/core/lib/common/uri'
 import { inject, injectable } from '@theia/core/shared/inversify'
 import { FileService } from '@theia/filesystem/lib/browser/file-service'
 import { AppStateService } from 'app-state/lib/browser/state/app-state-service'
+import {
+  RemoteStorageSaveCoordinator,
+  RemoteStorageSaveTarget,
+} from 'remote-storage/lib/browser/remote-storage-save-api'
 import {
   RoCrateHtmlGenerator,
   writeJsonObjectFile,
   writeUtf8TextFile,
 } from 'rockit-common/lib/browser'
 import { LoadMaskService } from 'rockit-loadmask/lib/browser/loadmask-service'
-import { isGoogleDriveWorkspace } from './save-destination'
-import { GOOGLE_DRIVE_AUTO_MERGED_MARKER } from 'data-sources/lib/common/google-drive-oauth-protocol'
 
 const FULL_PREVIEW_ENTITY_LIMIT = 5_000
 
 export interface RoCratePersistenceResult {
   previewLimited: boolean
+  remoteAction?: 'merged' | 'reloaded'
+  remoteTarget?: RemoteStorageSaveTarget
 }
 
 @injectable()
@@ -37,6 +41,9 @@ export class RoCratePersistenceService {
 
   @inject(AppStateService)
   protected readonly appStateService: AppStateService
+
+  @inject(RemoteStorageSaveCoordinator)
+  protected readonly remoteSaveCoordinator: RemoteStorageSaveCoordinator
 
   async write(
     rootUri: URI,
@@ -62,12 +69,23 @@ export class RoCratePersistenceService {
     let savedCrate = crate
     let graph = Array.isArray(crate['@graph']) ? crate['@graph'] : []
     let isLarge = graph.length > FULL_PREVIEW_ENTITY_LIMIT
-    const isGoogleDrive = isGoogleDriveWorkspace(rootUri)
+    const metadataUri = rootUri.resolve('ro-crate-metadata.json')
+    const remoteSave = this.remoteSaveCoordinator.handles(rootUri)
+      ? await this.remoteSaveCoordinator.prepareSave(metadataUri, JSON.stringify(crate))
+      : undefined
+    const remoteTarget = remoteSave
+      ? {
+          providerId: remoteSave.providerId,
+          providerLabel: remoteSave.providerLabel,
+        }
+      : undefined
+    let remoteAction: RoCratePersistenceResult['remoteAction']
     const loadMask = this.loadMaskService.show({
-      message: isGoogleDrive
+      message: remoteSave
         ? nls.localize(
-            'rockit/saveRoCrate/uploadingGoogleDrive',
-            'Saving RO-Crate to Google Drive…',
+            'rockit/saveRoCrate/savingRemote',
+            'Saving RO-Crate to {0}…',
+            remoteSave.providerLabel,
           )
         : nls.localize('rockit/saveRoCrate/saving', 'Saving RO-Crate...'),
       delay: isLarge ? 0 : undefined,
@@ -79,26 +97,54 @@ export class RoCratePersistenceService {
         await this.waitForLoadMaskPaint()
       }
 
-      const metadataUri = rootUri.resolve('ro-crate-metadata.json')
       try {
-        await writeJsonObjectFile(this.fileService, metadataUri, crate, (worked, total) => {
-          loadMask.update({
-            message: isGoogleDrive
-              ? nls.localize(
-                  'rockit/saveRoCrate/uploadingGoogleDriveMetadata',
-                  'Uploading RO-Crate metadata to Google Drive…',
-                )
-              : nls.localize(
-                  'rockit/saveRoCrate/savingMetadata',
-                  'Saving RO-Crate metadata...',
-                ),
-            progress: { worked, total },
+        await writeJsonObjectFile(
+          this.fileService,
+          metadataUri,
+          crate,
+          (worked, total) => {
+            loadMask.update({
+              message: remoteSave
+                ? nls.localize(
+                    'rockit/saveRoCrate/savingRemoteMetadata',
+                    'Uploading RO-Crate metadata to {0}…',
+                    remoteSave.providerLabel,
+                  )
+                : nls.localize(
+                    'rockit/saveRoCrate/savingMetadata',
+                    'Saving RO-Crate metadata...',
+                  ),
+              progress: { worked, total },
+            })
+          },
+        )
+        if (remoteSave) {
+          await this.remoteSaveCoordinator.completeSave(metadataUri, {
+            status: 'written',
           })
-        })
+        }
       } catch (error) {
-        if (!isGoogleDrive || !String(error).includes(GOOGLE_DRIVE_AUTO_MERGED_MARKER)) {
+        if (!remoteSave) {
           throw error
         }
+        const completion = await this.remoteSaveCoordinator.completeSave(metadataUri, {
+          status: 'failed',
+          error,
+        })
+        if (completion.status === 'failed') {
+          throw completion.error
+        }
+        if (completion.status === 'reloaded') {
+          return {
+            previewLimited: false,
+            remoteAction: 'reloaded',
+            remoteTarget,
+          }
+        }
+        if (completion.status !== 'merged') {
+          throw error
+        }
+        remoteAction = 'merged'
         // The provider uploaded and loaded the exact merged JSON. Complete
         // this save using it, rather than treating the successful merge as a
         // failed save or snapshotting the original local input again.
@@ -112,10 +158,11 @@ export class RoCratePersistenceService {
       }
 
       loadMask.update({
-        message: isGoogleDrive
+        message: remoteSave
           ? nls.localize(
-              'rockit/saveRoCrate/uploadingGoogleDrivePreview',
-              'Uploading RO-Crate preview to Google Drive…',
+              'rockit/saveRoCrate/savingRemotePreview',
+              'Uploading RO-Crate preview to {0}…',
+              remoteSave.providerLabel,
             )
           : nls.localize(
               'rockit/saveRoCrate/savingPreview',
@@ -131,7 +178,9 @@ export class RoCratePersistenceService {
 
       this.appStateService.markRoCrateSaved(savedCrate)
 
-      return { previewLimited: isLarge }
+      return remoteTarget
+        ? { previewLimited: isLarge, remoteAction, remoteTarget }
+        : { previewLimited: isLarge }
     } finally {
       this.appStateService.endRoCrateSave()
       loadMask.dispose()
