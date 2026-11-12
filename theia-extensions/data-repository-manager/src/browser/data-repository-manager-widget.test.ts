@@ -99,7 +99,6 @@ const repository: DataRepositoryConfig = {
   baseUrl: 'https://demo.dataverse.org',
   apiKey: 'secret',
   providerId: 'dataverse',
-  crosswalkId: 'arp-dataverse',
 }
 
 const createWidget = () => {
@@ -129,9 +128,10 @@ const createWidget = () => {
     list: jest.fn().mockResolvedValue(crosswalks),
   }
   const workspaceService = { tryGetRoots: jest.fn(() => []) }
+  const messageService = { info: jest.fn(), warn: jest.fn(), error: jest.fn() }
 
   const widget = new DataRepositoryManagerWidget(
-    { info: jest.fn(), warn: jest.fn(), error: jest.fn() } as any,
+    messageService as any,
     storeService as any,
     {} as any,
     {} as any,
@@ -156,6 +156,7 @@ const createWidget = () => {
     crosswalkRegistryService,
     providers,
     crosswalks,
+    messageService,
   }
 }
 
@@ -200,26 +201,24 @@ describe('DataRepositoryManagerWidget', () => {
     expect(widget.update).toHaveBeenCalledTimes(2)
   })
 
-  it('opens repository creation with only registered plugin providers and crosswalks', async () => {
+  it('opens repository creation with only registered plugin providers', async () => {
     const {
       widget,
       storeService,
       providerService,
-      crosswalkRegistryService,
       providers,
-      crosswalks,
+      messageService,
     } = createWidget()
     mockConfigDialogOpen.mockResolvedValue(repository)
 
     await widget.handleAddRepository()
 
     expect(providerService.listProviders).toHaveBeenCalledTimes(1)
-    expect(crosswalkRegistryService.list).toHaveBeenCalledTimes(1)
     expect(mockConfigDialogConstructor).toHaveBeenCalledWith(
       undefined,
       providers,
       providerService,
-      crosswalks,
+      messageService,
     )
     expect(storeService.saveRepository).toHaveBeenCalledWith(repository)
   })
