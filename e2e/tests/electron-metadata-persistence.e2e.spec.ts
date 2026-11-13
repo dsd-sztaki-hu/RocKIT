@@ -4,7 +4,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // ******************************************************************************************
 
-import { readFile } from 'node:fs/promises'
+import { readFile, writeFile } from 'node:fs/promises'
 import {
   unexpectedMainProcessErrors,
   unexpectedRendererErrors,
@@ -68,5 +68,55 @@ test.describe('Electron metadata persistence', () => {
       unexpectedRendererErrors(electronDiagnostics),
       'unexpected Electron renderer errors',
     ).toEqual([])
+  })
+})
+
+test.describe('Electron remote ID conversion', () => {
+  test.use({ electronExternalChangeAction: 'auto' })
+
+  const remoteId = 'https://w3id.org/arp/ro-id/hdl:21.15109/ARP/TEST/file/123'
+  const readGraph = async (metadataPath: string) =>
+    JSON.parse(await readFile(metadataPath, 'utf8'))['@graph'] as Record<string, unknown>[]
+
+  test.beforeEach(async ({ testWorkspace }) => {
+    const graph = await readGraph(testWorkspace.metadataPath)
+    const [descriptor, root, file] = graph
+    await writeFile(
+      testWorkspace.metadataPath,
+      JSON.stringify({
+        '@context': 'https://w3id.org/ro/crate/1.1/context',
+        '@graph': [
+          descriptor,
+          { ...root, '@arpPid': 'hdl:21.15109/ARP/TEST', hasPart: [{ '@id': remoteId }] },
+          { ...file, '@id': remoteId, name: 'data.txt' },
+        ],
+      }, null, 2),
+    )
+  })
+
+  test('saves converted IDs before the completion notification is dismissed', async ({
+    appPage,
+    rockit,
+    testWorkspace,
+  }) => {
+    await rockit.shell.waitForReady()
+    await appPage.getByRole('button', { name: 'Convert to workspace-relative IDs' }).click()
+    const completed = appPage.locator('.theia-notification-toasts').getByText(
+      'Converted 1 entities and updated references.',
+      { exact: false },
+    )
+    await expect(completed).toBeVisible()
+    await rockit.editor.waitForVisible()
+
+    const metadataTab = rockit.shell.tab('Metadata: ./')
+    await expect(metadataTab).toBeVisible()
+    await expect(metadataTab).not.toHaveClass(/theia-mod-dirty/)
+    await expect(rockit.editor.content.getByText('data.txt', { exact: true }).first()).toBeVisible()
+    const [, root, file] = await readGraph(testWorkspace.metadataPath)
+    expect(root.hasPart).toEqual([{ '@id': 'data.txt' }])
+    expect(file['@id']).toBe('data.txt')
+    await expect(completed).toBeVisible()
+    await expect(appPage.getByText(/changed outside the application/)).toHaveCount(0)
+    await expect(appPage.getByText('RO-Crate IDs converted to workspace-relative paths.')).toHaveCount(0)
   })
 })
