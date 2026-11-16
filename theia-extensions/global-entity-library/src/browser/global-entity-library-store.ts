@@ -99,15 +99,18 @@ export class GlobalEntityLibraryStore {
     }
 
     protected async getFileUri(): Promise<URI> {
+        return (await this.getStorageRoot()).resolve(GLOBAL_ENTITIES_FILE_NAME)
+    }
+
+    async getStorageRoot(): Promise<URI> {
         const rootPath = await this.envVariablesServer.getValue('ROCKIT_ROOT_PATH')
         if (!rootPath?.value) {
             throw new Error('ROCKIT_ROOT_PATH is not configured.')
         }
         const normalizedRoot = rootPath.value.replace(/\\/g, '/')
-        const rootUri = normalizedRoot.match(/^[a-zA-Z]:/)
+        return normalizedRoot.match(/^[a-zA-Z]:/)
             ? new URI(`file:///${normalizedRoot}`)
             : new URI(`file://${normalizedRoot}`)
-        return rootUri.resolve(GLOBAL_ENTITIES_FILE_NAME)
     }
 
     protected normalizeCollection(value: unknown): GlobalEntityCollection {

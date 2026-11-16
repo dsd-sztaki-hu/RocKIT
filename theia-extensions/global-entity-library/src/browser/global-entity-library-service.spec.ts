@@ -5,6 +5,10 @@
 // ******************************************************************************************
 
 jest.mock('@theia/workspace/lib/browser', () => ({ WorkspaceService: class WorkspaceService {} }))
+jest.mock('@theia/core/lib/browser/dialogs', () => ({ ConfirmDialog: class ConfirmDialog {} }))
+jest.mock('./global-entity-import-settings', () => ({
+    GlobalEntityImportSettings: class GlobalEntityImportSettings {},
+}))
 jest.mock('app-state/lib/browser/state/app-state-service', () => ({
     AppStateService: class AppStateService {},
 }))
@@ -25,13 +29,19 @@ jest.mock('./global-entity-mapping-store', () => ({
 }))
 
 import { GlobalEntityLibraryService } from './global-entity-library-service'
+import { URI } from '@theia/core/lib/common/uri'
 
 type TestService = Pick<GlobalEntityLibraryService, 'getCollection' | 'saveRecord'> & {
     store: { load: jest.Mock; save: jest.Mock }
-    mappingStore: { load: jest.Mock; save: jest.Mock; getRootKey: jest.Mock }
-    appStateService: { roCrate?: Record<string, unknown> }
+    mappingStore: { load: jest.Mock; save: jest.Mock }
+    importSettings: { load: jest.Mock; save: jest.Mock }
+    workspaceService: { tryGetRoots: jest.Mock }
+    appStateService: { roCrate?: Record<string, unknown>; roCrateMetadataUri?: string }
     scheduleReconcile: jest.Mock
 }
+
+const workspace = new URI('file:///workspace')
+const metadataUri = workspace.resolve('ro-crate-metadata.json').toString()
 
 const createService = (collection: Record<string, unknown[]> = {}): TestService => {
     const service = new GlobalEntityLibraryService() as unknown as TestService
@@ -42,8 +52,9 @@ const createService = (collection: Record<string, unknown[]> = {}): TestService 
     service.mappingStore = {
         load: jest.fn().mockResolvedValue({}),
         save: jest.fn().mockResolvedValue(undefined),
-        getRootKey: jest.fn().mockReturnValue('workspace'),
     }
+    service.importSettings = { load: jest.fn(), save: jest.fn() }
+    service.workspaceService = { tryGetRoots: jest.fn().mockReturnValue([{ resource: workspace }]) }
     service.appStateService = {}
     service.scheduleReconcile = jest.fn()
     return service
@@ -97,6 +108,8 @@ describe('GlobalEntityLibraryService', () => {
                 relationships: {},
             }],
         })
+        service.importSettings.load.mockResolvedValue(true)
+        service.appStateService.roCrateMetadataUri = metadataUri
         service.appStateService.roCrate = {
             '@graph': [{ '@id': '#person', '@type': 'author', name: 'Ada' }],
         }
@@ -105,10 +118,39 @@ describe('GlobalEntityLibraryService', () => {
 
         expect(collection.author).toHaveLength(1)
         expect(service.store.save).not.toHaveBeenCalled()
-        expect(service.mappingStore.save).toHaveBeenCalledWith({
+        expect(service.mappingStore.save).toHaveBeenCalledWith(workspace, {
             author: {
                 ada: expect.objectContaining({ entityIds: ['#person'] }),
             },
         })
+    })
+
+    it.each([undefined, false])('does not import or update crate records when consent is %s', async (enabled) => {
+        const service = createService()
+        service.importSettings.load.mockResolvedValue(enabled)
+        service.appStateService.roCrateMetadataUri = metadataUri
+        service.appStateService.roCrate = {
+            '@graph': [{ '@id': '#contact', '@type': 'datasetContact', email: 'contact@example.test' }],
+        }
+
+        await expect(service.getCollection()).resolves.toEqual({})
+        expect(service.store.save).not.toHaveBeenCalled()
+        expect(service.mappingStore.save).not.toHaveBeenCalled()
+    })
+
+    it('never uses the new workspace consent for the previous workspace crate', async () => {
+        const service = createService()
+        service.importSettings.load.mockImplementation(async () => {
+            service.workspaceService.tryGetRoots.mockReturnValue([{ resource: new URI('file:///other') }])
+            return true
+        })
+        service.appStateService.roCrateMetadataUri = metadataUri
+        service.appStateService.roCrate = {
+            '@graph': [{ '@id': '#author', '@type': 'author', name: 'Ada' }],
+        }
+
+        await expect(service.getCollection()).resolves.toEqual({})
+        expect(service.store.save).not.toHaveBeenCalled()
+        expect(service.mappingStore.save).not.toHaveBeenCalled()
     })
 })

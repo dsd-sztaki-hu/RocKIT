@@ -236,7 +236,7 @@ export class RoCrateLoaderContribution implements FrontendApplicationContributio
         try {
             const crate = await this.loadRoCrateWithNormalization(roCrateUri)
             const approval = await this.loadRoCrateApprovalForMetadata(roCrateUri)
-            const changed = this.applyRevertedState(crate, approval)
+            const changed = this.applyRevertedState(crate, approval, roCrateUri)
             await this.refreshProfileList(crate)
             await this.refreshCompleteProfile(crate)
             return changed
@@ -288,7 +288,7 @@ export class RoCrateLoaderContribution implements FrontendApplicationContributio
                     try {
                         const crate = await this.loadRoCrateWithNormalization(roCrateUri)
                         const approval = await this.loadRoCrateApprovalForMetadata(roCrateUri)
-                        this.updateState(crate, false, approval)
+                        this.updateState(crate, false, approval, roCrateUri)
                         await this.refreshProfileList(crate)
                         await this.refreshCompleteProfile(crate)
                     } catch (parseError) {
@@ -356,7 +356,7 @@ export class RoCrateLoaderContribution implements FrontendApplicationContributio
         try {
             const crate = await this.loadRoCrateWithNormalization(roCrateUri)
             const approval = await this.loadRoCrateApprovalForMetadata(roCrateUri)
-            this.updateState(crate, false, approval)
+            this.updateState(crate, false, approval, roCrateUri)
             await this.refreshProfileList(crate)
             await this.refreshCompleteProfile(crate)
         } catch (error) {
@@ -705,9 +705,11 @@ export class RoCrateLoaderContribution implements FrontendApplicationContributio
         content: Record<string, any> | undefined,
         isInvalid: boolean,
         roCrateApproval?: RoCrateApprovalFile,
+        metadataUri?: URI,
     ): void {
         this.roCrateHistoryService.clear()
         this.lastObservedConformsToKey = this.buildConformsToKey(content)
+        this.appStateService.roCrateMetadataUri = metadataUri?.toString()
         this.appStateService.roCrate = content
         this.appStateService.roCrateApproval = content ? roCrateApproval : undefined
         this.appStateService.isROCrateInvalid = isInvalid
@@ -718,9 +720,11 @@ export class RoCrateLoaderContribution implements FrontendApplicationContributio
 
     private applyRevertedState(
         content: Record<string, any>,
-        roCrateApproval?: RoCrateApprovalFile,
+        roCrateApproval: RoCrateApprovalFile | undefined,
+        metadataUri: URI,
     ): boolean {
         this.lastObservedConformsToKey = this.buildConformsToKey(content)
+        this.appStateService.roCrateMetadataUri = metadataUri.toString()
         const changed = this.roCrateHistoryService.applyRoCrateChange(content, {
             label: nls.localize(
                 'rockit/appState/externalChanges/revertHistory',
@@ -1005,7 +1009,7 @@ export class RoCrateLoaderContribution implements FrontendApplicationContributio
                 metadataUri,
                 crate,
             )
-            this.updateState(crate, false, approval)
+            this.updateState(crate, false, approval, metadataUri)
             await this.refreshProfileList(crate)
             await this.refreshCompleteProfile(crate)
         } catch (error) {

@@ -10,7 +10,9 @@ import {
   MenuModelRegistry,
   nls,
 } from '@theia/core/lib/common'
-import { injectable } from '@theia/core/shared/inversify'
+import { inject, injectable } from '@theia/core/shared/inversify'
+import { ToggleAutomaticGlobalEntityImport } from 'global-entity-library/lib/browser/global-entity-library-contribution'
+import { GlobalEntityLibraryService } from 'global-entity-library/lib/browser/global-entity-library-service'
 
 export type RoCrateMenuItem = {
   commandId: string
@@ -70,6 +72,12 @@ export const RO_CRATE_MENU_ITEMS: readonly RoCrateMenuItem[] = [
     order: 'a08',
   },
   {
+    commandId: ToggleAutomaticGlobalEntityImport.id,
+    labelKey: 'rockit/menu/automaticGlobalEntityImport',
+    label: 'Toggle Global Contact Sync',
+    order: 'a08a',
+  },
+  {
     commandId: 'crosswalk-manager:open',
     labelKey: 'rockit/menu/crosswalkManager',
     label: 'Crosswalk Manager',
@@ -91,14 +99,17 @@ export const RO_CRATE_MENU_ITEMS: readonly RoCrateMenuItem[] = [
 
 @injectable()
 export class ApplicationRoCrateMenuContribution implements MenuContribution {
+  @inject(GlobalEntityLibraryService)
+  protected readonly globalEntityLibrary: GlobalEntityLibraryService
+
   registerMenus(menus: MenuModelRegistry): void {
     menus.registerSubmenu(
       RO_CRATE_MENU_PATH,
       nls.localize('rockit/menu/roCrate', 'RO-Crate'),
     )
     this.registerMenuGroup(menus, RO_CRATE_WIDGETS_MENU_PATH, RO_CRATE_MENU_ITEMS.slice(0, 5))
-    this.registerMenuGroup(menus, RO_CRATE_MANAGERS_MENU_PATH, RO_CRATE_MENU_ITEMS.slice(5, 9))
-    this.registerMenuGroup(menus, RO_CRATE_TOOLS_MENU_PATH, RO_CRATE_MENU_ITEMS.slice(9))
+    this.registerMenuGroup(menus, RO_CRATE_MANAGERS_MENU_PATH, RO_CRATE_MENU_ITEMS.slice(5, 10))
+    this.registerMenuGroup(menus, RO_CRATE_TOOLS_MENU_PATH, RO_CRATE_MENU_ITEMS.slice(10))
   }
 
   protected registerMenuGroup(
@@ -107,11 +118,19 @@ export class ApplicationRoCrateMenuContribution implements MenuContribution {
     items: readonly RoCrateMenuItem[],
   ): void {
     for (const item of items) {
-      menus.registerMenuAction(menuPath, {
+      const action = {
         commandId: item.commandId,
         label: nls.localize(item.labelKey, item.label),
         order: item.order,
-      })
+      }
+      let registration = menus.registerMenuAction(menuPath, action)
+      if (item.commandId === ToggleAutomaticGlobalEntityImport.id) {
+        // Electron's native menu snapshots the command state when it is built.
+        this.globalEntityLibrary.onDidChangeAutomaticImport(() => {
+          registration.dispose()
+          registration = menus.registerMenuAction(menuPath, action)
+        })
+      }
     }
   }
 }

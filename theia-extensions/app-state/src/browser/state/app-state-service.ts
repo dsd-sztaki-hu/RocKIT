@@ -204,6 +204,9 @@ export class AppStateService {
         }
     }
 
+    // Identifies the file that supplied the in-memory crate during workspace changes.
+    roCrateMetadataUri: string | undefined
+
     get roCrate(): AppState['roCrate'] {
         return this.getState().roCrate
     }

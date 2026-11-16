@@ -4,8 +4,10 @@
 // SPDX-License-Identifier: Apache-2.0
 // ******************************************************************************************
 
-import { Emitter, type Event } from '@theia/core/lib/common'
-import type { FrontendApplication, FrontendApplicationContribution } from '@theia/core/lib/browser'
+import { Emitter, type Event, MessageService, nls } from '@theia/core/lib/common'
+import type { URI } from '@theia/core/lib/common/uri'
+import type { FrontendApplicationContribution } from '@theia/core/lib/browser'
+import { ConfirmDialog } from '@theia/core/lib/browser/dialogs'
 import { WorkspaceService } from '@theia/workspace/lib/browser'
 import { inject, injectable } from '@theia/core/shared/inversify'
 import { AppStateService } from 'app-state/lib/browser/state/app-state-service'
@@ -17,6 +19,7 @@ import {
 } from './global-entity-library-store'
 import { GlobalEntityLibraryStore } from './global-entity-library-store'
 import { GlobalEntityMappingStore } from './global-entity-mapping-store'
+import { GlobalEntityImportSettings } from './global-entity-import-settings'
 import type {
     GlobalEntityCollection,
     GlobalEntityMapping,
@@ -109,6 +112,12 @@ export class GlobalEntityLibraryService implements FrontendApplicationContributi
     @inject(GlobalEntityMappingStore)
     protected readonly mappingStore: GlobalEntityMappingStore
 
+    @inject(GlobalEntityImportSettings)
+    protected readonly importSettings: GlobalEntityImportSettings
+
+    @inject(MessageService)
+    protected readonly messageService: MessageService
+
     protected collection: GlobalEntityCollection = {}
     protected mapping: GlobalEntityMapping = {}
     protected readonly recordHashById = new Map<string, string>()
@@ -119,16 +128,113 @@ export class GlobalEntityLibraryService implements FrontendApplicationContributi
     protected mappingRootKey?: string
     protected reconcileTimer?: number
     protected operationQueue: Promise<void> = Promise.resolve()
+    private layoutReady = false
+    private importSetting?: { rootKey: string; enabled: boolean | undefined }
+    private importPrompt?: { rootKey: string; dialog: ConfirmDialog }
 
     protected readonly collectionChangedEmitter = new Emitter<GlobalEntityCollection>()
     readonly onDidChangeCollection: Event<GlobalEntityCollection> = this.collectionChangedEmitter.event
+    private readonly automaticImportChanged = new Emitter<void>()
+    readonly onDidChangeAutomaticImport = this.automaticImportChanged.event
 
-    onStart(_app: FrontendApplication): void {
-        this.appStateService.onDidChangeSelector(state => state.roCrate)((crate) => {
-            if (crate) this.scheduleReconcile()
+    onDidInitializeLayout(): void {
+        this.layoutReady = true
+        this.appStateService.onDidChangeSelector(state => state.roCrate)(() => this.scheduleReconcile())
+        this.workspaceService.onWorkspaceChanged(() => this.handleWorkspaceChange())
+        this.workspaceService.onWorkspaceLocationChanged(() => this.handleWorkspaceChange())
+        this.scheduleReconcile()
+    }
+
+    canToggleAutomaticImport(): boolean {
+        return this.getCrateRoot() !== undefined
+    }
+
+    isAutomaticImportEnabled(): boolean {
+        return this.importSetting?.enabled === true &&
+            this.importSetting.rootKey === this.getCrateRoot()?.toString()
+    }
+
+    async toggleAutomaticImport(): Promise<void> {
+        const root = this.getCrateRoot()
+        if (!root) return
+        try {
+            await this.runSerialized(async () => {
+                const enabled = await this.importSettings.load(root)
+                await this.applyImportSetting(root, enabled !== true)
+            })
+        } catch (error) {
+            this.reportImportSettingError(error)
+        }
+    }
+
+    private getCrateRoot(): URI | undefined {
+        const root = this.workspaceService.tryGetRoots()?.[0]?.resource
+        if (root && this.appStateService.roCrate &&
+            this.appStateService.roCrateMetadataUri === root.resolve('ro-crate-metadata.json').toString()) {
+            return root
+        }
+        return undefined
+    }
+
+    private handleWorkspaceChange(): void {
+        const prompt = this.importPrompt
+        if (prompt && prompt.rootKey !== this.getCrateRoot()?.toString()) {
+            this.importPrompt = undefined
+            prompt.dialog.close()
+        }
+        if (this.importSetting?.rootKey !== this.getCrateRoot()?.toString()) {
+            this.setImportSetting(undefined)
+        }
+        this.scheduleReconcile()
+    }
+
+    private promptForAutomaticImport(root: URI): void {
+        if (!this.layoutReady || this.importPrompt) return
+        const dialog = new ConfirmDialog({
+            title: nls.localize('rockit/globalEntities/importTitle', 'Add contacts to the Global Entity Library?'),
+            msg: nls.localize(
+                'rockit/globalEntities/importPrompt',
+                'Allow RocKIT to copy existing and future authors and points of contact from this workspace, including contact details, into the Global Entity Library? These records will be available in other workspaces.',
+            ),
+            ok: nls.localize('rockit/globalEntities/importYes', 'Yes, enable'),
+            cancel: nls.localize('rockit/globalEntities/importNo', 'No'),
         })
-        this.workspaceService.onWorkspaceChanged(() => this.scheduleMappingReload())
-        this.workspaceService.onWorkspaceLocationChanged(() => this.scheduleMappingReload())
+        const prompt = { rootKey: root.toString(), dialog }
+        this.importPrompt = prompt
+        void dialog.open()
+            .then((result) => this.runSerialized(async () => {
+                if (this.importPrompt === prompt && await this.importSettings.load(root) === undefined) {
+                    await this.applyImportSetting(root, result === true)
+                }
+            }))
+            .catch(error => this.reportImportSettingError(error))
+            .finally(() => {
+                if (this.importPrompt === prompt) this.importPrompt = undefined
+            })
+    }
+
+    private async applyImportSetting(root: URI, enabled: boolean): Promise<void> {
+        const rootKey = root.toString()
+        if (rootKey !== this.getCrateRoot()?.toString()) return
+        await this.importSettings.save(root, enabled)
+        this.setImportSetting(rootKey, enabled)
+        if (enabled && rootKey === this.getCrateRoot()?.toString()) {
+            await this.reconcileCurrentCrate()
+        }
+    }
+
+    private setImportSetting(rootKey: string | undefined, enabled?: boolean): void {
+        if (this.importSetting?.rootKey === rootKey && this.importSetting?.enabled === enabled) return
+        this.importSetting = rootKey === undefined ? undefined : { rootKey, enabled }
+        this.automaticImportChanged.fire()
+    }
+
+    private reportImportSettingError(error: unknown): void {
+        console.error('[GlobalEntityLibrary] Could not update automatic import:', error)
+        void this.messageService.error(nls.localize(
+            'rockit/globalEntities/importSettingFailed',
+            'Could not update the workspace setting for automatic global entity import.',
+        ))
     }
 
     async getCollection(): Promise<GlobalEntityCollection> {
@@ -138,7 +244,7 @@ export class GlobalEntityLibraryService implements FrontendApplicationContributi
                 window.clearTimeout(this.reconcileTimer)
                 this.reconcileTimer = undefined
             }
-            await this.ensureCurrentMapping()
+            await this.ensureCurrentMapping(this.getCrateRoot())
             await this.reconcileCurrentCrate()
             return this.collection
         })
@@ -171,9 +277,12 @@ export class GlobalEntityLibraryService implements FrontendApplicationContributi
     }
 
     async mapAddedEntity(params: { recordId: string; entityId: string }): Promise<void> {
+        const root = this.getCrateRoot()
+        if (!root) return
         return this.runSerialized(async () => {
             await this.ensureInitialized()
-            await this.ensureCurrentMapping()
+            await this.ensureCurrentMapping(root)
+            if (root.toString() !== this.getCrateRoot()?.toString()) return
             const source = this.appStateService.roCrate?.['@graph']?.find(
                 (entity: Record<string, unknown>) => entity['@id'] === params.entityId,
             )
@@ -183,7 +292,7 @@ export class GlobalEntityLibraryService implements FrontendApplicationContributi
             const previous = this.mappingByEntityId.get(params.entityId)
             if (previous) this.unlinkEntityId(previous, params.entityId)
             this.addMapping(type, params.recordId, params.entityId, this.hashRecord(this.projectEntity(source, type)))
-            await this.mappingStore.save(this.mapping)
+            await this.mappingStore.save(root, this.mapping)
         })
     }
 
@@ -239,10 +348,8 @@ export class GlobalEntityLibraryService implements FrontendApplicationContributi
             this.initialization = (async () => {
                 this.collection = await this.store.load()
                 this.rebuildRecordIndexes()
-                await this.loadCurrentMapping()
                 this.initialized = true
                 this.collectionChangedEmitter.fire(this.collection)
-                this.scheduleReconcile()
             })()
         }
         await this.initialization
@@ -253,38 +360,48 @@ export class GlobalEntityLibraryService implements FrontendApplicationContributi
         this.reconcileTimer = window.setTimeout(() => {
             this.reconcileTimer = undefined
             void this.runSerialized(async () => {
-                await this.ensureInitialized()
-                await this.ensureCurrentMapping()
                 await this.reconcileCurrentCrate()
             }).catch(error => console.error('[GlobalEntityLibrary] Reconciliation failed:', error))
         }, RECONCILE_DELAY_MS)
     }
 
-    protected scheduleMappingReload(): void {
-        if (!this.initialized && !this.appStateService.roCrate) return
-        void this.runSerialized(async () => {
-            await this.ensureInitialized()
-            await this.loadCurrentMapping()
-            this.scheduleReconcile()
-        }).catch(error => console.error('[GlobalEntityLibrary] Failed to load crate mapping:', error))
-    }
-
-    protected async ensureCurrentMapping(): Promise<void> {
-        if (this.mappingRootKey !== this.mappingStore.getRootKey()) {
-            await this.loadCurrentMapping()
+    protected async ensureCurrentMapping(root: URI | undefined): Promise<void> {
+        const rootKey = root?.toString()
+        if (this.mappingRootKey !== rootKey) {
+            this.mapping = await this.mappingStore.load(root)
+            this.mappingRootKey = rootKey
+            this.rebuildMappingIndex()
         }
     }
 
-    protected async loadCurrentMapping(): Promise<void> {
-        this.mapping = await this.mappingStore.load()
-        this.mappingRootKey = this.mappingStore.getRootKey()
-        this.rebuildMappingIndex()
-    }
-
     protected async reconcileCurrentCrate(): Promise<void> {
+        const root = this.getCrateRoot()
+        if (!root) {
+            this.setImportSetting(undefined)
+            return
+        }
+        const rootKey = root.toString()
+        let enabled: boolean | undefined
+        try {
+            enabled = await this.importSettings.load(root)
+        } catch (error) {
+            this.setImportSetting(rootKey, false)
+            console.error('[GlobalEntityLibrary] Could not read the workspace import setting:', error)
+            return
+        }
+        if (rootKey !== this.getCrateRoot()?.toString()) return
+        this.setImportSetting(rootKey, enabled)
+        if (enabled !== true) {
+            if (enabled === undefined) this.promptForAutomaticImport(root)
+            return
+        }
+
+        await this.ensureInitialized()
+        await this.ensureCurrentMapping(root)
+        if (rootKey !== this.getCrateRoot()?.toString()) return
         const crate = this.appStateService.roCrate
         const graph = Array.isArray(crate?.['@graph']) ? crate['@graph'] as unknown[] : []
-        if (!graph.length || !this.mappingRootKey) return
+        if (!graph.length) return
 
         let collectionChanged = false
         let mappingChanged = false
@@ -337,7 +454,7 @@ export class GlobalEntityLibraryService implements FrontendApplicationContributi
         }
 
         if (collectionChanged) await this.persistCollection()
-        if (mappingChanged) await this.mappingStore.save(this.mapping)
+        if (mappingChanged) await this.mappingStore.save(root, this.mapping)
     }
 
     protected projectEntity(

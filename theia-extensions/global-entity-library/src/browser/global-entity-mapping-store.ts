@@ -5,7 +5,7 @@
 // ******************************************************************************************
 
 import { FileService } from '@theia/filesystem/lib/browser/file-service'
-import { WorkspaceService } from '@theia/workspace/lib/browser'
+import type { URI } from '@theia/core/lib/common/uri'
 import { inject, injectable } from '@theia/core/shared/inversify'
 import { readUtf8TextFile, writeUtf8TextFile } from 'rockit-common/lib/browser'
 import {
@@ -21,15 +21,9 @@ const MAPPING_FILE_NAME = 'global-entity-mapping.json'
 export class GlobalEntityMappingStore {
     constructor(
         @inject(FileService) protected readonly fileService: FileService,
-        @inject(WorkspaceService) protected readonly workspaceService: WorkspaceService,
     ) {}
 
-    getRootKey(): string | undefined {
-        return this.workspaceService.tryGetRoots()?.[0]?.resource.toString()
-    }
-
-    async load(): Promise<GlobalEntityMapping> {
-        const root = this.workspaceService.tryGetRoots()?.[0]?.resource
+    async load(root: URI | undefined): Promise<GlobalEntityMapping> {
         if (!root) return {}
         const uri = root.resolve('.rockit').resolve(MAPPING_FILE_NAME)
         if (!await this.fileService.exists(uri)) return {}
@@ -39,9 +33,7 @@ export class GlobalEntityMappingStore {
         return this.normalize(parsed)
     }
 
-    async save(mapping: GlobalEntityMapping): Promise<void> {
-        const root = this.workspaceService.tryGetRoots()?.[0]?.resource
-        if (!root) return
+    async save(root: URI, mapping: GlobalEntityMapping): Promise<void> {
         const rockitUri = root.resolve('.rockit')
         if (!await this.fileService.exists(rockitUri)) {
             await this.fileService.createFolder(rockitUri)
