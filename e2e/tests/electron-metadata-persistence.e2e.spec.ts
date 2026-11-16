@@ -21,6 +21,38 @@ const readRootName = async (metadataPath: string): Promise<unknown> => {
 }
 
 test.describe('Electron metadata persistence', () => {
+  test('saves crate changes from Entities, Structure, and Workspace', async ({
+    appPage,
+    rockit,
+    testWorkspace,
+  }) => {
+    await rockit.shell.waitForReady()
+    await rockit.fileExplorer.waitForVisible()
+    await rockit.editor.waitForVisible()
+
+    const entities = appPage.locator('.entities-overview-panel')
+    if (!(await entities.isVisible())) {
+      await rockit.shell.runCommand('View: Toggle Entities')
+    }
+    const entitySearch = entities.getByPlaceholder('Search entity name', { exact: true })
+    const focusPanels = [
+      { name: 'Entities', root: entities, focus: () => entitySearch.focus() },
+      { name: 'Structure', root: rockit.structure.root, focus: () => rockit.structure.root.focus() },
+      { name: 'Workspace', root: rockit.fileExplorer.root, focus: () => rockit.fileExplorer.selectFile('data.txt') },
+    ]
+
+    for (const panel of focusPanels) {
+      await rockit.shell.activateTab('Metadata: ./')
+      const name = `Saved from ${panel.name}`
+      await rockit.editor.setEntityName(name)
+      expect(await readRootName(testWorkspace.metadataPath)).not.toBe(name)
+      await panel.focus()
+      await expect(panel.root.and(appPage.locator(':focus-within'))).toBeVisible()
+      await appPage.keyboard.press('ControlOrMeta+s')
+      await expect.poll(() => readRootName(testWorkspace.metadataPath)).toBe(name)
+    }
+  })
+
   test('saves root metadata and reloads it with fresh application state', async ({
     electronDiagnostics,
     electronRuntime,
