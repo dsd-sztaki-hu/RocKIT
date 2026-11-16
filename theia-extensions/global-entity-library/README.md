@@ -19,3 +19,6 @@ approval locally, so a crate copied from another installation cannot enable
 import on its own. Turning import off stops automatic imports and updates from
 that workspace. Existing library records can be managed in the Global Entity
 Library.
+
+Sync uses the saved `ro-crate-metadata.json`. Crate edits and links to library
+records are synchronized after the metadata is written to disk.

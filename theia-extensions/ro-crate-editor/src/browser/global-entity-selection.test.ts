@@ -7,6 +7,7 @@
 // ******************************************************************************************
 import { GlobalEntityLibraryService } from 'global-entity-library/lib/browser/global-entity-library-service'
 import type { GlobalEntityCollection, GlobalEntityMapping } from 'global-entity-library/lib/browser/global-entity-library-types'
+import { URI } from '@theia/core/lib/common/uri'
 
 jest.mock('@theia/core/lib/common', () => ({
   Emitter: class { event = jest.fn(); fire = jest.fn() },
@@ -16,6 +17,9 @@ jest.mock('@theia/core/shared/inversify', () => ({
   injectable: () => (target: unknown) => target,
 }))
 jest.mock('@theia/workspace/lib/browser', () => ({ WorkspaceService: class {} }))
+jest.mock('@theia/core/lib/browser/dialogs', () => ({ ConfirmDialog: class {} }))
+jest.mock('@theia/filesystem/lib/browser/file-service', () => ({ FileService: class {} }))
+jest.mock('global-entity-library/lib/browser/global-entity-import-settings', () => ({ GlobalEntityImportSettings: class {} }))
 jest.mock('app-state/lib/browser/state/app-state-service', () => ({ AppStateService: class {} }))
 jest.mock('global-entity-library/lib/browser/global-entity-library-store', () => ({
   isSupportedGlobalEntityType: (type: string) => ['author', 'datasetContact'].includes(type),
@@ -27,17 +31,30 @@ jest.mock('global-entity-library/lib/browser/global-entity-mapping-store', () =>
 
 class SelectionService extends GlobalEntityLibraryService {
   readonly savedMappings: GlobalEntityMapping[] = []
-  constructor(collection: GlobalEntityCollection, graph: Record<string, unknown>[] = [], mapping: GlobalEntityMapping = {}) {
+  savedGraph: Record<string, unknown>[] = []
+  savedEtag = 'draft-baseline'
+  constructor(collection: GlobalEntityCollection, graph: Record<string, unknown>[] = []) {
     super()
+    const root = new URI('file:///workspace')
     this.collection = structuredClone(collection)
-    this.mapping = structuredClone(mapping)
     this.initialized = true
-    this.mappingRootKey = 'workspace'
+    this.mappingRootKey = root.toString()
     Object.assign(this, {
-      appStateService: { roCrate: { '@graph': graph } },
+      workspaceService: { tryGetRoots: () => [{ resource: root }] },
+      appStateService: {
+        roCrate: { '@graph': graph },
+        roCrateMetadataUri: root.resolve('ro-crate-metadata.json').toString(),
+        dirty: true,
+      },
+      importSettings: { load: async () => false },
+      fileService: {
+        readFile: async () => ({
+          value: { toString: () => JSON.stringify({ '@graph': this.savedGraph }) },
+          etag: this.savedEtag,
+        }),
+      },
       mappingStore: {
-        getRootKey: () => 'workspace',
-        save: async (value: GlobalEntityMapping) => { this.savedMappings.push(structuredClone(value)) },
+        save: async (_root: URI, value: GlobalEntityMapping) => { this.savedMappings.push(structuredClone(value)) },
       },
       store: { save: async (value: GlobalEntityCollection) => value },
     })
@@ -66,8 +83,10 @@ describe('global entity selection in a crate', () => {
   it('uses a mapped entity only when it exists in the current crate', async () => {
     const graph = [{ '@id': '#local', '@type': 'author', name: 'Ada' }]
     const service = new SelectionService(collection, graph)
+    service.savedGraph = graph
     await service.mapAddedEntity({ recordId: 'ada', entityId: '#local' })
     expect((await service.findEntitiesForCrate({ type: 'author' })).documents[0]['@id']).toBe('#local')
+    expect(service.savedMappings).toHaveLength(0)
   })
 
   it('avoids an ID collision with an unrelated entity', async () => {
@@ -79,9 +98,12 @@ describe('global entity selection in a crate', () => {
     const source = { '@id': '#global-ada', '@type': 'author', name: 'Ada' }
     const service = new SelectionService(collection, [source])
     await service.mapAddedEntity({ recordId: 'ada', entityId: '#global-ada' })
+    expect(service.savedMappings).toHaveLength(0)
+    service.savedGraph = [source]
+    service.savedEtag = 'saved'
+    expect((await service.getCollection()).author).toHaveLength(1)
     expect(service.savedMappings[0].author.ada.entityIds).toEqual(['#global-ada'])
     expect(service.savedMappings[0].author.ada.lastSyncedHash).toMatch(/^[a-f0-9]{16}$/)
-    expect((await service.getCollection()).author).toHaveLength(1)
     expect((await service.findEntitiesForCrate({ type: 'author' })).documents[0]['@id']).toBe('#global-ada')
   })
 
@@ -97,6 +119,8 @@ describe('global entity selection in a crate', () => {
     }
     const service = new SelectionService(duplicated, [{ '@id': '#chosen', '@type': 'author', name: 'Ada' }])
     await service.mapAddedEntity({ recordId: 'second-ada', entityId: '#chosen' })
+    service.savedGraph = [{ '@id': '#chosen', '@type': 'author', name: 'Ada' }]
+    service.savedEtag = 'saved'
     expect((await service.getCollection()).author).toHaveLength(2)
     expect(service.savedMappings[0].author['second-ada'].entityIds).toEqual(['#chosen'])
     expect(service.savedMappings[0].author.ada).toBeUndefined()

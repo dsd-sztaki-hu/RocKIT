@@ -172,6 +172,25 @@ test.describe('Workspace consent for automatic global entity import', () => {
       await expect.poll(() => readJsonIfReady(libraryPath)).toMatchObject({
         author: [{ entity: { name: crateAuthor } }],
       })
+      const entities = appPage.locator('.entities-overview-panel')
+      if (!(await entities.isVisible())) {
+        await rockit.shell.runCommand('View: Toggle Entities')
+      }
+      const authorRow = entities.getByText(crateAuthor, { exact: true })
+      if (!(await authorRow.isVisible())) {
+        await entities.getByText('Author', { exact: true }).click()
+      }
+      await authorRow.dblclick()
+      await rockit.editor.waitForVisible()
+      await rockit.editor.setTextProperty('name', 'Unsaved Author Rename')
+      await expect(rockit.editor.propertyInput('name')).toHaveValue('Unsaved Author Rename')
+      await rockit.globalEntities.open()
+      await expect(rockit.globalEntities.row(crateAuthor)).toBeVisible()
+      expect(await readFile(libraryPath, 'utf8')).not.toContain('Unsaved Author Rename')
+      await rockit.shell.activateTab('Metadata: Unsaved Author Rename')
+      await rockit.editor.undo()
+      await expect(rockit.editor.propertyInput('name')).toHaveValue(crateAuthor)
+
       const crate = await readJson(testWorkspace.metadataPath)
       ;(crate['@graph'] as JsonObject[]).push({
         '@id': '#later-author',
@@ -229,6 +248,12 @@ test.describe('Electron Global Entity Library', () => {
       rockit.editor.property('author').getByText(authorName, { exact: true }),
     ).toBeVisible()
 
+    const mappingPath = path.join(
+      testWorkspace.path,
+      '.rockit',
+      'global-entity-mapping.json',
+    )
+    await expect(readFile(mappingPath, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' })
     await rockit.editor.save()
     let selectedAuthorId = ''
     await expect
@@ -253,15 +278,10 @@ test.describe('Electron Global Entity Library', () => {
         types: expect.arrayContaining(['author']),
       })
 
-    const mappingPath = path.join(
-      testWorkspace.path,
-      '.rockit',
-      'global-entity-mapping.json',
-    )
     await expect
       .poll(async () => {
-        const mapping = await readJson(mappingPath)
-        return (mapping.author as JsonObject)?.[recordId]
+        const mapping = await readJsonIfReady(mappingPath)
+        return (mapping?.author as JsonObject | undefined)?.[recordId]
       })
       .toEqual({
         entityIds: [selectedAuthorId],

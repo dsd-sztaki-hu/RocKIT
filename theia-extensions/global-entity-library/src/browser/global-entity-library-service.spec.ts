@@ -6,6 +6,7 @@
 
 jest.mock('@theia/workspace/lib/browser', () => ({ WorkspaceService: class WorkspaceService {} }))
 jest.mock('@theia/core/lib/browser/dialogs', () => ({ ConfirmDialog: class ConfirmDialog {} }))
+jest.mock('@theia/filesystem/lib/browser/file-service', () => ({ FileService: class FileService {} }))
 jest.mock('./global-entity-import-settings', () => ({
     GlobalEntityImportSettings: class GlobalEntityImportSettings {},
 }))
@@ -36,12 +37,18 @@ type TestService = Pick<GlobalEntityLibraryService, 'getCollection' | 'saveRecor
     mappingStore: { load: jest.Mock; save: jest.Mock }
     importSettings: { load: jest.Mock; save: jest.Mock }
     workspaceService: { tryGetRoots: jest.Mock }
+    fileService: { readFile: jest.Mock }
     appStateService: { roCrate?: Record<string, unknown>; roCrateMetadataUri?: string }
     scheduleReconcile: jest.Mock
 }
 
 const workspace = new URI('file:///workspace')
 const metadataUri = workspace.resolve('ro-crate-metadata.json').toString()
+
+const savedCrate = (graph: Record<string, unknown>[], etag = 'saved-1') => ({
+    value: { toString: () => JSON.stringify({ '@graph': graph }) },
+    etag,
+})
 
 const createService = (collection: Record<string, unknown[]> = {}): TestService => {
     const service = new GlobalEntityLibraryService() as unknown as TestService
@@ -55,6 +62,7 @@ const createService = (collection: Record<string, unknown[]> = {}): TestService 
     }
     service.importSettings = { load: jest.fn(), save: jest.fn() }
     service.workspaceService = { tryGetRoots: jest.fn().mockReturnValue([{ resource: workspace }]) }
+    service.fileService = { readFile: jest.fn().mockResolvedValue(savedCrate([])) }
     service.appStateService = {}
     service.scheduleReconcile = jest.fn()
     return service
@@ -113,6 +121,9 @@ describe('GlobalEntityLibraryService', () => {
         service.appStateService.roCrate = {
             '@graph': [{ '@id': '#person', '@type': 'author', name: 'Ada' }],
         }
+        service.fileService.readFile.mockResolvedValue(savedCrate([
+            { '@id': '#person', '@type': 'author', name: 'Ada' },
+        ]))
 
         const collection = await service.getCollection()
 
@@ -132,10 +143,41 @@ describe('GlobalEntityLibraryService', () => {
         service.appStateService.roCrate = {
             '@graph': [{ '@id': '#contact', '@type': 'datasetContact', email: 'contact@example.test' }],
         }
+        service.fileService.readFile.mockResolvedValue(savedCrate([
+            { '@id': '#contact', '@type': 'datasetContact', email: 'contact@example.test' },
+        ]))
 
         await expect(service.getCollection()).resolves.toEqual({})
         expect(service.store.save).not.toHaveBeenCalled()
         expect(service.mappingStore.save).not.toHaveBeenCalled()
+    })
+
+    it('only synchronizes saved authors even when the open crate has edits or has undone them', async () => {
+        const service = createService()
+        const author = { '@id': '#author', '@type': 'author', name: 'Saved Author' }
+        service.importSettings.load.mockResolvedValue(true)
+        service.appStateService.roCrateMetadataUri = metadataUri
+        service.appStateService.roCrate = {
+            '@graph': [
+                { ...author, name: 'Unsaved Rename' },
+                { '@id': '#draft-contact', '@type': 'datasetContact', name: 'Unsaved Contact' },
+            ],
+        }
+        service.fileService.readFile.mockResolvedValue(savedCrate([author]))
+
+        const collection = await service.getCollection()
+        expect(collection.author[0].entity.name).toBe('Saved Author')
+        expect(collection.datasetContact).toBeUndefined()
+        expect(service.mappingStore.save.mock.lastCall[1].datasetContact).toBeUndefined()
+        service.appStateService.roCrate = { '@graph': [author] }
+        await service.getCollection()
+        expect(service.store.save).toHaveBeenCalledTimes(1)
+        expect(service.mappingStore.save).toHaveBeenCalledTimes(1)
+
+        service.fileService.readFile.mockResolvedValue(savedCrate([{ ...author, name: 'Saved Rename' }], 'saved-2'))
+        const updated = await service.getCollection()
+        expect(updated.author[0].entity.name).toBe('Saved Rename')
+        expect(service.store.save).toHaveBeenCalledTimes(2)
     })
 
     it('never uses the new workspace consent for the previous workspace crate', async () => {

@@ -9,8 +9,10 @@ import type { URI } from '@theia/core/lib/common/uri'
 import type { FrontendApplicationContribution } from '@theia/core/lib/browser'
 import { ConfirmDialog } from '@theia/core/lib/browser/dialogs'
 import { WorkspaceService } from '@theia/workspace/lib/browser'
+import { FileService } from '@theia/filesystem/lib/browser/file-service'
 import { inject, injectable } from '@theia/core/shared/inversify'
 import { AppStateService } from 'app-state/lib/browser/state/app-state-service'
+import { findDuplicateRoCrateIds } from 'app-state/lib/common/duplicate-ro-crate-ids'
 import {
     getPrimaryEntityType,
     isSupportedGlobalEntityType,
@@ -30,6 +32,11 @@ import type {
 interface MappingTarget {
     type: SupportedGlobalEntityType
     recordId: string
+}
+
+interface PendingMapping extends MappingTarget {
+    metadataEtag: string | undefined
+    libraryBaseline?: string
 }
 
 const RECONCILE_DELAY_MS = 150
@@ -106,6 +113,9 @@ export class GlobalEntityLibraryService implements FrontendApplicationContributi
     @inject(WorkspaceService)
     protected readonly workspaceService: WorkspaceService
 
+    @inject(FileService)
+    protected readonly fileService: FileService
+
     @inject(GlobalEntityLibraryStore)
     protected readonly store: GlobalEntityLibraryStore
 
@@ -131,6 +141,9 @@ export class GlobalEntityLibraryService implements FrontendApplicationContributi
     private layoutReady = false
     private importSetting?: { rootKey: string; enabled: boolean | undefined }
     private importPrompt?: { rootKey: string; dialog: ConfirmDialog }
+    private pendingMappingRoot?: string
+    private readonly pendingMappings = new Map<string, PendingMapping>()
+    private metadataChangeCount = 0
 
     protected readonly collectionChangedEmitter = new Emitter<GlobalEntityCollection>()
     readonly onDidChangeCollection: Event<GlobalEntityCollection> = this.collectionChangedEmitter.event
@@ -139,7 +152,18 @@ export class GlobalEntityLibraryService implements FrontendApplicationContributi
 
     onDidInitializeLayout(): void {
         this.layoutReady = true
-        this.appStateService.onDidChangeSelector(state => state.roCrate)(() => this.scheduleReconcile())
+        this.appStateService.onDidChangeSelector(state =>
+            state.roCrate ? this.appStateService.roCrateMetadataUri : undefined,
+        )(
+            () => this.handleWorkspaceChange(),
+        )
+        this.fileService.onDidFilesChange((event) => {
+            const root = this.getCrateRoot()
+            if (root && event.contains(root.resolve('ro-crate-metadata.json'))) {
+                this.metadataChangeCount += 1
+                this.scheduleReconcile()
+            }
+        })
         this.workspaceService.onWorkspaceChanged(() => this.handleWorkspaceChange())
         this.workspaceService.onWorkspaceLocationChanged(() => this.handleWorkspaceChange())
         this.scheduleReconcile()
@@ -177,12 +201,17 @@ export class GlobalEntityLibraryService implements FrontendApplicationContributi
     }
 
     private handleWorkspaceChange(): void {
+        const rootKey = this.getCrateRoot()?.toString()
+        if (this.pendingMappingRoot !== rootKey) {
+            this.pendingMappings.clear()
+            this.pendingMappingRoot = rootKey
+        }
         const prompt = this.importPrompt
-        if (prompt && prompt.rootKey !== this.getCrateRoot()?.toString()) {
+        if (prompt && prompt.rootKey !== rootKey) {
             this.importPrompt = undefined
             prompt.dialog.close()
         }
-        if (this.importSetting?.rootKey !== this.getCrateRoot()?.toString()) {
+        if (this.importSetting?.rootKey !== rootKey) {
             this.setImportSetting(undefined)
         }
         this.scheduleReconcile()
@@ -257,13 +286,20 @@ export class GlobalEntityLibraryService implements FrontendApplicationContributi
         const collection = await this.getCollection()
         const graph = this.appStateService.roCrate?.['@graph'] ?? []
         const entityIds = new Set<string>(graph.map((entity: Record<string, unknown>) => String(entity['@id'])))
+        const pendingIds = new Map<string, string>()
+        if (this.pendingMappingRoot === this.getCrateRoot()?.toString()) {
+            for (const [id, target] of this.pendingMappings) {
+                if (entityIds.has(id)) pendingIds.set(target.recordId, id)
+            }
+        }
         const requestedTypes = Array.isArray(params.type) ? params.type : [params.type ?? 'ANY']
         const query = (params.queryString ?? '').trim().toLocaleLowerCase()
         const documents: Record<string, unknown>[] = []
         for (const [type, records] of Object.entries(collection)) {
             if (!requestedTypes.includes('ANY') && !requestedTypes.includes(type)) continue
             for (const record of records) {
-                const mappedId = this.mapping[type]?.[record.recordId]?.entityIds.find(id => entityIds.has(id))
+                const mappedId = pendingIds.get(record.recordId) ??
+                    this.mapping[type]?.[record.recordId]?.entityIds.find(id => entityIds.has(id))
                 let entityId = mappedId ?? `#global-${record.recordId}`
                 if (!mappedId && entityIds.has(entityId)) entityId = `#global-${newRecordId()}`
                 const entity = structuredClone(record.entity)
@@ -279,9 +315,10 @@ export class GlobalEntityLibraryService implements FrontendApplicationContributi
     async mapAddedEntity(params: { recordId: string; entityId: string }): Promise<void> {
         const root = this.getCrateRoot()
         if (!root) return
+        const wasDirty = this.appStateService.dirty
+        const metadataChangeCount = this.metadataChangeCount
         return this.runSerialized(async () => {
             await this.ensureInitialized()
-            await this.ensureCurrentMapping(root)
             if (root.toString() !== this.getCrateRoot()?.toString()) return
             const source = this.appStateService.roCrate?.['@graph']?.find(
                 (entity: Record<string, unknown>) => entity['@id'] === params.entityId,
@@ -289,10 +326,19 @@ export class GlobalEntityLibraryService implements FrontendApplicationContributi
             if (!source) return
             const type = this.getSupportedType(source)
             if (!type || !this.collection[type]?.some(record => record.recordId === params.recordId)) return
-            const previous = this.mappingByEntityId.get(params.entityId)
-            if (previous) this.unlinkEntityId(previous, params.entityId)
-            this.addMapping(type, params.recordId, params.entityId, this.hashRecord(this.projectEntity(source, type)))
-            await this.mappingStore.save(root, this.mapping)
+            const libraryHash = this.recordHashById.get(params.recordId)
+            const saved = await this.readSavedCrate(root)
+            if (root.toString() !== this.getCrateRoot()?.toString()) return
+            this.pendingMappingRoot = root.toString()
+            this.pendingMappings.set(params.entityId, {
+                type,
+                recordId: params.recordId,
+                metadataEtag: wasDirty && metadataChangeCount === this.metadataChangeCount ? saved?.etag : undefined,
+                libraryBaseline: libraryHash === this.hashRecord(this.projectEntity(source, type))
+                    ? libraryHash
+                    : undefined,
+            })
+            await this.reconcileCurrentCrate()
         })
     }
 
@@ -393,21 +439,21 @@ export class GlobalEntityLibraryService implements FrontendApplicationContributi
         this.setImportSetting(rootKey, enabled)
         if (enabled !== true) {
             if (enabled === undefined) this.promptForAutomaticImport(root)
-            return
+            if (!this.pendingMappings.size) return
         }
 
         await this.ensureInitialized()
         await this.ensureCurrentMapping(root)
-        if (rootKey !== this.getCrateRoot()?.toString()) return
-        const crate = this.appStateService.roCrate
-        const graph = Array.isArray(crate?.['@graph']) ? crate['@graph'] as unknown[] : []
-        if (!graph.length) return
+        const saved = await this.readSavedCrate(root)
+        if (rootKey !== this.getCrateRoot()?.toString() || !saved?.graph.length) return
+        const { graph, etag } = saved
 
         let collectionChanged = false
-        let mappingChanged = false
-        for (const candidate of graph) {
-            if (!candidate || typeof candidate !== 'object' || Array.isArray(candidate)) continue
-            const source = candidate as Record<string, unknown>
+        const completedMappings = this.pendingMappingRoot === rootKey
+            ? this.applySavedMappings(graph, etag)
+            : []
+        let mappingChanged = completedMappings.length > 0
+        for (const source of enabled === true ? graph : []) {
             const entityId = typeof source['@id'] === 'string' ? source['@id'].trim() : ''
             const type = this.getSupportedType(source)
             if (!entityId || !type) continue
@@ -454,7 +500,57 @@ export class GlobalEntityLibraryService implements FrontendApplicationContributi
         }
 
         if (collectionChanged) await this.persistCollection()
-        if (mappingChanged) await this.mappingStore.save(root, this.mapping)
+        if (mappingChanged) {
+            await this.mappingStore.save(root, this.mapping)
+            for (const entityId of completedMappings) this.pendingMappings.delete(entityId)
+        }
+    }
+
+    private async readSavedCrate(root: URI): Promise<{
+        graph: Record<string, unknown>[]
+        etag: string
+    } | undefined> {
+        try {
+            const content = await this.fileService.readFile(root.resolve('ro-crate-metadata.json'))
+            const crate = JSON.parse(content.value.toString().replace(/^\uFEFF/, ''))
+            if (!Array.isArray(crate?.['@graph']) || findDuplicateRoCrateIds(crate).length) return undefined
+            const graph = (crate['@graph'] as unknown[]).filter(
+                (entry): entry is Record<string, unknown> =>
+                    !!entry && typeof entry === 'object' && !Array.isArray(entry),
+            )
+            return { graph, etag: content.etag }
+        } catch {
+            // A missing, invalid, or partially written metadata file cannot be synchronized.
+            return undefined
+        }
+    }
+
+    private applySavedMappings(graph: Record<string, unknown>[], etag: string): string[] {
+        if (!this.pendingMappings.size) return []
+        const savedById = new Map(graph.map(entity => [entity['@id'], entity]))
+        const currentIds = new Set(
+            this.appStateService.roCrate?.['@graph']?.map((entity: Record<string, unknown>) => entity['@id']),
+        )
+        const completed: string[] = []
+        for (const [entityId, target] of this.pendingMappings) {
+            const source = savedById.get(entityId)
+            if (!currentIds.has(entityId) && target.metadataEtag === etag) {
+                this.pendingMappings.delete(entityId)
+                continue
+            }
+            if (!source || target.metadataEtag === etag || this.getSupportedType(source) !== target.type ||
+                !this.collection[target.type]?.some(record => record.recordId === target.recordId)) continue
+            const previous = this.mappingByEntityId.get(entityId)
+            if (previous) this.unlinkEntityId(previous, entityId)
+            this.addMapping(
+                target.type,
+                target.recordId,
+                entityId,
+                target.libraryBaseline ?? this.hashRecord(this.projectEntity(source, target.type)),
+            )
+            completed.push(entityId)
+        }
+        return completed
     }
 
     protected projectEntity(
