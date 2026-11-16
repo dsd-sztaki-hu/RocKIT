@@ -24,6 +24,7 @@ import { inject, injectable } from '@theia/core/shared/inversify'
 import { FileDialogService } from '@theia/filesystem/lib/browser/file-dialog'
 import { FileService } from '@theia/filesystem/lib/browser/file-service'
 import { FileDownloadService } from '@theia/filesystem/lib/common/download/file-download'
+import type { FileContent } from '@theia/filesystem/lib/common/files'
 import { WorkspaceService } from '@theia/workspace/lib/browser'
 import { minimatch, MinimatchOptions } from 'minimatch'
 import {
@@ -284,10 +285,31 @@ export class PackageRoCrateCommandContribution implements CommandContribution {
     try {
       const content = await this.fileService.readFile(fileUri)
       const entryPath = `${prefix}${relativePath}`
-      zip.file(entryPath, content.value.buffer)
+      zip.file(entryPath, content.value.buffer, { date: this.toZipDate(content.mtime) })
     } catch (error) {
       console.warn('Skipping unreadable file', fileUri.toString(), error)
     }
+  }
+
+  private toZipDate(mtime: number): Date {
+    const sourceDate = new Date(mtime)
+    const date = Number.isNaN(sourceDate.getTime()) ? new Date() : sourceDate
+    const year = date.getFullYear()
+    if (year < 1980) {
+      return new Date(Date.UTC(1980, 0, 1))
+    }
+    if (year > 2107) {
+      return new Date(Date.UTC(2107, 11, 31, 23, 59, 58))
+    }
+    // JSZip writes UTC components into the ZIP's timezone-less DOS timestamp.
+    return new Date(Date.UTC(
+      year,
+      date.getMonth(),
+      date.getDate(),
+      date.getHours(),
+      date.getMinutes(),
+      date.getSeconds(),
+    ))
   }
 
   protected toRelativePath(rootUri: URI, resourceUri: URI): string | undefined {
@@ -553,7 +575,9 @@ export class PackageRoCrateCommandContribution implements CommandContribution {
         continue
       }
 
-      zip.file(zipEntryPath, resolved.content)
+      zip.file(zipEntryPath, resolved.content.value.buffer, {
+        date: this.toZipDate(resolved.content.mtime),
+      })
       usedEntryPaths.add(zipEntryPath.toLowerCase())
       reservedImportPaths.add(zipEntryPath.toLowerCase())
       if (resolved.source.kind === 'local') {
@@ -577,7 +601,7 @@ export class PackageRoCrateCommandContribution implements CommandContribution {
       }
     }
     rewriteEntityIdReferences(roCrate, localizedIds)
-    zip.file(metadataPath, JSON.stringify(roCrate, null, 2) + '\n')
+    zip.file(metadataPath, JSON.stringify(roCrate, null, 2) + '\n', { date: metadata?.date })
   }
 
   private localizeFileLocator(
@@ -674,7 +698,7 @@ export class PackageRoCrateCommandContribution implements CommandContribution {
   protected async readReferencedFile(
     rootUri: URI,
     sources: readonly RoCrateExportFileSource[],
-  ): Promise<{ content: Uint8Array; source: RoCrateExportFileSource } | undefined> {
+  ): Promise<{ content: FileContent; source: RoCrateExportFileSource } | undefined> {
     for (const source of sources) {
       try {
         const uri =
@@ -691,7 +715,7 @@ export class PackageRoCrateCommandContribution implements CommandContribution {
         }
 
         const content = await this.fileService.readFile(uri)
-        return { content: content.value.buffer, source }
+        return { content, source }
       } catch (error) {
         console.warn('Failed to read referenced RO-Crate file', source.value, error)
       }
@@ -777,7 +801,9 @@ export class PackageRoCrateCommandContribution implements CommandContribution {
     }
 
     const zip = new JSZip()
-    zip.file('ro-crate-metadata.json', metadataContent.value.buffer)
+    zip.file('ro-crate-metadata.json', metadataContent.value.buffer, {
+      date: this.toZipDate(metadataContent.mtime),
+    })
 
     await this.addOptionalFileToZip(zip, rootUri, 'ro-crate-preview.html')
     const shouldOmit = await this.createIgnoreMatcher(rootUri)
@@ -825,7 +851,7 @@ export class PackageRoCrateCommandContribution implements CommandContribution {
         return
       }
       const content = await this.fileService.readFile(uri)
-      zip.file(normalized, content.value.buffer)
+      zip.file(normalized, content.value.buffer, { date: this.toZipDate(content.mtime) })
     } catch {
       // File not present -> silently ignore
     }

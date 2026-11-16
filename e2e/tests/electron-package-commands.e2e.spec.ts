@@ -4,7 +4,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // ******************************************************************************************
 
-import { mkdir, readFile, realpath, stat, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, realpath, stat, utimes, writeFile } from 'node:fs/promises'
 import * as path from 'node:path'
 import { pathToFileURL } from 'node:url'
 
@@ -21,6 +21,8 @@ const packageFileName = 'e2e-normal-package.zip'
 test.use({ electronSaveDialogFileName: packageFileName })
 
 test.describe('Electron packages with external files', () => {
+  const winterMtime = new Date('2024-01-15T10:20:31Z')
+  const summerMtime = new Date('2024-07-15T10:20:33Z')
   const externalId = (workspacePath: string, directory: string) =>
     pathToFileURL(path.join(workspacePath, '..', directory, 'data.txt')).href
 
@@ -30,7 +32,9 @@ test.describe('Electron packages with external files', () => {
     for (const directory of ['external-a', 'external-b']) {
       const externalDirectory = path.join(testWorkspace.path, '..', directory)
       await mkdir(externalDirectory)
-      await writeFile(path.join(externalDirectory, 'data.txt'), directory)
+      const filePath = path.join(externalDirectory, 'data.txt')
+      await writeFile(filePath, directory)
+      await utimes(filePath, summerMtime, summerMtime)
       const id = externalId(testWorkspace.path, directory)
       crate['@graph'].push({
         '@id': id,
@@ -42,10 +46,16 @@ test.describe('Electron packages with external files', () => {
     }
     await mkdir(path.join(testWorkspace.path, 'imported_resources'))
     await writeFile(testWorkspace.metadataPath, JSON.stringify(crate))
+    const preview = path.join(testWorkspace.path, 'ro-crate-preview.html')
+    await writeFile(preview, '<p>Test preview</p>')
+    await utimes(preview, winterMtime, winterMtime)
+    await utimes(testWorkspace.metadataPath, summerMtime, summerMtime)
+    await utimes(path.join(testWorkspace.path, 'data.txt'), winterMtime, winterMtime)
   })
 
   for (const mode of ['Normal Package', 'Clean RO-Crate Package'] as const) {
-    test(`uses archive-relative external file IDs in ${mode}`, async ({
+    test(`preserves timestamps and uses archive-relative IDs in ${mode}`, async ({
+      appPage,
       electronRuntime,
       rockit,
       testWorkspace,
@@ -53,12 +63,18 @@ test.describe('Electron packages with external files', () => {
       const original = await readFile(testWorkspace.metadataPath, 'utf8')
       await rockit.shell.waitForReady()
       await rockit.editor.waitForVisible()
+      const cdp = await appPage.context().newCDPSession(appPage)
+      await cdp.send('Emulation.setTimezoneOverride', { timezoneId: 'Europe/Budapest' })
       await rockit.packageRoCrate.createPackage(mode, true)
 
       const outputPath = path.join(electronRuntime.paths.home, packageFileName)
       await expect.poll(() => stat(outputPath).then((entry) => entry.isFile()).catch(() => false))
         .toBe(true)
       const archive = await JSZip.loadAsync(await readFile(outputPath))
+      // JSZip reads DOS wall times into UTC Date components. DOS stores seconds in pairs.
+      expect(archive.file('data.txt')?.date.toISOString()).toBe('2024-01-15T11:20:30.000Z')
+      expect(archive.file('ro-crate-preview.html')?.date.toISOString()).toBe('2024-01-15T11:20:30.000Z')
+      expect(archive.file('ro-crate-metadata.json')?.date.toISOString()).toBe('2024-07-15T12:20:32.000Z')
       const exported = await archive.file('ro-crate-metadata.json')?.async('string')
       const { '@graph': graph } = JSON.parse(exported!)
       const paths = ['imported_resources_1/data.txt', 'imported_resources_1/data_1.txt']
@@ -67,6 +83,7 @@ test.describe('Electron packages with external files', () => {
       for (const [index, id] of paths.entries()) {
         expect(graph).toContainEqual(expect.objectContaining({ '@id': id, contentUrl: id }))
         expect(await archive.file(id)?.async('string')).toBe(index === 0 ? 'external-a' : 'external-b')
+        expect(archive.file(id)?.date.toISOString()).toBe('2024-07-15T12:20:32.000Z')
       }
       expect(exported).not.toContain('file://')
       expect(await readFile(testWorkspace.metadataPath, 'utf8')).toBe(original)
