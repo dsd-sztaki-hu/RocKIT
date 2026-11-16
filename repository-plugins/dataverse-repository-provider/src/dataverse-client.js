@@ -99,10 +99,9 @@ class DataverseClient {
     )
   }
 
-  downloadFile(fileId) {
-    return this.downloadBytes(
-      `${this.baseUrl}/api/access/datafile/${encodeURIComponent(fileId)}`,
-    )
+  downloadFile(fileId, { original = false } = {}) {
+    const url = `${this.baseUrl}/api/access/datafile/${encodeURIComponent(fileId)}`
+    return this.downloadBytes(original ? `${url}?format=original` : url)
   }
 
   downloadDatasetZip(persistentId) {
@@ -150,6 +149,13 @@ class DataverseClient {
       method: 'PUT',
       body: JSON.stringify(payload),
     })
+  }
+
+  updateDatasetLicense(datasetId, payload) {
+    return this.request(
+      `${this.baseUrl}/api/datasets/${encodeURIComponent(String(datasetId))}/license`,
+      { method: 'PUT', body: JSON.stringify(payload) },
+    )
   }
 
   uploadFile(persistentId, entryPath, content) {

@@ -788,7 +788,7 @@ export class DataRepositoryManagerWidget extends BaseWidget implements StatefulW
         id: 'crosswalkId',
         label: nls.localize('rockit/dataRepository/crosswalk', 'Metadata Crosswalk'),
         type: 'select',
-        defaultValue: crosswalks[0]?.id ?? noCrosswalkValue,
+        defaultValue: crosswalks.length === 1 ? crosswalks[0].id : noCrosswalkValue,
         helpText: nls.localize(
           'rockit/dataRepository/crosswalkHelp',
           'A metadata crosswalk translates RO-Crate metadata into the fields expected by the repository. The selected crosswalk is saved with this export and reused for later updates and synchronization.',
@@ -1021,7 +1021,11 @@ export class DataRepositoryManagerWidget extends BaseWidget implements StatefulW
       )
       const operationResult =
         result && typeof result === 'object'
-          ? (result as { cancelled?: boolean; openedWorkspace?: boolean })
+          ? (result as {
+              cancelled?: boolean
+              openedWorkspace?: boolean
+              landingPage?: string
+            })
           : undefined
       if (operationResult?.cancelled) {
         return
@@ -1030,14 +1034,21 @@ export class DataRepositoryManagerWidget extends BaseWidget implements StatefulW
         await this.roCrateLoader.refresh()
         await this.loadData()
       }
-      this.messageService.info(
-        nls.localize(
-          'rockit/dataRepository/pluginOperationCompleted',
-          '{0} completed the {1} operation.',
-          provider?.displayName ?? repository.providerId ?? repository.title,
-          operation,
-        ),
+      const message = nls.localize(
+        'rockit/dataRepository/pluginOperationCompleted',
+        '{0} completed the {1} operation.',
+        provider?.displayName ?? repository.providerId ?? repository.title,
+        operation,
       )
+      if (
+        repository.providerId === 'zenodo' &&
+        (operation === 'create' || operation === 'update') &&
+        typeof operationResult?.landingPage === 'string'
+      ) {
+        this.showTargetNotification(message, operationResult.landingPage, 10000)
+      } else {
+        void this.messageService.info(message)
+      }
     } catch (error) {
       console.error(`Repository plugin '${operation}' operation failed:`, error)
       this.messageService.error(
@@ -1268,13 +1279,19 @@ export class DataRepositoryManagerWidget extends BaseWidget implements StatefulW
         this.providerService,
       ).open()
       if (!selection) return
-      const defaults =
-        await this.nativeExportService.getDatasetCreationMetadataDefaults(crosswalks[0]?.id)
+      const fallbackCrosswalkIds = crosswalks
+        .filter((crosswalk) => crosswalk.builtIn && crosswalk.repositories?.includes('dataverse'))
+        .map((crosswalk) => crosswalk.id)
+      const loadDefaults = (crosswalkId: string | null) =>
+        this.nativeExportService.getDatasetCreationMetadataDefaults(crosswalkId, fallbackCrosswalkIds)
+      const defaultCrosswalkId = crosswalks.length === 1 ? crosswalks[0].id : undefined
+      const defaults = await loadDefaults(defaultCrosswalkId ?? null)
       const uploadOptions = await new NativeDataverseDatasetMetadataDialog(defaults, {
         requiredCitationFields: this.nativeExportService.requiredDatasetCreationFields(),
         subjectOptions: this.nativeExportService.datasetCreationSubjectOptions(),
         crosswalks,
-        defaultCrosswalkId: crosswalks[0]?.id,
+        defaultCrosswalkId,
+        loadDefaults,
       }).open()
       if (!uploadOptions) return
       const metadataBlockResult = await this.providerService.executeForRepository<
@@ -1473,7 +1490,7 @@ export class DataRepositoryManagerWidget extends BaseWidget implements StatefulW
         ),
       )
       if (!result) return
-      this.messageService.info(
+      void this.messageService.info(
         nls.localize(
           'rockit/dataRepository/dataverseSyncCompleted',
           'Dataverse sync completed for {0}. Downloaded {1} new file(s), replaced {2} changed file(s), and kept {3} unchanged file(s).',
@@ -1518,7 +1535,7 @@ export class DataRepositoryManagerWidget extends BaseWidget implements StatefulW
           },
         ),
       )
-      this.messageService.info(
+      void this.messageService.info(
         nls.localize(
           'rockit/dataRepository/arpSyncCompleted',
           'ARP sync completed for {0}. Downloaded {1} new file(s), replaced {2} changed file(s), and kept {3} local-only file(s).',

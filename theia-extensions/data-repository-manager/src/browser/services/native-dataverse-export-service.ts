@@ -60,6 +60,7 @@ export interface NativeDataverseDraftFileRecord {
   label: string
   persistentId?: string
   md5?: string
+  checksum?: { type: string; value: string }
   size?: number
 }
 
@@ -270,6 +271,7 @@ interface PreparedDataverseUpdateFile {
   entryPath: string
   sourceUri: string
   remoteFileId?: string
+  remoteChecksum?: NativeDataverseDraftFileRecord['checksum']
   lastModified?: number
   sourceSize?: number
 }
@@ -286,7 +288,10 @@ interface PreparedDataverseUpdateExport {
   changedFiles: PreparedDataverseUpdateFile[]
   removedFiles: Array<{ remoteFileId: string }>
   metadataFileId: string
+  remoteMetadataCrate: RoCrate
   nativeMetadataPayload?: Record<string, unknown>
+  nativeLicensePayload?: { name: string }
+  datasetId?: number
 }
 
 interface ActiveDataverseProviderCreate {
@@ -828,13 +833,17 @@ export class NativeDataverseExportService {
       if (!file.sourceUri) {
         throw new Error(`Cannot prepare Dataverse update source '${file.entryPath}'.`)
       }
+      const remoteFileId = replacement ? exportTarget.mapping[localId] : undefined
+      const remote = remoteFileId ? draftFilesById.get(remoteFileId) : undefined
+      const remoteChecksum = remote?.checksum ??
+        (remote?.md5 ? { type: 'MD5', value: remote.md5 } : undefined)
       return {
         localFileId: localId,
         entryPath: file.entryPath,
         sourceUri: file.sourceUri,
         lastModified: file.lastModified,
         sourceSize: file.sourceSize,
-        ...(replacement ? { remoteFileId: exportTarget.mapping[localId] } : {}),
+        ...(remoteFileId ? { remoteFileId, remoteChecksum } : {}),
       }
     }
     const enabledMetadataBlocks = this.datasetVersionMetadataBlockAliases(
@@ -846,6 +855,7 @@ export class NativeDataverseExportService {
       enabledMetadataBlocks,
       selectedCrosswalk,
     )
+    const nativeLicense = this.dataverseLicense(crate)
     const target = this.buildDataverseDatasetUrl(baseUrl, exportTarget.persistentId) ||
       this.buildPidTarget(exportTarget.persistentId) || exportTarget.persistentId
     const plan: PreparedDataverseUpdateExport = {
@@ -860,7 +870,14 @@ export class NativeDataverseExportService {
       changedFiles: changedIds.map(id => prepareFile(id, true)),
       removedFiles: removedRemoteFileIds.map(remoteFileId => ({ remoteFileId })),
       metadataFileId: inspection.metadataFileId,
+      remoteMetadataCrate: inspection.remoteMetadataCrate,
       ...(nativeMetadataPayload ? { nativeMetadataPayload } : {}),
+      ...(nativeLicense
+        ? { nativeLicensePayload: { name: nativeLicense.name } }
+        : {}),
+      ...(typeof inspection.datasetVersionData.datasetId === 'number'
+        ? { datasetId: inspection.datasetVersionData.datasetId }
+        : {}),
     }
     const operationId = this.randomId(32)
     const active: ActiveDataverseProviderUpdate = {
@@ -947,7 +964,7 @@ export class NativeDataverseExportService {
         persistentId: plan.persistentId,
         target,
         addedFileCount: plan.addedFiles.length,
-        replacedFileCount: plan.changedFiles.length,
+        replacedFileCount: result.fileResults.filter(file => file.kind === 'changed').length,
         removedFileCount: plan.removedFiles.length,
         mappingFileName: plan.mappingFileName,
       }
@@ -1275,28 +1292,35 @@ export class NativeDataverseExportService {
   }
 
   public async getDatasetCreationMetadataDefaults(
-    crosswalkId?: string,
+    crosswalkId?: string | null,
+    fallbackCrosswalkIds: readonly string[] = [],
   ): Promise<NativeDataverseDatasetMetadata> {
+    const defaults: NativeDataverseDatasetMetadata = {
+      title: '',
+      authorNames: [],
+      contactEmails: [],
+      descriptions: [],
+      subjects: [],
+    }
+    const crosswalkIds = new Set(crosswalkId === null
+      ? fallbackCrosswalkIds
+      : [crosswalkId, ...fallbackCrosswalkIds])
+    if (!crosswalkIds.size) return defaults
+
     const rootUri = this.getWorkspaceRoot()
     const crate = await this.readRoCrate(rootUri.resolve('ro-crate-metadata.json'))
-    const selectedCrosswalk = crosswalkId
-      ? await this.readSelectedCrosswalk(crosswalkId)
-      : undefined
-    if (crosswalkId && !selectedCrosswalk) {
-      return {
-        title: '',
-        authorNames: [],
-        contactEmails: [],
-        descriptions: [],
-        subjects: [],
-      }
+    const citationOnly = new Set(['citation'])
+    for (const id of crosswalkIds) {
+      const selectedCrosswalk = id ? await this.readSelectedCrosswalk(id) : undefined
+      const blocks = await this.metadataMappingService.buildMetadataBlocks(crate, citationOnly, selectedCrosswalk)
+      const mapped = this.datasetCreationMetadataFromCrosswalkBlocks(blocks)
+      defaults.title ||= mapped.title
+      if (!defaults.authorNames.length) defaults.authorNames = mapped.authorNames
+      if (!defaults.contactEmails.length) defaults.contactEmails = mapped.contactEmails
+      if (!defaults.descriptions.length) defaults.descriptions = mapped.descriptions
+      if (!defaults.subjects.length) defaults.subjects = mapped.subjects
     }
-    const blocks = await this.metadataMappingService.buildMetadataBlocks(
-      crate,
-      new Set(['citation']),
-      selectedCrosswalk,
-    )
-    return this.datasetCreationMetadataFromCrosswalkBlocks(blocks)
+    return defaults
   }
 
   public requiredDatasetCreationFields(): Set<string> {
@@ -1486,8 +1510,10 @@ export class NativeDataverseExportService {
       }
     }
 
+    const license = crate ? this.dataverseLicense(crate) : undefined
     return {
       datasetVersion: {
+        ...(license ? { license } : {}),
         metadataBlocks,
       },
     }
@@ -2726,6 +2752,44 @@ export class NativeDataverseExportService {
             !!entity && typeof entity === 'object' && !Array.isArray(entity),
         )
       : []
+  }
+
+  protected dataverseLicense(crate: RoCrate): { name: string; uri: string } | undefined {
+    const graph = this.readGraph(crate)
+    const root = graph.find((entity) => entity['@id'] === './')
+    if (!root) {
+      return undefined
+    }
+    const raw = Array.isArray(root.license) ? root.license[0] : root.license
+    const referencedId = raw && typeof raw === 'object' && !Array.isArray(raw)
+      ? this.readStrings((raw as RoCrateEntity)['@id'])[0]
+      : undefined
+    const licenseEntity = referencedId
+      ? graph.find((entity) => entity['@id'] === referencedId)
+      : undefined
+    const uri = this.firstMeaningfulString(
+      referencedId,
+      typeof raw === 'string' ? raw : undefined,
+      licenseEntity?.url,
+    )
+    if (!uri || !/^https?:\/\//i.test(uri)) {
+      return undefined
+    }
+    const normalized = uri
+      .replace(/^https?:\/\//i, '')
+      .replace(/\/+$/, '')
+      .toLowerCase()
+    const knownNames: Record<string, string> = {
+      'creativecommons.org/publicdomain/zero/1.0': 'CC0 1.0',
+      'creativecommons.org/licenses/by/4.0': 'CC BY 4.0',
+      'creativecommons.org/licenses/by-sa/4.0': 'CC BY-SA 4.0',
+      'creativecommons.org/licenses/by-nc/4.0': 'CC BY-NC 4.0',
+      'creativecommons.org/licenses/by-nc-sa/4.0': 'CC BY-NC-SA 4.0',
+      'creativecommons.org/licenses/by-nd/4.0': 'CC BY-ND 4.0',
+      'creativecommons.org/licenses/by-nc-nd/4.0': 'CC BY-NC-ND 4.0',
+    }
+    const name = this.firstMeaningfulString(licenseEntity?.name, knownNames[normalized])
+    return name ? { name, uri } : undefined
   }
 
   protected pruneUnreachableFileEntities(crate: RoCrate): void {
