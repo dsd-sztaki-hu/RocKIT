@@ -26,7 +26,11 @@ import { FileService } from '@theia/filesystem/lib/browser/file-service'
 import { FileDownloadService } from '@theia/filesystem/lib/common/download/file-download'
 import { WorkspaceService } from '@theia/workspace/lib/browser'
 import { minimatch, MinimatchOptions } from 'minimatch'
-import { collectRoCrateExportFileReferences } from 'rockit-common/lib/common/ro-crate-export-file-references'
+import {
+  collectRoCrateExportFileReferences,
+  isLocalFileReference,
+  rewriteEntityIdReferences,
+} from 'rockit-common/lib/common/ro-crate-export-file-references'
 import type { RoCrateExportFileSource } from 'rockit-common/lib/common/ro-crate-export-file-references'
 import {
   ROCKIT_IGNORE_DIR,
@@ -476,18 +480,27 @@ export class PackageRoCrateCommandContribution implements CommandContribution {
       includeWorkspaceSources?: boolean
       includeLocalSources?: boolean
     } = {},
-  ): Promise<number> {
-    const roCrate = options.crate ?? (await this.readMetadataCrate(rootUri))
+  ): Promise<void> {
+    const metadataPath = `${prefix}ro-crate-metadata.json`
+    const metadata = zip.file(metadataPath)
+    const roCrate = options.crate ?? (metadata &&
+      this.parseCrate(BinaryBuffer.wrap(await metadata.async('uint8array'))))
     if (!roCrate) {
-      return 0
+      return
     }
     const includeWorkspaceSources = options.includeWorkspaceSources !== false
     const includeLocalSources = options.includeLocalSources === true
     const usedEntryPaths = this.collectZipEntryPaths(zip)
-    const importedSourcePaths = new Map<string, string>()
+    const localizedIds = new Map<string, string>()
+    const graph = Array.isArray(roCrate['@graph']) ? roCrate['@graph'] : []
+    const reservedImportPaths = new Set(usedEntryPaths)
+    for (const entity of graph) {
+      if (typeof entity?.['@id'] === 'string') {
+        reservedImportPaths.add(`${prefix}${entity['@id']}`.toLowerCase())
+      }
+    }
     let importedResourcesPrefix: string | undefined
 
-    let added = 0
     for (const reference of collectRoCrateExportFileReferences(roCrate)) {
       if (
         shouldOmit(reference.entryPath, false) &&
@@ -505,7 +518,13 @@ export class PackageRoCrateCommandContribution implements CommandContribution {
         continue
       }
 
-      const resolved = await this.readReferencedFile(rootUri, sources)
+      const localIdSource = sources.find((source) =>
+        source.kind === 'local' && source.value === reference.entityId,
+      )
+      const orderedSources = localIdSource
+        ? [localIdSource, ...sources.filter((source) => source !== localIdSource)]
+        : sources
+      const resolved = await this.readReferencedFile(rootUri, orderedSources)
       if (!resolved) {
         console.warn(
           'Skipping unresolved file referenced in RO-Crate metadata',
@@ -517,12 +536,6 @@ export class PackageRoCrateCommandContribution implements CommandContribution {
 
       let zipEntryPath = `${prefix}${reference.entryPath}`
       if (resolved.source.kind === 'local') {
-        const sourceKey = this.normalizeImportedSourceKey(resolved.source.value)
-        const existingImportedPath = importedSourcePaths.get(sourceKey)
-        if (existingImportedPath) {
-          continue
-        }
-
         importedResourcesPrefix ??= await this.resolveImportedResourcesPrefix(
           zip,
           rootUri,
@@ -532,9 +545,8 @@ export class PackageRoCrateCommandContribution implements CommandContribution {
           importedResourcesPrefix,
           reference,
           resolved.source,
-          usedEntryPaths,
+          reservedImportPaths,
         )
-        importedSourcePaths.set(sourceKey, zipEntryPath)
       }
 
       if (usedEntryPaths.has(zipEntryPath.toLowerCase()) || zip.file(zipEntryPath)) {
@@ -543,10 +555,47 @@ export class PackageRoCrateCommandContribution implements CommandContribution {
 
       zip.file(zipEntryPath, resolved.content)
       usedEntryPaths.add(zipEntryPath.toLowerCase())
-      added += 1
+      reservedImportPaths.add(zipEntryPath.toLowerCase())
+      if (resolved.source.kind === 'local') {
+        // Each metadata file resolves IDs relative to its own folder in a multi-root ZIP.
+        localizedIds.set(reference.entityId, zipEntryPath.slice(prefix.length))
+      }
     }
 
-    return added
+    if (localizedIds.size === 0) {
+      return
+    }
+
+    for (const entity of graph) {
+      const importedPath = localizedIds.get(entity?.['@id'])
+      if (importedPath) {
+        for (const property of ['contentUrl', 'url', 'sameAs']) {
+          if (property in entity) {
+            entity[property] = this.localizeFileLocator(entity[property], importedPath, localizedIds)
+          }
+        }
+      }
+    }
+    rewriteEntityIdReferences(roCrate, localizedIds)
+    zip.file(metadataPath, JSON.stringify(roCrate, null, 2) + '\n')
+  }
+
+  private localizeFileLocator(
+    value: unknown,
+    importedPath: string,
+    localizedIds: ReadonlyMap<string, string>,
+  ): unknown {
+    if (typeof value === 'string' && isLocalFileReference(value)) {
+      return localizedIds.get(value) ?? importedPath
+    }
+    if (Array.isArray(value)) {
+      return value.map((item) => this.localizeFileLocator(item, importedPath, localizedIds))
+    }
+    if (value && typeof value === 'object' && '@id' in value &&
+        typeof value['@id'] === 'string' && isLocalFileReference(value['@id'])) {
+      return { ...value, '@id': localizedIds.get(value['@id']) ?? importedPath }
+    }
+    return value
   }
 
   protected collectZipEntryPaths(zip: JSZip): Set<string> {
@@ -619,20 +668,6 @@ export class PackageRoCrateCommandContribution implements CommandContribution {
     return {
       baseName: fileName.slice(0, lastDot),
       extension: fileName.slice(lastDot),
-    }
-  }
-
-  protected normalizeImportedSourceKey(value: string): string {
-    return value.trim().replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()
-  }
-
-  protected async readMetadataCrate(rootUri: URI): Promise<Record<string, any> | undefined> {
-    const metadataUri = rootUri.resolve('ro-crate-metadata.json')
-    try {
-      const metadataContent = await this.fileService.readFile(metadataUri)
-      return this.parseCrate(metadataContent.value)
-    } catch {
-      return undefined
     }
   }
 
