@@ -1,0 +1,140 @@
+{
+  "name": "google-drive-storage-provider",
+  "displayName": "RocKIT Google Drive Storage Provider",
+  "description": "Google Drive remote-storage provider for RocKIT.",
+  "version": "1.0.0",
+  "publisher": "SZTAKI-DSD",
+  "license": "Apache-2.0",
+  "private": true,
+  "homepage": "https://dsd-sztaki-hu.github.io/RocKIT/",
+  "author": {
+    "name": "SZTAKI, Department of Distributed Systems",
+    "url": "https://dsd.sztaki.hu"
+  },
+  "bugs": {
+    "url": "https://github.com/dsd-sztaki-hu/RocKIT/issues",
+    "email": "rockit@dsd.sztaki.hu"
+  },
+  "keywords": [
+    "google-drive",
+    "remote-storage",
+    "ro-crate",
+    "research-data",
+    "rockit"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/dsd-sztaki-hu/RocKIT.git",
+    "directory": "storage-plugins/google-drive-storage-provider"
+  },
+  "files": [
+    "extension.js",
+    "src/**",
+    "README.md",
+    "PRODUCTION-OAUTH.md"
+  ],
+  "engines": {
+    "vscode": "^1.95.0"
+  },
+  "extensionKind": [
+    "workspace"
+  ],
+  "categories": [
+    "Other"
+  ],
+  "activationEvents": [
+    "onStartupFinished",
+    "onFileSystem:gdrive",
+    "onCommand:rockit.googleDrive.connect",
+    "onCommand:rockit.googleDrive.disconnect",
+    "onCommand:rockit.googleDrive.getConnectionStatus",
+    "onCommand:rockit.googleDrive.selectRoot",
+    "onCommand:rockit.googleDrive.resolveResource",
+    "onCommand:rockit.googleDrive.getChanges",
+    "onCommand:rockit.googleDrive.refresh",
+    "onCommand:rockit.googleDrive.writeFile",
+    "onCommand:data-sources.open.google-drive-folder",
+    "onCommand:data-sources.add.google-drive-folder",
+    "onCommand:data-sources.google-drive.switch-account",
+    "onCommand:data-sources.google-drive.disconnect",
+    "onCommand:data-sources.google-drive.reconnect",
+    "onCommand:data-sources.google-drive.refresh",
+    "onCommand:rockit.googleDrive.menu.openRoot",
+    "onCommand:rockit.googleDrive.menu.addRoot"
+  ],
+  "contributes": {
+    "commands": [
+      {
+        "command": "data-sources.open.google-drive-folder",
+        "title": "Open Google Drive Folder as RO-Crate…",
+        "category": "Google Drive"
+      },
+      {
+        "command": "data-sources.add.google-drive-folder",
+        "title": "Add Google Drive Folder as Data Source…",
+        "category": "Google Drive"
+      },
+      {
+        "command": "data-sources.google-drive.switch-account",
+        "title": "Switch Google Account…",
+        "category": "Google Drive"
+      },
+      {
+        "command": "data-sources.google-drive.disconnect",
+        "title": "Disconnect",
+        "category": "Google Drive"
+      },
+      {
+        "command": "data-sources.google-drive.reconnect",
+        "title": "Reconnect",
+        "category": "Google Drive"
+      },
+      {
+        "command": "data-sources.google-drive.refresh",
+        "title": "Refresh Now",
+        "category": "Google Drive"
+      },
+      {
+        "command": "rockit.googleDrive.menu.openRoot",
+        "title": "Google Drive…"
+      },
+      {
+        "command": "rockit.googleDrive.menu.addRoot",
+        "title": "Google Drive…"
+      }
+    ],
+    "menus": {
+      "rockit.remoteStorage.openFromRemote": [
+        {
+          "command": "rockit.googleDrive.menu.openRoot",
+          "group": "navigation@10"
+        }
+      ],
+      "rockit.dataSources.add": [
+        {
+          "command": "rockit.googleDrive.menu.addRoot",
+          "group": "navigation@10"
+        }
+      ],
+      "commandPalette": [
+        {
+          "command": "rockit.googleDrive.menu.openRoot",
+          "when": "false"
+        },
+        {
+          "command": "rockit.googleDrive.menu.addRoot",
+          "when": "false"
+        }
+      ]
+    }
+  },
+  "main": "./extension.js",
+  "scripts": {
+    "build": "node scripts/generate-oauth-build-metadata.js",
+    "package:vsix": "yarn run build && vsce package --no-dependencies --skip-license",
+    "test": "jest --runInBand"
+  },
+  "devDependencies": {
+    "jest": "^29.5.0"
+  }
+}

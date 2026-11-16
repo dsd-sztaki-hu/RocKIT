@@ -29,6 +29,13 @@ export const AddDataSourceCommand: Command = {
   label: nls.localize('rockit/fileExplorer/addDataSource', 'Add New Data Source'),
 }
 
+export const AddLocalDataSourceCommand: Command = {
+  id: 'data-sources.add.local-folder',
+  label: nls.localize('rockit/dataSources/addLocalFolderDataSource', 'Local Folder…'),
+}
+
+export const AddDataSourceMenu = ['rockit.dataSources.add']
+
 interface DataSourceTypePick extends QuickPickItem {
   sourceType: DataSourceTypeRegistration
 }
@@ -63,13 +70,24 @@ export class DataSourcesContribution implements CommandContribution, MenuContrib
     registry.registerCommand(AddDataSourceCommand, {
       execute: () => this.addDataSource(),
     })
+    registry.registerCommand(AddLocalDataSourceCommand, {
+      execute: () => this.addLocalDataSource(),
+    })
   }
 
   registerMenus(menus: MenuModelRegistry): void {
-    menus.registerMenuAction(CommonMenus.FILE, {
-      commandId: AddDataSourceCommand.id,
-      label: AddDataSourceCommand.label,
-      order: '7.5',
+    menus.registerSubmenu(
+      AddDataSourceMenu,
+      nls.localize('rockit/dataSources/addDataSourceMenu', 'Add Data Source'),
+    )
+    menus.linkCompoundMenuNode({
+      newParentPath: CommonMenus.FILE,
+      submenuPath: AddDataSourceMenu,
+      order: 'a10',
+    })
+    menus.registerMenuAction(AddDataSourceMenu, {
+      commandId: AddLocalDataSourceCommand.id,
+      order: '0',
     })
   }
 

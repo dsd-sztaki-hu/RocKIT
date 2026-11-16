@@ -34,11 +34,14 @@ const getCanonicalRoot = root => {
 };
 
 const canonicalRoot = getCanonicalRoot(resolvedRoot);
+const isProduction = process.argv.includes('--production');
 
 const env = {
     ...process.env,
     INIT_CWD: canonicalRoot,
-    PWD: canonicalRoot
+    PWD: canonicalRoot,
+    ROCKIT_BUILD_MODE: isProduction ? 'production' : 'development',
+    ROCKIT_GOOGLE_OAUTH_BUILD: isProduction ? 'production' : 'development'
 };
 
 const isRebuild = process.argv.includes('--rebuild');
@@ -73,6 +76,28 @@ const runYarn = args => {
     });
 };
 
+const prepareProductionOAuth = () => {
+    if (!isProduction) {
+        return;
+    }
+    const generator = path.join(
+        canonicalRoot,
+        'storage-plugins',
+        'google-drive-storage-provider',
+        'scripts',
+        'generate-oauth-build-metadata.js'
+    );
+    const result = spawnSync(process.execPath, [generator], {
+        cwd: canonicalRoot,
+        env,
+        stdio: 'inherit'
+    });
+    if (result.error || result.status !== 0) {
+        console.error(result.error?.message || 'Production Google Drive OAuth configuration is invalid.');
+        process.exit(result.status ?? 1);
+    }
+};
+
 const rebuildWindowsNativeModules = () => {
     const nodeGyp = path.join(canonicalRoot, 'node_modules', 'node-gyp', 'bin', 'node-gyp.js');
     const nativeModules = [
@@ -97,6 +122,8 @@ const rebuildWindowsNativeModules = () => {
 };
 
 // This must run before clean removes Electron and the MCP server from disk.
+prepareProductionOAuth();
+
 if (isRebuild) {
     try {
         stopWorkspaceMcpProcesses(canonicalRoot);

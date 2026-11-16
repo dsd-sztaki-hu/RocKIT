@@ -92,7 +92,7 @@ const hungarian = remoteCatalog.rockit?.remoteStorage ?? {}
 
 describe('Remote storage localization', () => {
   test('owns every English and Hungarian remote-storage string', () => {
-    expect(localizedByKey.size).toBeGreaterThan(150)
+    expect(localizedByKey.size).toBeGreaterThan(90)
     for (const { key, english, file } of localizedByKey.values()) {
       expect({ key, file, english }).toEqual({
         key,
@@ -128,6 +128,8 @@ describe('Remote storage localization', () => {
       }
     }
     expect(Object.keys(sharedCatalog.rockit?.dataSources ?? {}).sort()).toEqual([
+      'addDataSourceMenu',
+      'addLocalFolderDataSource',
       'chooseDataSourceType',
       'localFolderDataSource',
       'localFolderDataSourceDescription',

@@ -8,8 +8,7 @@
 export const REMOTE_STORAGE_EXTENSION_ID = 'remote-storage'
 
 export * from './data-sources-preferences'
-export * from './google-drive-oauth-protocol'
-export * from './google-drive-workspace-uri'
 export * from './remote-resource-identity'
 export * from './remote-ro-crate-merge'
+export * from './remote-storage-provider-protocol'
 export * from './remote-storage-save'

@@ -8,91 +8,61 @@ import {
   ApplicationShell,
   bindViewContribution,
   FrontendApplicationContribution,
-  WebSocketConnectionProvider,
   WidgetFactory,
 } from '@theia/core/lib/browser'
-import { WindowService } from '@theia/core/lib/browser/window/window-service'
-import {
-  CommandContribution,
-  environment,
-  MenuContribution,
-  nls,
-} from '@theia/core/lib/common'
+import { CommandContribution, MenuContribution, nls } from '@theia/core/lib/common'
 import { ContainerModule } from '@theia/core/shared/inversify'
-import { FileServiceContribution } from '@theia/filesystem/lib/browser/file-service'
-import {
-  WorkspaceOpenHandlerContribution,
-  WorkspaceService,
-} from '@theia/workspace/lib/browser/workspace-service'
+import { WorkspaceService } from '@theia/workspace/lib/browser/workspace-service'
 import { AppStateService } from 'app-state/lib/browser/state/app-state-service'
 import { RoCrateLoaderContribution } from 'app-state/lib/browser/state/ro-crate-loader'
 import { bindDataSourcesPreferences } from '../common/data-sources-preferences'
-import {
-  GOOGLE_DRIVE_OAUTH_PATH,
-  GoogleDriveOAuthClient,
-  GoogleDriveOAuthServer,
-} from '../common/google-drive-oauth-protocol'
-import { GoogleDriveAuthService } from './google-drive-auth-service'
-import { GoogleDriveConnectionStatusService } from './google-drive-connection-status-service'
-import { GoogleDriveDataSourceContribution } from './google-drive-data-source-contribution'
-import {
-  GoogleDriveFileServiceContribution,
-  GoogleDriveFileSystemProvider,
-} from './google-drive-file-system-provider'
-import { GoogleDriveRemoteChangeMonitor } from './google-drive-remote-change-monitor'
-import { GoogleDriveRemoteReloadService } from './google-drive-remote-reload-service'
-import { GoogleDriveRemoteWorkspaceProvider } from './google-drive-remote-workspace-provider'
-import { GoogleDriveStatusBarContribution } from './google-drive-status-bar-contribution'
 import { RemoteChangesContribution } from './remote-changes-contribution'
 import { RemoteChangesReviewService } from './remote-changes-review-service'
 import { RemoteChangesView } from './remote-changes-view'
 import { RemoteChangesWidget } from './remote-changes-widget'
+import { RemoteStorageChangeMonitor } from './remote-storage-change-monitor'
+import { RemoteStorageMergeService } from './remote-storage-merge-service'
+import { RemoteStorageMergeServiceImpl } from './remote-storage-merge-service-impl'
+import { RemoteStorageProviderCommandBridge } from './remote-storage-provider-command-bridge'
+import { RemoteStorageProviderRegistry } from './remote-storage-provider-registry'
+import { RemoteStorageProviderUiContribution } from './remote-storage-provider-ui-contribution'
+import { RemoteStorageReloadService } from './remote-storage-reload-service'
+import { RemoteStorageRevisionContribution } from './remote-storage-revision-contribution'
+import { RemoteStorageRevisionService } from './remote-storage-revision-service'
 import {
   RemoteStorageSaveCoordinator,
   RemoteStorageSaveCoordinatorImpl,
 } from './remote-storage-save-coordinator'
+import { RemoteStorageStatusBarContribution } from './remote-storage-status-bar-contribution'
 import { RemoteStorageWorkspaceService } from './remote-storage-workspace-service'
 import { RemoteWorkspaceProviderRegistry } from './remote-workspace-provider-registry'
 
-import '../../src/browser/style/google-drive-changes.css'
+import '../../src/browser/style/remote-changes.css'
 
 export default new ContainerModule((bind, _unbind, _isBound, rebind) => {
   bindDataSourcesPreferences(bind)
-  bind(RemoteWorkspaceProviderRegistry)
-    .toDynamicValue(() => {
-      const registry = new RemoteWorkspaceProviderRegistry()
-      registry.register(GoogleDriveRemoteWorkspaceProvider)
-      return registry
-    })
-    .inSingletonScope()
+  bind(RemoteStorageProviderRegistry).toSelf().inSingletonScope()
+  bind(RemoteStorageProviderCommandBridge).toSelf().inSingletonScope()
+  bind(CommandContribution).toService(RemoteStorageProviderCommandBridge)
+  bind(RemoteStorageProviderUiContribution).toSelf().inSingletonScope()
+  bind(FrontendApplicationContribution).toService(RemoteStorageProviderUiContribution)
+  bind(CommandContribution).toService(RemoteStorageProviderUiContribution)
+  bind(MenuContribution).toService(RemoteStorageProviderUiContribution)
+  bind(RemoteStorageStatusBarContribution).toSelf().inSingletonScope()
+  bind(FrontendApplicationContribution).toService(RemoteStorageStatusBarContribution)
+  bind(CommandContribution).toService(RemoteStorageStatusBarContribution)
+  bind(RemoteWorkspaceProviderRegistry).toSelf().inSingletonScope()
   bind(RemoteStorageSaveCoordinator)
     .to(RemoteStorageSaveCoordinatorImpl)
     .inSingletonScope()
+  bind(RemoteStorageRevisionService).toSelf().inSingletonScope()
+  bind(RemoteStorageRevisionContribution).toSelf().inSingletonScope()
+  bind(FrontendApplicationContribution).toService(RemoteStorageRevisionContribution)
   rebind(WorkspaceService).to(RemoteStorageWorkspaceService).inSingletonScope()
-  bind(RemoteStorageWorkspaceService).toService(WorkspaceService)
-  bind(WorkspaceOpenHandlerContribution).toService(RemoteStorageWorkspaceService)
 
-  bind(GoogleDriveOAuthServer)
-    .toDynamicValue((context) => {
-      const windowService = context.container.get<WindowService>(WindowService)
-      const client: GoogleDriveOAuthClient = {
-        authorizationReady: async () => {
-          if (environment.electron.is()) {
-            await windowService.focus()
-          } else {
-            window.focus()
-          }
-        },
-      }
-      return context.container
-        .get(WebSocketConnectionProvider)
-        .createProxy<GoogleDriveOAuthServer>(GOOGLE_DRIVE_OAUTH_PATH, client)
-    })
-    .inSingletonScope()
-  bind(GoogleDriveConnectionStatusService).toSelf().inSingletonScope()
-  bind(GoogleDriveAuthService).toSelf().inSingletonScope()
-  bind(GoogleDriveFileSystemProvider).toSelf().inSingletonScope()
-  bind(GoogleDriveRemoteChangeMonitor).toSelf().inSingletonScope()
+  bind(RemoteStorageMergeService).to(RemoteStorageMergeServiceImpl).inSingletonScope()
+  bind(RemoteStorageChangeMonitor).toSelf().inSingletonScope()
+  bind(FrontendApplicationContribution).toService(RemoteStorageChangeMonitor)
   bindViewContribution(bind, RemoteChangesContribution)
   bind(RemoteChangesView).toService(RemoteChangesContribution)
   bind(RemoteChangesReviewService).toSelf().inSingletonScope()
@@ -103,7 +73,7 @@ export default new ContainerModule((bind, _unbind, _isBound, rebind) => {
       createWidget: () => context.container.get(RemoteChangesWidget),
     }))
     .inSingletonScope()
-  bind(GoogleDriveRemoteReloadService)
+  bind(RemoteStorageReloadService)
     .toDynamicValue((context) => {
       const refreshEditors = (crate: Record<string, unknown>) => {
         const shell = context.container.get(ApplicationShell)
@@ -122,8 +92,8 @@ export default new ContainerModule((bind, _unbind, _isBound, rebind) => {
           if (!loaded || !appState.roCrate || appState.isROCrateInvalid) {
             throw new Error(
               nls.localize(
-                'rockit/remoteStorage/googleDriveConflictReloadFailed',
-                'The newer Google Drive metadata could not be loaded.',
+                'rockit/remoteStorage/conflictReloadFailed',
+                'The newer remote metadata could not be loaded.',
               ),
             )
           }
@@ -144,8 +114,8 @@ export default new ContainerModule((bind, _unbind, _isBound, rebind) => {
           if (!applied || !appState.roCrate) {
             throw new Error(
               nls.localize(
-                'rockit/remoteStorage/googleDriveMergePreviewChanged',
-                'The open crate changed during the merge. Refresh Google Drive and try again.',
+                'rockit/remoteStorage/mergePreviewChanged',
+                'The open crate changed during the merge. Refresh remote storage and try again.',
               ),
             )
           }
@@ -154,14 +124,4 @@ export default new ContainerModule((bind, _unbind, _isBound, rebind) => {
       }
     })
     .inSingletonScope()
-  bind(GoogleDriveFileServiceContribution).toSelf().inSingletonScope()
-  bind(FileServiceContribution).toService(GoogleDriveFileServiceContribution)
-
-  bind(GoogleDriveDataSourceContribution).toSelf().inSingletonScope()
-  bind(CommandContribution).toService(GoogleDriveDataSourceContribution)
-  bind(MenuContribution).toService(GoogleDriveDataSourceContribution)
-
-  bind(GoogleDriveStatusBarContribution).toSelf().inSingletonScope()
-  bind(FrontendApplicationContribution).toService(GoogleDriveStatusBarContribution)
-  bind(CommandContribution).toService(GoogleDriveStatusBarContribution)
 })

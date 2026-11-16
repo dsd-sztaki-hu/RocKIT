@@ -55,18 +55,37 @@ Repository tests are included in `yarn test:unit` and can also be run separately
     yarn --cwd repository-plugins/dataverse-repository-provider test
     yarn --cwd repository-plugins/zenodo-repository-provider test
 
-Package all repository providers as locally installable VSIX files with:
+Package all bundled repository and remote-storage providers as locally
+installable VSIX files with:
 
-    yarn package:repository-plugins
+    yarn package:bundled-plugins
 
-The packages are written to `dist/repository-plugins`. In RocKIT, open the
-Extensions view, choose **Views > Install from VSIX...**, and select the desired
-file. The provider activates after RocKIT reloads the extension host. Repository
-providers listed in `rockitBundledPlugins` are also staged as built-in
-extensions by `yarn download:plugins` and included in packaged RocKIT builds.
-Both `yarn build:electron` and `yarn rebuild:electron` regenerate these VSIX
-files. A successful package replaces the same-version file and removes older
-versions of that provider from the output directory.
+Repository packages are written to `dist/repository-plugins`; remote-storage
+packages are written to `dist/storage-plugins`. In RocKIT, open the Extensions
+view, choose **Views > Install from VSIX...**, and select the desired file. The
+provider activates after RocKIT reloads the extension host. Providers listed in
+`rockitBundledPlugins` are also staged as built-in extensions by
+`yarn download:plugins` and included in packaged RocKIT builds. Both
+`yarn build:electron` and `yarn rebuild:electron` regenerate these VSIX files. A
+successful package replaces the same-version file and removes older versions of
+that provider from its output directory. `yarn package:repository-plugins`
+remains as a compatibility alias for the generic packaging command.
+
+The standard Electron and plugin commands select development OAuth metadata.
+The current development credential also requires
+`ROCKIT_GOOGLE_OAUTH_CLIENT_SECRET` in the repository `.env`; it is read only at
+runtime and is never copied into the plugin or VSIX.
+Production release jobs must provide the public Google Desktop client ID and use
+the production commands:
+
+    ROCKIT_GOOGLE_OAUTH_PRODUCTION_CLIENT_ID=<desktop-client-id> yarn build:electron:production
+    ROCKIT_GOOGLE_OAUTH_PRODUCTION_CLIENT_ID=<desktop-client-id> yarn package:bundled-plugins:production
+
+These commands package the public client ID and its diagnostic fingerprint, but
+never a client secret. The production Desktop client must support the PKCE
+public-client exchange without the development compatibility secret. The Google
+Cloud project and verification checklist is in
+`storage-plugins/google-drive-storage-provider/PRODUCTION-OAUTH.md`.
 
 Electron E2E tests use Playwright and require a built application:
 

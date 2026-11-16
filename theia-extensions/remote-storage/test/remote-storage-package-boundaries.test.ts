@@ -151,4 +151,38 @@ describe('remote-storage package boundaries', () => {
     expect(readManifest('browser-app').dependencies?.['remote-storage']).toBe('1.0.0')
     expect(readManifest('electron-app').dependencies?.['remote-storage']).toBe('1.0.0')
   })
+
+  test('keeps vendor transports and OAuth configuration out of core', () => {
+    const core = sourceText('theia-extensions/remote-storage/src')
+    expect(core).not.toMatch(
+      /(?:from|import\s*(?:\(|)|require\s*\()\s*['"][^'"]*google-drive/i,
+    )
+    expect(core).not.toMatch(
+      /ROCKIT_GOOGLE_OAUTH_(?:CLIENT_SECRET|BROWSER_CLIENT_SECRET)|GOOGLE_DRIVE_OAUTH_CLIENT_IDS/,
+    )
+    expect(
+      existsSync(
+        path.join(
+          repositoryRoot,
+          'theia-extensions/remote-storage/src/common/google-drive-oauth-protocol.ts',
+        ),
+      ),
+    ).toBe(false)
+    expect(
+      existsSync(
+        path.join(
+          repositoryRoot,
+          'theia-extensions/remote-storage/src/node/google-drive-oauth-server.ts',
+        ),
+      ),
+    ).toBe(false)
+    expect(
+      existsSync(
+        path.join(
+          repositoryRoot,
+          'theia-extensions/remote-storage/src/browser/google-drive-file-system-provider.ts',
+        ),
+      ),
+    ).toBe(false)
+  })
 })

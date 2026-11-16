@@ -76,9 +76,10 @@
   "scripts": {
     "bundle": "yarn run stage:rocrate-mcp-standalone && yarn run rebuild && theia build --mode development",
     "fetch:darwin-native": "node ../scripts/fetch-darwin-native.js",
+    "stage:plugins:production": "node ../scripts/stage-local-vscode-plugins.js --production",
     "stage:rocrate-mcp-standalone": "yarn workspace @arpproject/rocrate-mcp-server build:standalone",
-    "dist:mac:arm64": "yarn run fetch:darwin-native arm64 && electron-builder --mac dmg --arm64",
-    "dist:mac:x64": "yarn run fetch:darwin-native x64 && electron-builder --mac dmg --x64",
+    "dist:mac:arm64": "yarn run stage:plugins:production && yarn run fetch:darwin-native arm64 && electron-builder --mac dmg --arm64",
+    "dist:mac:x64": "yarn run stage:plugins:production && yarn run fetch:darwin-native x64 && electron-builder --mac dmg --x64",
     "dist:mac": "yarn run dist:mac:x64 && yarn run dist:mac:arm64",
     "rebuild": "node ../scripts/ensure-electron-runtime.js && theia rebuild:electron --cacheRoot ..",
     "prestart": "node ../scripts/ensure-electron-runtime.js",

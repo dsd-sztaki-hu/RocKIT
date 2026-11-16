@@ -49,6 +49,6 @@ yarn --cwd repository-plugins/zenodo-repository-provider test
 
 Repository providers that ship with RocKIT are listed in the root
 `rockitBundledPlugins` configuration. `yarn download:plugins` stages them as
-built-in extensions. Run `yarn package:repository-plugins` at the repository
-root to additionally create distributable packages in
+built-in extensions. Run `yarn package:bundled-plugins` at the repository root
+to additionally create distributable packages in
 `dist/repository-plugins`.

@@ -81,6 +81,7 @@ interface ElectronFixtures {
 
 interface ElectronOptions {
   electronExternalChangeAction: '' | 'auto' | 'off' | 'prompt'
+  electronExcludedPluginIds: string[]
   electronOpenDialogDirectoryName: string
   electronSaveDialogFileName: string
   rockitRuntimeFixtureName: string
@@ -388,6 +389,7 @@ const prepareRuntimePaths = async (
   sessionNumber: number,
   fixtureName: string,
   externalChangeAction: ElectronOptions['electronExternalChangeAction'],
+  excludedPluginIds: readonly string[],
 ): Promise<ElectronRuntimePaths> => {
   const sessionRoot = path.join(runtimeRoot, `session-${sessionNumber}`)
   const paths: ElectronRuntimePaths = {
@@ -408,14 +410,29 @@ const prepareRuntimePaths = async (
   // can retain incompatible plugins after switching branches.
   const packageJson = JSON.parse(
     await readFile(path.join(repositoryRoot, 'package.json'), 'utf8'),
-  ) as { theiaPlugins: Record<string, string>; theiaPluginsDir: string }
-  await Promise.all(Object.keys(packageJson.theiaPlugins).map(async (pluginId) => {
-    const source = path.join(repositoryRoot, packageJson.theiaPluginsDir, pluginId)
-    if (!(await stat(source).catch(() => undefined))?.isDirectory()) {
-      throw new Error(`Missing E2E plugin ${pluginId}. Run yarn download:plugins first.`)
-    }
-    await cp(source, path.join(paths.plugins, pluginId), { recursive: true })
-  }))
+  ) as {
+    rockitBundledPlugins?: Record<string, string>
+    theiaPlugins: Record<string, string>
+    theiaPluginsDir: string
+  }
+  const excludedPlugins = new Set(excludedPluginIds)
+  const declaredPluginIds = new Set(
+    [
+      ...Object.keys(packageJson.theiaPlugins),
+      ...Object.keys(packageJson.rockitBundledPlugins || {}),
+    ].filter((pluginId) => !excludedPlugins.has(pluginId)),
+  )
+  await Promise.all(
+    [...declaredPluginIds].map(async (pluginId) => {
+      const source = path.join(repositoryRoot, packageJson.theiaPluginsDir, pluginId)
+      if (!(await stat(source).catch(() => undefined))?.isDirectory()) {
+        throw new Error(
+          `Missing E2E plugin ${pluginId}. Run yarn download:plugins first.`,
+        )
+      }
+      await cp(source, path.join(paths.plugins, pluginId), { recursive: true })
+    }),
+  )
 
   if (process.platform === 'win32') {
     // Electron needs these redirected system folders during early startup,
@@ -610,6 +627,7 @@ const attachVideos = async (videos: Video[], testInfo: TestInfo): Promise<void> 
 
 export const test = workspaceTest.extend<ElectronOptions & ElectronFixtures>({
   electronExternalChangeAction: ['', { option: true }],
+  electronExcludedPluginIds: [[], { option: true }],
   electronOpenDialogDirectoryName: ['', { option: true }],
   electronSaveDialogFileName: ['', { option: true }],
   rockitRuntimeFixtureName: ['', { option: true }],
@@ -617,6 +635,7 @@ export const test = workspaceTest.extend<ElectronOptions & ElectronFixtures>({
   electronRuntime: async (
     {
       electronExternalChangeAction,
+      electronExcludedPluginIds,
       electronOpenDialogDirectoryName,
       electronSaveDialogFileName,
       rockitRuntimeFixtureName,
@@ -672,6 +691,7 @@ export const test = workspaceTest.extend<ElectronOptions & ElectronFixtures>({
           sessionNumber,
           rockitRuntimeFixtureName,
           electronExternalChangeAction,
+          electronExcludedPluginIds,
         ))
       return launchElectronSession({
         artifactDirectory: testInfo.outputPath('electron', `session-${sessionNumber}`),

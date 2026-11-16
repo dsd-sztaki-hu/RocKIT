@@ -11,9 +11,24 @@ const path = require('node:path')
 const { spawnSync } = require('node:child_process')
 
 const repositoryRoot = path.resolve(__dirname, '..')
-const rootManifest = JSON.parse(fs.readFileSync(path.join(repositoryRoot, 'package.json'), 'utf8'))
-const pluginsRoot = path.resolve(repositoryRoot, rootManifest.theiaPluginsDir || 'plugins')
+const rootManifest = JSON.parse(
+  fs.readFileSync(path.join(repositoryRoot, 'package.json'), 'utf8'),
+)
+const pluginsRoot = path.resolve(
+  repositoryRoot,
+  rootManifest.theiaPluginsDir || 'plugins',
+)
 const bundledPlugins = rootManifest.rockitBundledPlugins || {}
+const buildMode = process.argv.includes('--production')
+  ? 'production'
+  : process.argv.includes('--development')
+    ? 'development'
+    : process.env.ROCKIT_BUILD_MODE || 'development'
+const buildEnvironment = {
+  ...process.env,
+  ROCKIT_BUILD_MODE: buildMode,
+  ROCKIT_GOOGLE_OAUTH_BUILD: buildMode,
+}
 
 function buildPlugin(source, manifest) {
   if (!manifest.scripts?.build) {
@@ -23,6 +38,7 @@ function buildPlugin(source, manifest) {
   const result = spawnSync(manifest.scripts.build, {
     cwd: source,
     encoding: 'utf8',
+    env: buildEnvironment,
     shell: true,
     stdio: 'pipe',
   })
@@ -39,7 +55,7 @@ function buildPlugin(source, manifest) {
 function copyPlugin(source, target, manifest) {
   const includedEntries = new Set([
     'package.json',
-    ...(manifest.files || []).map(entry => entry.split(/[\\/]/)[0]),
+    ...(manifest.files || []).map((entry) => entry.split(/[\\/]/)[0]),
   ])
   fs.rmSync(target, { recursive: true, force: true })
   fs.cpSync(source, target, {
@@ -57,7 +73,11 @@ function copyPlugin(source, target, manifest) {
 
 function removeStalePluginCopies(expectedId, extensionName) {
   for (const entry of fs.readdirSync(pluginsRoot, { withFileTypes: true })) {
-    if (entry.isDirectory() && entry.name !== expectedId && entry.name.endsWith(`.${extensionName}`)) {
+    if (
+      entry.isDirectory() &&
+      entry.name !== expectedId &&
+      entry.name.endsWith(`.${extensionName}`)
+    ) {
       fs.rmSync(path.join(pluginsRoot, entry.name), { recursive: true, force: true })
     }
   }
@@ -66,7 +86,9 @@ function removeStalePluginCopies(expectedId, extensionName) {
 fs.mkdirSync(pluginsRoot, { recursive: true })
 for (const [expectedId, configuredSource] of Object.entries(bundledPlugins)) {
   if (typeof configuredSource !== 'string') {
-    throw new Error(`Bundled plugin '${expectedId}' must be configured with a source directory.`)
+    throw new Error(
+      `Bundled plugin '${expectedId}' must be configured with a source directory.`,
+    )
   }
 
   const source = path.resolve(repositoryRoot, configuredSource)
@@ -78,7 +100,9 @@ for (const [expectedId, configuredSource] of Object.entries(bundledPlugins)) {
   const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'))
   const actualId = `${manifest.publisher}.${manifest.name}`
   if (actualId !== expectedId) {
-    throw new Error(`Configured plugin id '${expectedId}' does not match manifest id '${actualId}'.`)
+    throw new Error(
+      `Configured plugin id '${expectedId}' does not match manifest id '${actualId}'.`,
+    )
   }
 
   buildPlugin(source, manifest)

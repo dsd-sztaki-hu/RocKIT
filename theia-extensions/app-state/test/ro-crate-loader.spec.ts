@@ -23,6 +23,9 @@ jest.mock('rockit-common/lib/common/ro-crate-entity-name', () => ({
   findMissingRoCrateEntityNames: jest.fn().mockReturnValue([]),
   repairMissingRoCrateEntityNames: jest.fn((crate) => crate),
 }))
+jest.mock('rockit-loadmask/lib/browser/loadmask-service', () => ({
+  LoadMaskService: class LoadMaskService {},
+}))
 jest.mock('../src/browser/state/ro-crate-dialog', () => ({
   ROCrateDialog: class ROCrateDialog {},
 }))
@@ -74,6 +77,57 @@ function createLoader(action: ROCrateExternalChangeActionValue = 'prompt'): any 
 }
 
 describe('RoCrateLoaderContribution external metadata changes', () => {
+  it('does not treat a provisional remote root as missing metadata', async () => {
+    const loader = createLoader()
+    loader.workspaceService = {
+      workspace: undefined,
+      tryGetRoots: jest.fn().mockReturnValue([
+        { resource: new URI('gdrive://drive/folder/Dataset') },
+      ]),
+    }
+    loader.disposeMetadataWatch = jest.fn()
+    loader.ensureMetadataWatch = jest.fn()
+    loader.syncIgnoredEntriesFromWorkspace = jest.fn()
+    loader.loadMaskService = { show: jest.fn() }
+
+    await loader.syncRoCrateFromWorkspace()
+
+    expect(loader.ensureMetadataWatch).not.toHaveBeenCalled()
+    expect(loader.metadataFileExistsWithRetry).not.toHaveBeenCalled()
+    expect(loader.loadMaskService.show).not.toHaveBeenCalled()
+    expect(loader.hadWorkspaceRoots).toBe(false)
+  })
+
+  it('masks a mounted remote workspace until its metadata is initialized', async () => {
+    const loader = createLoader()
+    const root = new URI('gdrive://drive/folder/Dataset')
+    const dispose = jest.fn()
+    loader.workspaceService = {
+      workspace: { resource: root },
+      tryGetRoots: jest.fn().mockReturnValue([{ resource: root }]),
+    }
+    loader.loadMaskService = {
+      show: jest.fn().mockReturnValue({ dispose }),
+    }
+    loader.ensureMetadataWatch = jest.fn()
+    loader.syncIgnoredEntriesFromWorkspace = jest.fn().mockResolvedValue(undefined)
+    loader.loadRoCrateWithNormalization = jest.fn().mockResolvedValue(externalCrate)
+    loader.loadRoCrateApprovalForMetadata = jest.fn().mockResolvedValue(undefined)
+    loader.updateState = jest.fn()
+    loader.refreshProfileList = jest.fn().mockResolvedValue(undefined)
+    loader.refreshCompleteProfile = jest.fn().mockResolvedValue(undefined)
+
+    await loader.syncRoCrateFromWorkspace()
+
+    expect(loader.loadMaskService.show).toHaveBeenCalledWith({
+      message: 'Loading RO-Crate metadata from remote storage…',
+      delay: 0,
+    })
+    expect(loader.updateState).toHaveBeenCalledWith(externalCrate, false, undefined)
+    expect(dispose).toHaveBeenCalledTimes(1)
+    expect(loader.hadWorkspaceRoots).toBe(true)
+  })
+
   it('shows local and Drive edits together without marking the crate saved', async () => {
     const loader = createLoader()
     const localCrate = {

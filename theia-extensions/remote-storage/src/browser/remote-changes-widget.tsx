@@ -284,14 +284,8 @@ export class RemoteChangesWidget extends ReactWidget {
       : entry.kind === 'added'
         ? nls.localize('rockit/remoteStorage/changesEntityAdded', 'Entity added')
         : entry.kind === 'removed'
-          ? nls.localize(
-              'rockit/remoteStorage/changesEntityRemoved',
-              'Entity removed',
-            )
-          : nls.localize(
-              'rockit/remoteStorage/changesEntityChanged',
-              'Entity changed',
-            )
+          ? nls.localize('rockit/remoteStorage/changesEntityRemoved', 'Entity removed')
+          : nls.localize('rockit/remoteStorage/changesEntityChanged', 'Entity changed')
     return (
       <section
         className="google-drive-change-entry"
@@ -382,10 +376,7 @@ export class RemoteChangesWidget extends ReactWidget {
           aria-pressed={selected?.source === 'custom'}
           onClick={() => this.toggleCustomEditor(entry)}
         >
-          {nls.localize(
-            'rockit/remoteStorage/changesCustomValue',
-            'Custom value…',
-          )}
+          {nls.localize('rockit/remoteStorage/changesCustomValue', 'Custom value…')}
         </button>
         {this.renderListChoices(entry)}
         {this.renderCustomEditor(entry)}
@@ -429,10 +420,7 @@ export class RemoteChangesWidget extends ReactWidget {
             disabled={this.review?.phase !== 'ready'}
             onClick={() => this.reviewService.chooseAll('local')}
           >
-            {nls.localize(
-              'rockit/remoteStorage/changesKeepAllLocal',
-              'Keep all local',
-            )}
+            {nls.localize('rockit/remoteStorage/changesKeepAllLocal', 'Keep all local')}
           </button>
           <button
             className="theia-button secondary"
@@ -529,10 +517,7 @@ export class RemoteChangesWidget extends ReactWidget {
           className="theia-button secondary"
           onClick={() => this.reviewService.chooseCustom(entry.path, items)}
         >
-          {nls.localize(
-            'rockit/remoteStorage/changesCombineLists',
-            'Use combined list',
-          )}
+          {nls.localize('rockit/remoteStorage/changesCombineLists', 'Use combined list')}
         </button>
       </div>
     )
@@ -600,10 +585,7 @@ export class RemoteChangesWidget extends ReactWidget {
           className="theia-button main"
           onClick={() => this.applyCustomDraft(entry.path)}
         >
-          {nls.localize(
-            'rockit/remoteStorage/changesApplyCustom',
-            'Use custom value',
-          )}
+          {nls.localize('rockit/remoteStorage/changesApplyCustom', 'Use custom value')}
         </button>
       </div>
     )
@@ -668,10 +650,7 @@ export class RemoteChangesWidget extends ReactWidget {
         {rendered.length > 240 ? (
           <details>
             <summary>
-              {nls.localize(
-                'rockit/remoteStorage/changesShowValue',
-                'Show value',
-              )}
+              {nls.localize('rockit/remoteStorage/changesShowValue', 'Show value')}
             </summary>
             <pre>{rendered}</pre>
           </details>
@@ -711,10 +690,7 @@ export class RemoteChangesWidget extends ReactWidget {
       case 'both':
         return nls.localize('rockit/remoteStorage/changesSourceBoth', 'BOTH')
       case 'conflict':
-        return nls.localize(
-          'rockit/remoteStorage/changesSourceConflict',
-          'CONFLICT',
-        )
+        return nls.localize('rockit/remoteStorage/changesSourceConflict', 'CONFLICT')
     }
   }
 }

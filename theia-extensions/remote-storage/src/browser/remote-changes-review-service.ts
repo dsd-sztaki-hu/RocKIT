@@ -5,15 +5,18 @@
 // ******************************************************************************************
 
 import { Emitter, Event, MessageService, nls } from '@theia/core/lib/common'
+import URI from '@theia/core/lib/common/uri'
 import { inject, injectable } from '@theia/core/shared/inversify'
 import { AppStateService } from 'app-state/lib/browser/state/app-state-service'
-import {
-  GoogleDriveOAuthServer,
-  RemoteMergePreview,
-} from '../common/google-drive-oauth-protocol'
+import { RemoteResourceIdentity } from '../common/remote-resource-identity'
 import { RemoteChangeEntry, RemoteFieldResolution } from '../common/remote-ro-crate-merge'
-import { GoogleDriveRemoteReloadService } from './google-drive-remote-reload-service'
 import { RemoteChangesView } from './remote-changes-view'
+import {
+  RemoteMergePreview,
+  RemoteStorageMergeService,
+} from './remote-storage-merge-service'
+import { RemoteStorageReloadService } from './remote-storage-reload-service'
+import { RemoteStorageRevisionService } from './remote-storage-revision-service'
 
 type MergedPreview = Extract<RemoteMergePreview, { status: 'merged' }>
 type ConflictMergePreview = Extract<RemoteMergePreview, { status: 'conflict' }>
@@ -48,6 +51,7 @@ export interface RemoteChangesReviewRequest {
   expectedCrate: Record<string, unknown>
   localContent: Uint8Array
   baseContent: Uint8Array
+  remoteIdentity?: RemoteResourceIdentity
   applyImmediately?: boolean
 }
 
@@ -55,6 +59,7 @@ interface ActiveReviewRequest extends RemoteChangesReviewState {
   expectedCrate: Record<string, unknown>
   localContent: Uint8Array
   baseContent: Uint8Array
+  remoteIdentity?: RemoteResourceIdentity
 }
 
 @injectable()
@@ -62,17 +67,20 @@ export class RemoteChangesReviewService {
   @inject(RemoteChangesView)
   protected readonly changesView: RemoteChangesView
 
-  @inject(GoogleDriveOAuthServer)
-  protected readonly driveServer: GoogleDriveOAuthServer
+  @inject(RemoteStorageMergeService)
+  protected readonly mergeService: RemoteStorageMergeService
 
-  @inject(GoogleDriveRemoteReloadService)
-  protected readonly remoteReloadService: GoogleDriveRemoteReloadService
+  @inject(RemoteStorageReloadService)
+  protected readonly remoteReloadService: RemoteStorageReloadService
 
   @inject(AppStateService)
   protected readonly appStateService: AppStateService
 
   @inject(MessageService)
   protected readonly messageService: MessageService
+
+  @inject(RemoteStorageRevisionService)
+  protected readonly revisionService: RemoteStorageRevisionService
 
   protected request: ActiveReviewRequest | undefined
   protected readonly onDidChangeEmitter = new Emitter<
@@ -89,6 +97,7 @@ export class RemoteChangesReviewService {
       expectedCrate: _expectedCrate,
       localContent: _localContent,
       baseContent: _baseContent,
+      remoteIdentity: _remoteIdentity,
       ...state
     } = this.request
     return state
@@ -107,6 +116,7 @@ export class RemoteChangesReviewService {
       expectedCrate: options.expectedCrate,
       localContent: options.localContent,
       baseContent: options.baseContent,
+      remoteIdentity: options.remoteIdentity,
       resolutions,
       preservedResolutionCount: Object.keys(resolutions).length,
       phase: 'ready',
@@ -183,8 +193,8 @@ export class RemoteChangesReviewService {
             ),
           )
         }
-        const resolved = await this.driveServer.previewMetadataMerge(
-          request.metadataUri,
+        const resolved = await this.mergeService.preview(
+          new URI(request.metadataUri),
           request.localContent,
           request.baseContent,
           request.resolutions,
@@ -204,10 +214,6 @@ export class RemoteChangesReviewService {
           )
         }
         if (resolved.revision !== revision) {
-          await this.driveServer.cancelMetadataMergePreview(
-            request.metadataUri,
-            resolved.revision,
-          )
           throw new Error(
             nls.localize(
               'rockit/remoteStorage/changesChangedAgain',
@@ -222,16 +228,16 @@ export class RemoteChangesReviewService {
         metadataJson = request.preview.metadataJson
       }
       this.validateCombinedCrate(metadataJson)
-      await this.driveServer.acceptMetadataMergePreview(request.metadataUri, revision)
-      try {
-        await this.remoteReloadService.previewMerge(
-          request.workspaceUri,
-          metadataJson,
-          request.expectedCrate,
+      await this.remoteReloadService.previewMerge(
+        request.workspaceUri,
+        metadataJson,
+        request.expectedCrate,
+      )
+      if (request.remoteIdentity) {
+        await this.revisionService.acceptReviewed(
+          new URI(request.metadataUri),
+          request.remoteIdentity.revision,
         )
-      } catch (error) {
-        await this.driveServer.cancelMetadataMergePreview(request.metadataUri, revision)
-        throw error
       }
       request.phase = 'applied'
       request.expectedCrate = this.appStateService.roCrate ?? request.expectedCrate
@@ -260,11 +266,13 @@ export class RemoteChangesReviewService {
     request.error = undefined
     this.fireChanged()
     try {
-      await this.driveServer.cancelMetadataMergePreview(
-        request.metadataUri,
-        request.preview.revision,
-      )
       await this.remoteReloadService.reload()
+      if (request.remoteIdentity) {
+        await this.revisionService.acceptReviewed(
+          new URI(request.metadataUri),
+          request.remoteIdentity.revision,
+        )
+      }
       this.dismiss()
       await this.messageService.info(
         nls.localize(

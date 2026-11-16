@@ -539,6 +539,26 @@ export class FileNavigatorContribution extends AbstractViewContribution<FileNavi
             isVisible: uri => this.openWithService.getHandlers(uri).length > 0,
             execute: uri => this.openWithService.openWith(uri)
         }));
+        registry.registerCommand(FileNavigatorCommands.OPEN_DATA_SOURCE_AS_RO_CRATE, {
+            isEnabled: () => !!this.getSelectedDataSourceFolder(),
+            isVisible: () => !!this.getSelectedDataSourceFolder(),
+            execute: async () => {
+                const folder = this.getSelectedDataSourceFolder();
+                if (!folder) {
+                    return;
+                }
+                try {
+                    await this.workspaceService.openWorkspace(folder.uri, { preserveWindow: false });
+                } catch (error) {
+                    this.messageService.error(nls.localize(
+                        'rockit/fileExplorer/openDataSourceAsRoCrateFailed',
+                        'Could not open “{0}” as an RO-Crate: {1}',
+                        folder.name,
+                        error instanceof Error ? error.message : String(error),
+                    ));
+                }
+            },
+        });
         registry.registerCommand(FileNavigatorCommands.INCLUDE_IN_RO_CRATE_DESCRIPTION, {
             execute: (options?: RoCrateDescriptionActionOptions) => this.includeSelectedFilesInRoCrateDescription(options),
             isEnabled: () => this.canIncludeSelectedFiles(),
@@ -574,6 +594,14 @@ export class FileNavigatorContribution extends AbstractViewContribution<FileNavi
 
     protected getSelectedFileStatNodes(): FileStatNode[] {
         return this.tryGetWidget()?.model.selectedNodes.filter(FileStatNode.is) || [];
+    }
+
+    protected getSelectedDataSourceFolder(): FileStatNode | undefined {
+        const selected = this.getSelectedFileStatNodes();
+        const folder = selected.length === 1 ? selected[0] : undefined;
+        return folder && DirNode.is(folder) && NavigatorRootNode.find(folder)?.rootType === 'data-source'
+            ? folder
+            : undefined;
     }
 
     protected canIncludeSelectedFiles(): boolean {
@@ -1315,6 +1343,10 @@ export class FileNavigatorContribution extends AbstractViewContribution<FileNavi
             commandId: FileNavigatorCommands.OPEN_WITH.id,
             when: '!explorerResourceIsFolder',
             label: nls.localize('rockit/fileExplorer/openWith', 'Open With...')
+        });
+        registry.registerMenuAction(NavigatorContextMenu.NAVIGATION, {
+            commandId: FileNavigatorCommands.OPEN_DATA_SOURCE_AS_RO_CRATE.id,
+            order: 'c',
         });
 
         registry.registerMenuAction(NavigatorContextMenu.CLIPBOARD, {

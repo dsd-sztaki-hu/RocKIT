@@ -68,14 +68,8 @@ function createService() {
       calls.push('close')
     }),
   }
-  service.driveServer = {
-    previewMetadataMerge: jest.fn(async () => preview),
-    acceptMetadataMergePreview: jest.fn(async () => {
-      calls.push('accept')
-    }),
-    cancelMetadataMergePreview: jest.fn(async () => {
-      calls.push('cancel')
-    }),
+  service.mergeService = {
+    preview: jest.fn(async () => preview),
   }
   service.remoteReloadService = {
     previewMerge: jest.fn(async () => {
@@ -88,6 +82,11 @@ function createService() {
   service.appStateService = { roCrate: { '@graph': [] } }
   service.messageService = {
     info: jest.fn(async () => undefined),
+  }
+  service.revisionService = {
+    acceptReviewed: jest.fn(async () => {
+      calls.push('revision')
+    }),
   }
   return { calls, service }
 }
@@ -113,7 +112,7 @@ describe('RemoteChangesReviewService', () => {
     })
   })
 
-  test('accepts the reviewed revision before applying it to the editor', async () => {
+  test('accepts the reviewed provider revision after applying it to the editor', async () => {
     const { calls, service } = createService()
     await service.showReview({
       ...provider,
@@ -123,10 +122,22 @@ describe('RemoteChangesReviewService', () => {
       expectedCrate: { '@graph': [] },
       localContent,
       baseContent,
+      remoteIdentity: {
+        providerId: 'google-drive',
+        rootId: 'root',
+        fileId: 'metadata-id',
+        revision: 'plugin-revision-2',
+        path: '/ro-crate-metadata.json',
+      },
     })
     await service.apply()
 
-    expect(calls).toEqual(['open', 'accept', 'apply'])
+    expect(calls).toEqual(['open', 'apply', 'revision'])
+    const revisionCall = service.revisionService.acceptReviewed.mock.calls[0]
+    expect(revisionCall[0].toString()).toBe(
+      'gdrive://drive/root/Dataset/ro-crate-metadata.json',
+    )
+    expect(revisionCall[1]).toBe('plugin-revision-2')
     expect(service.current.phase).toBe('applied')
   })
 
@@ -146,7 +157,7 @@ describe('RemoteChangesReviewService', () => {
     })
     await service.apply()
 
-    expect(calls).toEqual(['open', 'accept', 'cancel'])
+    expect(calls).toEqual(['open'])
     expect(service.current.phase).toBe('error')
     expect(service.current.error).toContain('open crate changed')
   })
@@ -185,7 +196,7 @@ describe('RemoteChangesReviewService', () => {
     expect(calls).toEqual(['open', 'close', 'open'])
   })
 
-  test('cancels the pending review before discarding local edits', async () => {
+  test('discards local edits before closing the pending review', async () => {
     const { calls, service } = createService()
     await service.showReview({
       ...provider,
@@ -198,13 +209,13 @@ describe('RemoteChangesReviewService', () => {
     })
     await service.reload()
 
-    expect(calls).toEqual(['open', 'cancel', 'reload'])
+    expect(calls).toEqual(['open', 'reload'])
     expect(service.current).toBeUndefined()
   })
 
   test('requires and applies a per-field conflict choice', async () => {
     const { calls, service } = createService()
-    service.driveServer.previewMetadataMerge.mockResolvedValue(preview)
+    service.mergeService.preview.mockResolvedValue(preview)
     await service.showReview({
       ...provider,
       workspaceUri: 'gdrive://drive/root/Dataset',
@@ -217,19 +228,22 @@ describe('RemoteChangesReviewService', () => {
 
     await service.apply()
     expect(service.current.phase).toBe('error')
-    expect(service.driveServer.acceptMetadataMergePreview).not.toHaveBeenCalled()
+    expect(service.mergeService.preview).not.toHaveBeenCalled()
 
     service.request.phase = 'ready'
     service.choose('/@graph[@id="./"]/name', 'remote')
     await service.apply()
 
-    expect(service.driveServer.previewMetadataMerge).toHaveBeenCalledWith(
+    expect(service.mergeService.preview.mock.calls[0][0].toString()).toBe(
       'gdrive://drive/root/Dataset/ro-crate-metadata.json',
+    )
+    expect(service.mergeService.preview).toHaveBeenCalledWith(
+      expect.anything(),
       localContent,
       baseContent,
       { '/@graph[@id="./"]/name': { source: 'remote' } },
     )
-    expect(calls).toEqual(['open', 'accept', 'apply'])
+    expect(calls).toEqual(['open', 'apply'])
     expect(service.current.phase).toBe('applied')
   })
 

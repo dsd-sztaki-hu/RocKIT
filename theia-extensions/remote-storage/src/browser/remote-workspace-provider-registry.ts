@@ -5,7 +5,21 @@
 // ******************************************************************************************
 
 import { Disposable } from '@theia/core/lib/common'
-import { injectable } from '@theia/core/shared/inversify'
+import URI from '@theia/core/lib/common/uri'
+import { injectable, postConstruct } from '@theia/core/shared/inversify'
+
+const STORAGE_KEY = 'rockit.remote-storage.workspace-providers.v1'
+
+interface PersistedRemoteWorkspaceProvider {
+  id: string
+  label: string
+  scheme: string
+}
+
+interface WorkspaceProviderStorage {
+  getItem(key: string): string | null
+  setItem(key: string, value: string): void
+}
 
 export interface RemoteWorkspaceProvider {
   id: string
@@ -25,11 +39,24 @@ export interface RemoteWorkspaceProvider {
 export class RemoteWorkspaceProviderRegistry {
   protected readonly knownByScheme = new Map<string, RemoteWorkspaceProvider>()
   protected readonly activeByScheme = new Map<string, RemoteWorkspaceProvider>()
+  protected browserStorage: WorkspaceProviderStorage | undefined
+
+  @postConstruct()
+  protected init(): void {
+    this.browserStorage ??=
+      typeof window !== 'undefined' ? window.localStorage : undefined
+    this.load()
+  }
+
+  get ready(): Promise<void> {
+    return Promise.resolve()
+  }
 
   declare(provider: RemoteWorkspaceProvider): RemoteWorkspaceProvider {
     const normalized = this.normalize(provider)
     this.assertCompatible(normalized)
     this.knownByScheme.set(normalized.scheme, normalized)
+    this.schedulePersist()
     return normalized
   }
 
@@ -43,6 +70,7 @@ export class RemoteWorkspaceProviderRegistry {
     }
     this.knownByScheme.set(normalized.scheme, normalized)
     this.activeByScheme.set(normalized.scheme, normalized)
+    this.schedulePersist()
     return Disposable.create(() => {
       if (this.activeByScheme.get(normalized.scheme) === normalized) {
         this.activeByScheme.delete(normalized.scheme)
@@ -88,7 +116,58 @@ export class RemoteWorkspaceProviderRegistry {
         return workspaceUri
       }
     }
+    try {
+      const value = decodeURI(locationHash.startsWith('#') ? locationHash.slice(1) : '')
+      const uri = new URI(value)
+      if (uri.scheme && this.isKnownScheme(uri.scheme)) {
+        return value
+      }
+    } catch {
+      // An unrelated or malformed location hash is not a remote workspace.
+    }
     return undefined
+  }
+
+  protected load(): void {
+    let stored: PersistedRemoteWorkspaceProvider[]
+    try {
+      const serialized = this.browserStorage?.getItem(STORAGE_KEY)
+      stored = serialized
+        ? (JSON.parse(serialized) as PersistedRemoteWorkspaceProvider[])
+        : []
+    } catch {
+      return
+    }
+    if (!Array.isArray(stored)) return
+    for (const provider of stored) {
+      try {
+        const normalized = this.normalize(provider)
+        this.assertCompatible(normalized)
+        if (!this.knownByScheme.has(normalized.scheme)) {
+          this.knownByScheme.set(normalized.scheme, normalized)
+        }
+      } catch {
+        // Ignore stale or malformed persisted provider descriptors.
+      }
+    }
+  }
+
+  protected schedulePersist(): void {
+    if (!this.browserStorage) return
+    try {
+      this.browserStorage.setItem(
+        STORAGE_KEY,
+        JSON.stringify(
+          Array.from(this.knownByScheme.values(), ({ id, label, scheme }) => ({
+            id,
+            label,
+            scheme,
+          })),
+        ),
+      )
+    } catch {
+      // Workspace routing still works for this session if persistence is unavailable.
+    }
   }
 
   protected normalize(provider: RemoteWorkspaceProvider): RemoteWorkspaceProvider {

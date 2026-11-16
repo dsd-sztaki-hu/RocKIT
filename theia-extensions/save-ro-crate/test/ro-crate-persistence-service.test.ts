@@ -47,7 +47,9 @@ const remoteSaveCoordinator = {
     providerLabel: 'Test Storage',
     resource: resource.toString(),
     content,
+    transport: 'filesystem' as const,
   }),
+  writePrepared: jest.fn(),
   completeSave: async (_resource: URI, result: { status: string; error?: unknown }) => {
     if (result.status === 'written') {
       return { status: 'written' as const }
@@ -63,6 +65,7 @@ const createPersistence = (
   state: AppStateService,
   generate: jest.Mock,
   dispose: jest.Mock,
+  coordinator: object = remoteSaveCoordinator,
 ): RoCratePersistenceService => {
   const persistence = new RoCratePersistenceService()
   const dependencies = persistence as unknown as Record<string, unknown>
@@ -72,7 +75,7 @@ const createPersistence = (
     show: () => ({ update: jest.fn(), dispose }),
   }
   dependencies.appStateService = state
-  dependencies.remoteSaveCoordinator = remoteSaveCoordinator
+  dependencies.remoteSaveCoordinator = coordinator
   return persistence
 }
 
@@ -173,5 +176,91 @@ describe('RoCratePersistenceService', () => {
     expect(state.dirty).toBe(false)
     expect(writeUtf8TextFile).not.toHaveBeenCalled()
     expect(dispose).toHaveBeenCalledTimes(1)
+  })
+
+  test('uses the provider operation and marks clean only after it succeeds', async () => {
+    const state = new AppStateService()
+    state.roCrate = base
+    state.setRoCrateSnapshot(base)
+    state.roCrate = local
+    state.dirty = true
+    const writePrepared = jest.fn(async () => ({ status: 'written' as const }))
+    const coordinator = {
+      ...remoteSaveCoordinator,
+      prepareSave: async (resource: URI, content: string) => ({
+        providerId: 'test-storage',
+        providerLabel: 'Test Storage',
+        resource: resource.toString(),
+        content,
+        transport: 'provider-operation' as const,
+        identity: {
+          providerId: 'test-storage',
+          rootId: 'root-1',
+          fileId: 'metadata-1',
+          revision: 'revision-1',
+          path: '/ro-crate-metadata.json',
+        },
+        expectedRevision: 'revision-1',
+      }),
+      writePrepared,
+    }
+    const persistence = createPersistence(
+      state,
+      jest.fn((crate: unknown) => JSON.stringify(crate)),
+      jest.fn(),
+      coordinator,
+    )
+
+    await persistence.write(new URI('remote://storage/folder/Dataset'), local)
+
+    expect(writePrepared).toHaveBeenCalledWith(
+      expect.objectContaining({
+        transport: 'provider-operation',
+        expectedRevision: 'revision-1',
+      }),
+    )
+    expect(writeJsonObjectFile).not.toHaveBeenCalled()
+    expect(state.isRoCrateDirty(state.roCrate)).toBe(false)
+    expect(state.dirty).toBe(false)
+  })
+
+  test('keeps the editor dirty when the provider operation rejects a stale save', async () => {
+    const state = new AppStateService()
+    state.roCrate = base
+    state.setRoCrateSnapshot(base)
+    state.roCrate = local
+    state.dirty = true
+    const failure = new Error('The remote revision changed.')
+    const coordinator = {
+      ...remoteSaveCoordinator,
+      prepareSave: async (resource: URI, content: string) => ({
+        providerId: 'test-storage',
+        providerLabel: 'Test Storage',
+        resource: resource.toString(),
+        content,
+        transport: 'provider-operation' as const,
+        identity: {
+          providerId: 'test-storage',
+          rootId: 'root-1',
+          fileId: 'metadata-1',
+          revision: 'revision-1',
+          path: '/ro-crate-metadata.json',
+        },
+        expectedRevision: 'revision-1',
+      }),
+      writePrepared: jest.fn(async () => ({
+        status: 'failed' as const,
+        error: failure,
+      })),
+    }
+    const persistence = createPersistence(state, jest.fn(), jest.fn(), coordinator)
+
+    await expect(
+      persistence.write(new URI('remote://storage/folder/Dataset'), local),
+    ).rejects.toThrow('remote revision changed')
+
+    expect(writeUtf8TextFile).not.toHaveBeenCalled()
+    expect(state.isRoCrateDirty(state.roCrate)).toBe(true)
+    expect(state.dirty).toBe(true)
   })
 })

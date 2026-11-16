@@ -13,24 +13,24 @@ import {
 } from '@theia/core'
 import { interfaces } from '@theia/core/shared/inversify'
 
-export const GoogleDriveRemoteMetadataAction =
-  'rockit.googleDrive.remoteMetadataAction'
-export type GoogleDriveRemoteMetadataActionValue = 'prompt' | 'merge'
+export const RemoteStorageRemoteMetadataAction =
+  'rockit.remoteStorage.remoteMetadataAction'
+export type RemoteStorageRemoteMetadataActionValue = 'prompt' | 'merge'
 
 export const DataSourcesPreferenceSchema: PreferenceSchema = {
   properties: {
-    [GoogleDriveRemoteMetadataAction]: {
+    [RemoteStorageRemoteMetadataAction]: {
       type: 'string',
       enum: ['prompt', 'merge'],
       default: 'prompt',
       description:
-        'Controls whether Google Drive metadata changes are confirmed each time or merged automatically.',
+        'Controls whether remote metadata changes are confirmed each time or merged automatically.',
     },
   },
 }
 
 export interface DataSourcesConfiguration {
-  [GoogleDriveRemoteMetadataAction]: GoogleDriveRemoteMetadataActionValue
+  [RemoteStorageRemoteMetadataAction]: RemoteStorageRemoteMetadataActionValue
 }
 
 export const DataSourcesPreferenceContribution = Symbol(

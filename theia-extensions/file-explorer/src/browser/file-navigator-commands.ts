@@ -87,6 +87,13 @@ export namespace FileNavigatorCommands {
     export const OPEN_WITH: Command = {
         id: 'navigator.openWith',
     };
+    export const OPEN_DATA_SOURCE_AS_RO_CRATE: Command = {
+        id: 'navigator.openDataSourceAsRoCrate',
+        label: nls.localize(
+            'rockit/fileExplorer/openDataSourceAsRoCrate',
+            'Open as RO-Crate',
+        ),
+    };
     export const INCLUDE_IN_RO_CRATE_DESCRIPTION: Command = {
         id: 'navigator.includeInRoCrateDescription',
         label: nls.localize(

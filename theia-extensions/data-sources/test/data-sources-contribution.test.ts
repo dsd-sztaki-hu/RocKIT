@@ -8,7 +8,11 @@
 
 import URI from '@theia/core/lib/common/uri'
 import { DataSourceTypeRegistry } from '../src/browser/data-source-type-registry'
-import { DataSourcesContribution } from '../src/browser/data-sources-contribution'
+import {
+  AddDataSourceMenu,
+  AddLocalDataSourceCommand,
+  DataSourcesContribution,
+} from '../src/browser/data-sources-contribution'
 
 describe('DataSourcesContribution generic source picker', () => {
   test('registers the local-folder source type', () => {
@@ -22,6 +26,30 @@ describe('DataSourcesContribution generic source picker', () => {
     contribution.registerLocalSourceType()
 
     expect(registry.getAll().map(({ id }) => id)).toEqual(['local'])
+  })
+
+  test('puts local sources in the lower File > Add Data Source submenu', () => {
+    const registerSubmenu = jest.fn()
+    const linkCompoundMenuNode = jest.fn()
+    const registerMenuAction = jest.fn()
+    const contribution = new DataSourcesContribution()
+
+    contribution.registerMenus({
+      linkCompoundMenuNode,
+      registerSubmenu,
+      registerMenuAction,
+    } as never)
+
+    expect(registerSubmenu).toHaveBeenCalledWith(AddDataSourceMenu, 'Add Data Source')
+    expect(linkCompoundMenuNode).toHaveBeenCalledWith({
+      newParentPath: ['menubar', '1_file'],
+      submenuPath: AddDataSourceMenu,
+      order: 'a10',
+    })
+    expect(registerMenuAction).toHaveBeenCalledWith(AddDataSourceMenu, {
+      commandId: AddLocalDataSourceCommand.id,
+      order: '0',
+    })
   })
 
   test('delegates to the source type selected from the registry', async () => {

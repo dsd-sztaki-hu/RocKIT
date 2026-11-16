@@ -22,6 +22,7 @@ import {
     readUtf8TextFile,
     writeUtf8TextFile,
 } from 'rockit-common/lib/browser'
+import { LoadMaskService } from 'rockit-loadmask/lib/browser/loadmask-service'
 import {
     findMissingRoCrateEntityNames,
     repairMissingRoCrateEntityNames,
@@ -55,7 +56,6 @@ import { RoCrateMissingNamesDialog } from './ro-crate-missing-names-dialog'
 // import { loadInitialCrateAndProfile } from './initial-state-loader'
 
 const REMOTE_RO_CRATE_CONVERSION_COMMAND_ID = 'RemoteRoCrateConversion.command'
-const GOOGLE_DRIVE_SCHEME = 'gdrive'
 
 class RoCrateOpeningCancelledError extends Error {
     constructor() {
@@ -102,6 +102,9 @@ export class RoCrateLoaderContribution implements FrontendApplicationContributio
 
     @inject(PreferenceService)
     protected readonly preferenceService: PreferenceService
+
+    @inject(LoadMaskService)
+    protected readonly loadMaskService: LoadMaskService
 
     protected initialProfileTemplate?: Record<string, any>
     protected metadataWatchDisposable?: Disposable
@@ -209,7 +212,7 @@ export class RoCrateLoaderContribution implements FrontendApplicationContributio
         await this.syncRoCrateFromWorkspace()
     }
 
-    /** Show a three-way merge without changing the saved snapshot or Drive. */
+    /** Show a three-way merge without changing the saved snapshot or provider. */
     public async previewMergedRoCrate(
         workspaceUri: string,
         metadataJson: string,
@@ -227,7 +230,7 @@ export class RoCrateLoaderContribution implements FrontendApplicationContributio
         this.roCrateHistoryService.applyRoCrateChange(merged, {
             label: nls.localize(
                 'rockit/appState/externalChanges/mergePreviewHistory',
-                'Preview Google Drive merge',
+                'Preview remote-storage merge',
             ),
             trackHistory: true,
         })
@@ -326,9 +329,33 @@ export class RoCrateLoaderContribution implements FrontendApplicationContributio
             return
         }
 
-        this.hadWorkspaceRoots = true
-
         const rootUri = roots[0].resource
+
+        // Remote workspaces publish a provisional root before their hosted file-system
+        // provider has activated.  It is useful to the plugin host and layout, but it
+        // must not be interpreted as a mounted folder with missing metadata.
+        if (rootUri.scheme !== 'file' && !this.workspaceService.workspace) {
+            return
+        }
+
+        const loadMask = rootUri.scheme === 'file'
+            ? undefined
+            : this.loadMaskService.show({
+                message: nls.localize(
+                    'rockit/appState/loadingRemoteWorkspace',
+                    'Loading RO-Crate metadata from remote storage…',
+                ),
+                delay: 0,
+            })
+        try {
+            await this.syncRoCrateFromMountedWorkspace(rootUri)
+        } finally {
+            loadMask?.dispose()
+        }
+    }
+
+    protected async syncRoCrateFromMountedWorkspace(rootUri: URI): Promise<void> {
+        this.hadWorkspaceRoots = true
         this.ensureMetadataWatch(rootUri)
         await this.syncIgnoredEntriesFromWorkspace(rootUri)
 
@@ -832,16 +859,10 @@ export class RoCrateLoaderContribution implements FrontendApplicationContributio
             return
         }
         const metadataUri = root.resolve('ro-crate-metadata.json')
-        const currentCrate = this.appStateService.roCrate
-        if (
-            metadataUri.scheme === GOOGLE_DRIVE_SCHEME &&
-            currentCrate &&
-            this.appStateService.isRoCrateDirty(currentCrate)
-        ) {
-            // Do not read a newer Drive revision while local edits are dirty.
-            // A Drive read advances the provider's conflict baseline, which
-            // would make the next save look current and overwrite the remote
-            // JSON instead of running the three-way merge.
+        if (metadataUri.scheme !== 'file') {
+            // Remote-storage providers report metadata revisions through the
+            // structured review flow. Do not race that flow with the generic
+            // local-filesystem external-change prompt.
             return
         }
         const exists = await this.metadataFileExistsWithRetry(metadataUri)
@@ -1072,11 +1093,11 @@ export class RoCrateLoaderContribution implements FrontendApplicationContributio
         metadataUri: URI,
         nextCrate: Record<string, any>,
     ): Promise<RoCrateApprovalFile | undefined> {
-        if (metadataUri.scheme === GOOGLE_DRIVE_SCHEME) {
-            // Drive changes come from the shared workspace, not from the local
+        if (metadataUri.scheme !== 'file') {
+            // Remote changes come from the shared workspace, not from the local
             // AI mutation workflow. Adopt both remote files as the new trusted
-            // baseline without manufacturing approval entries or writing the
-            // sidecar back to Drive.
+            // baseline without manufacturing approval entries or writing an
+            // approval sidecar back to the provider.
             return this.readRoCrateApprovalForMetadata(metadataUri)
         }
         return this.maintainApprovalForExternalCrateChange(metadataUri, nextCrate)

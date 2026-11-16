@@ -71,7 +71,10 @@ export class RoCratePersistenceService {
     let isLarge = graph.length > FULL_PREVIEW_ENTITY_LIMIT
     const metadataUri = rootUri.resolve('ro-crate-metadata.json')
     const remoteSave = this.remoteSaveCoordinator.handles(rootUri)
-      ? await this.remoteSaveCoordinator.prepareSave(metadataUri, JSON.stringify(crate))
+      ? await this.remoteSaveCoordinator.prepareSave(
+          metadataUri,
+          `${JSON.stringify(crate, undefined, 2)}\n`,
+        )
       : undefined
     const remoteTarget = remoteSave
       ? {
@@ -98,27 +101,44 @@ export class RoCratePersistenceService {
       }
 
       try {
-        await writeJsonObjectFile(
-          this.fileService,
-          metadataUri,
-          crate,
-          (worked, total) => {
-            loadMask.update({
-              message: remoteSave
-                ? nls.localize(
-                    'rockit/saveRoCrate/savingRemoteMetadata',
-                    'Uploading RO-Crate metadata to {0}…',
-                    remoteSave.providerLabel,
-                  )
-                : nls.localize(
-                    'rockit/saveRoCrate/savingMetadata',
-                    'Saving RO-Crate metadata...',
-                  ),
-              progress: { worked, total },
-            })
-          },
-        )
-        if (remoteSave) {
+        if (remoteSave?.transport === 'provider-operation') {
+          loadMask.update({
+            message: nls.localize(
+              'rockit/saveRoCrate/savingRemoteMetadata',
+              'Uploading RO-Crate metadata to {0}…',
+              remoteSave.providerLabel,
+            ),
+            progress: null,
+          })
+          const completion = await this.remoteSaveCoordinator.writePrepared(remoteSave)
+          if (completion.status !== 'written') {
+            throw completion.status === 'failed'
+              ? completion.error
+              : new Error(`Unexpected remote save result: ${completion.status}`)
+          }
+        } else {
+          await writeJsonObjectFile(
+            this.fileService,
+            metadataUri,
+            crate,
+            (worked, total) => {
+              loadMask.update({
+                message: remoteSave
+                  ? nls.localize(
+                      'rockit/saveRoCrate/savingRemoteMetadata',
+                      'Uploading RO-Crate metadata to {0}…',
+                      remoteSave.providerLabel,
+                    )
+                  : nls.localize(
+                      'rockit/saveRoCrate/savingMetadata',
+                      'Saving RO-Crate metadata...',
+                    ),
+                progress: { worked, total },
+              })
+            },
+          )
+        }
+        if (remoteSave?.transport === 'filesystem') {
           await this.remoteSaveCoordinator.completeSave(metadataUri, {
             status: 'written',
           })
