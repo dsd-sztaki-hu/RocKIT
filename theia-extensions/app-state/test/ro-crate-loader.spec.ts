@@ -57,6 +57,7 @@ function createLoader(action: ROCrateExternalChangeActionValue = 'prompt'): any 
     roCrate: currentCrate,
     wasRoCrateSavedRecently: jest.fn().mockReturnValue(false),
     isRoCrateDirty: jest.fn().mockReturnValue(true),
+    setRoCrateApprovalSnapshot: jest.fn(),
   }
   loader.workspaceService = {
     tryGetRoots: jest.fn().mockReturnValue([

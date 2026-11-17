@@ -28,6 +28,7 @@ export class AppStateService {
     private readonly store = new SimpleStateStore<AppState>(cloneDefaultAppState())
     private roCrateSnapshot?: string
     private roCrateSnapshotReference?: AppState['roCrate']
+    private roCrateApprovalSnapshot = '[]'
     private lastInternalRoCrateSaveAt = 0
     private internalRoCrateSaveCount = 0
     private ignoreListSnapshot?: string
@@ -254,8 +255,31 @@ export class AppStateService {
 
     markRoCrateSaved(value: AppState['roCrate']): void {
         this.setRoCrateSnapshot(value)
-        this.dirty = false
+        this.dirty = this.isRoCrateApprovalDirty(this.roCrateApproval)
         this.lastInternalRoCrateSaveAt = Date.now()
+    }
+
+    setRoCrateApprovalSnapshot(value: AppState['roCrateApproval']): void {
+        try {
+            this.roCrateApprovalSnapshot = JSON.stringify(value ?? [])
+        } catch (error) {
+            console.warn('Failed to snapshot RO-Crate approval state:', error)
+            this.roCrateApprovalSnapshot = '[]'
+        }
+    }
+
+    markRoCrateApprovalSaved(value: AppState['roCrateApproval']): void {
+        this.setRoCrateApprovalSnapshot(value)
+        this.dirty = this.isRoCrateDirty(this.roCrate)
+    }
+
+    isRoCrateApprovalDirty(value: AppState['roCrateApproval']): boolean {
+        try {
+            return JSON.stringify(value ?? []) !== this.roCrateApprovalSnapshot
+        } catch (error) {
+            console.warn('Failed to compare RO-Crate approval snapshot:', error)
+            return true
+        }
     }
 
     beginRoCrateSave(): void {
@@ -276,18 +300,21 @@ export class AppStateService {
 
     isRoCrateDirty(value: AppState['roCrate']): boolean {
         if (!value) {
-            return false
+            return this.isRoCrateApprovalDirty(this.roCrateApproval)
         }
+        let crateDirty: boolean
         if (this.roCrateSnapshotReference) {
-            return this.roCrateSnapshotReference !== value
+            crateDirty = this.roCrateSnapshotReference !== value
+        } else {
+            try {
+                const current = JSON.stringify(value)
+                crateDirty = this.roCrateSnapshot !== current
+            } catch (error) {
+                console.warn('Failed to compare RO-Crate snapshot:', error)
+                crateDirty = true
+            }
         }
-        try {
-            const current = JSON.stringify(value)
-            return this.roCrateSnapshot !== current
-        } catch (error) {
-            console.warn('Failed to compare RO-Crate snapshot:', error)
-            return true
-        }
+        return crateDirty || this.isRoCrateApprovalDirty(this.roCrateApproval)
     }
 
     setIgnoreListSnapshot(value: AppState['ignoreList']): void {

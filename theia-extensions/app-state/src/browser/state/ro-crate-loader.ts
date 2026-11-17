@@ -714,6 +714,7 @@ export class RoCrateLoaderContribution implements FrontendApplicationContributio
         this.appStateService.roCrateApproval = content ? roCrateApproval : undefined
         this.appStateService.isROCrateInvalid = isInvalid
         this.appStateService.setRoCrateSnapshot(content)
+        this.appStateService.setRoCrateApprovalSnapshot(content ? roCrateApproval : undefined)
         this.appStateService.dirty = false
         this.lastKnownMetadataJson = this.normalizeCrate(content)
     }
@@ -743,6 +744,7 @@ export class RoCrateLoaderContribution implements FrontendApplicationContributio
         })
         this.appStateService.isROCrateInvalid = false
         this.appStateService.setRoCrateSnapshot(content)
+        this.appStateService.setRoCrateApprovalSnapshot(roCrateApproval)
         this.appStateService.dirty = false
         this.lastKnownMetadataJson = this.normalizeCrate(content)
         return changed

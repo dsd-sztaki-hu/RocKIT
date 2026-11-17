@@ -178,6 +178,48 @@ describe('RoCrateEditorWidget profile removal history', () => {
 })
 
 describe('RoCrateEditorWidget dirty state', () => {
+  it('keeps approval decisions in memory until the editor is saved', async () => {
+    const crate = crateWithFileId('dino.jpg')
+    const widget = new RoCrateEditorWidget() as any
+    const writeRoCrateApprovalFile = jest.fn()
+
+    widget.localRoCrateApproval = [{
+      '@id': 'dino.jpg',
+      approval: [{
+        propertyName: 'name',
+        previousValue: 'Dinosaur',
+        operation: 'update',
+        approved: false,
+        timestamp: '2026-11-17T00:00:00.000Z',
+      }],
+    }]
+    widget.appStateService = {
+      roCrate: crate,
+      roCrateApproval: widget.localRoCrateApproval,
+      dirty: false,
+      isRoCrateDirty: jest.fn().mockReturnValue(true),
+    }
+    widget.roCrateHistoryService = {
+      applyRoCrateApprovalChange: jest.fn((approval) => {
+        widget.appStateService.roCrateApproval = approval
+      }),
+    }
+    widget.writeRoCrateApprovalFile = writeRoCrateApprovalFile
+    widget.setDirtyState = jest.fn()
+    widget.onContentChangedEmitter = { fire: jest.fn() }
+    widget.update = jest.fn()
+
+    await widget.handleSaveRoCrateApproval({
+      roCrateApproval: [],
+      decision: 'reject',
+    })
+
+    expect(writeRoCrateApprovalFile).not.toHaveBeenCalled()
+    expect(widget.appStateService.dirty).toBe(true)
+    expect(widget.setDirtyState).toHaveBeenCalledWith(true)
+    expect(widget.onContentChangedEmitter.fire).toHaveBeenCalled()
+  })
+
   it('stays dirty when rejecting an external entity-id rename changes the crate in memory', async () => {
     const externallyRenamedCrate = crateWithFileId('dino1111.jpg')
     const rejectedCrate = crateWithFileId('dino11.jpg')
@@ -226,6 +268,7 @@ describe('RoCrateEditorWidget dirty state', () => {
       roCrate: crate,
       roCrateApproval: undefined,
       dirty: true,
+      markRoCrateApprovalSaved: jest.fn(),
     }
     widget.workspaceService = {
       tryGetRoots: jest.fn().mockReturnValue([{ resource: {} }]),
