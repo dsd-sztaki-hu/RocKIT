@@ -20,7 +20,7 @@ export const ToggleAutomaticGlobalEntityImport: Command = {
     id: 'global-entity-library:toggle-automatic-import',
     label: nls.localize(
         'rockit/menu/automaticGlobalEntityImport',
-        'Toggle Global Contact Sync',
+        'Toggle Global Entity Sync',
     ),
 }
 

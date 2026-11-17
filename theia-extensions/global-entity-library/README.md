@@ -9,15 +9,16 @@ Open **RO-Crate → Global Entity Library**. Records can be searched, added,
 edited, and deleted. The widget follows the same Ant Design and Theia theme
 integration as RocKIT's other manager tables.
 
-Each record has an editable **Display Name** in addition to its metadata name
-(for example, **Author Name**). The display name is used in the library and
-entity pickers so otherwise identical records can be labelled distinctly. When
-a record has no display name, RocKIT initializes it from its metadata name.
+Each record has an editable **Display Name**, stored as its RO-Crate `name`.
+The display name is used in the library and entity pickers so otherwise
+identical records can be labelled distinctly.
 
 RocKIT asks for permission the first time you open a crate without a saved
-choice. Enabling automatic import copies existing and future authors and points
-of contact, including contact details, into the library for use in other
-workspaces. Change this choice with **RO-Crate → Toggle Global Contact Sync**.
+choice. Enabling automatic import copies existing and future reusable entities,
+including Schema.org `Person` and `Organization` records, into the library for
+use in other workspaces. `File`, `Dataset`, `Description`, and `dsDescription`
+entities are excluded. Change this choice with
+**RO-Crate → Toggle Global Entity Sync**.
 RocKIT stores it in
 `.rockit/global-entity-settings.json` in the workspace. RocKIT also records
 approval locally, so a crate copied from another installation cannot enable

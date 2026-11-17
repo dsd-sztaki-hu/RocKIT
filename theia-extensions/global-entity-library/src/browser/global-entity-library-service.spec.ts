@@ -19,14 +19,19 @@ jest.mock('./global-entity-library-store', () => ({
         const type = Array.isArray(entity['@type']) ? entity['@type'][0] : entity['@type']
         return typeof type === 'string' ? type : 'Thing'
     },
-    isSupportedGlobalEntityType: (type: string) => type === 'author' || type === 'datasetContact',
+    isSupportedGlobalEntityType: (type: string) =>
+        !['file', 'dataset', 'description', 'dsdescription'].includes(type.split(/[\/#]/).pop()?.toLowerCase() ?? ''),
     sanitizeGlobalEntity: (entity: Record<string, unknown>) => {
         const { '@id': _id, '@reverse': _reverse, recordId: _recordId, relationships: _relationships, ...safe } = entity
         return safe
     },
     withDefaultDisplayName: (entity: Record<string, unknown>, type: string) => {
         const { '@id': _id, '@reverse': _reverse, recordId: _recordId, relationships: _relationships, ...safe } = entity
-        const roleName = type === 'author' ? safe.authorName : safe.datasetContactName
+        const roleName = type === 'author'
+            ? safe.authorName
+            : type === 'datasetContact'
+                ? safe.datasetContactName
+                : safe.name
         return safe.name || !roleName ? safe : { ...safe, name: roleName }
     },
 }))
@@ -156,6 +161,31 @@ describe('GlobalEntityLibraryService', () => {
                 ada: expect.objectContaining({ entityIds: ['#person'] }),
             },
         })
+    })
+
+    it('imports reusable Schema.org entities while excluding files, datasets, and descriptions', async () => {
+        const service = createService()
+        const graph = [
+            { '@id': 'ro-crate-metadata.json', '@type': 'CreativeWork', name: 'RO-Crate Metadata' },
+            { '@id': '#person', '@type': 'Person', name: 'Teszt Elek' },
+            { '@id': '#organization', '@type': 'Organization', name: 'SZTAKI' },
+            { '@id': 'data.csv', '@type': 'File', name: 'Data' },
+            { '@id': './', '@type': ['Dataset', 'CreativeWork'], name: 'Dataset' },
+            { '@id': '#description', '@type': 'dsDescription', name: 'Description' },
+        ]
+        service.importSettings.load.mockResolvedValue(true)
+        service.appStateService.roCrateMetadataUri = metadataUri
+        service.appStateService.roCrate = { '@graph': graph }
+        service.fileService.readFile.mockResolvedValue(savedCrate(graph))
+
+        const collection = await service.getCollection()
+
+        expect(collection.Person).toHaveLength(1)
+        expect(collection.Organization).toHaveLength(1)
+        expect(collection.File).toBeUndefined()
+        expect(collection.Dataset).toBeUndefined()
+        expect(collection.dsDescription).toBeUndefined()
+        expect(collection.CreativeWork).toBeUndefined()
     })
 
     it.each([undefined, false])('does not import or update crate records when consent is %s', async (enabled) => {

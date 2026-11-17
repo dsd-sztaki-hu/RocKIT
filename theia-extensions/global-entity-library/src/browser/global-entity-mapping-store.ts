@@ -10,7 +10,6 @@ import { inject, injectable } from '@theia/core/shared/inversify'
 import { readUtf8TextFile, writeUtf8TextFile } from 'rockit-common/lib/browser'
 import {
     isSupportedGlobalEntityType,
-    SUPPORTED_GLOBAL_ENTITY_TYPES,
 } from './global-entity-library-store'
 import { parseGlobalEntityMappingJson } from './global-entity-mapping-json'
 import type { GlobalEntityMapping, GlobalEntityMappingEntry } from './global-entity-library-types'
@@ -48,8 +47,8 @@ export class GlobalEntityMappingStore {
     protected normalize(value: unknown): GlobalEntityMapping {
         if (!value || typeof value !== 'object' || Array.isArray(value)) return {}
         const normalized: GlobalEntityMapping = {}
-        for (const type of SUPPORTED_GLOBAL_ENTITY_TYPES) {
-            const rawGroup = (value as Record<string, unknown>)[type]
+        for (const [type, rawGroup] of Object.entries(value)) {
+            if (!isSupportedGlobalEntityType(type)) continue
             if (!rawGroup || typeof rawGroup !== 'object' || Array.isArray(rawGroup)) continue
             const group: Record<string, GlobalEntityMappingEntry> = {}
             for (const [recordId, rawEntry] of Object.entries(rawGroup)) {

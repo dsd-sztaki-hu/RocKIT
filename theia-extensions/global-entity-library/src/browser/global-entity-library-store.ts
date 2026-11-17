@@ -13,11 +13,21 @@ import type { GlobalEntityCollection, GlobalEntityRecord } from './global-entity
 
 const GLOBAL_ENTITIES_FILE_NAME = 'global-entities.json'
 
-export const SUPPORTED_GLOBAL_ENTITY_TYPES = ['author', 'datasetContact'] as const
-export type SupportedGlobalEntityType = typeof SUPPORTED_GLOBAL_ENTITY_TYPES[number]
+export const EXCLUDED_GLOBAL_ENTITY_TYPES = ['File', 'Dataset', 'Description', 'dsDescription'] as const
+export type SupportedGlobalEntityType = string
 
-export const isSupportedGlobalEntityType = (type: string): type is SupportedGlobalEntityType =>
-    SUPPORTED_GLOBAL_ENTITY_TYPES.includes(type as SupportedGlobalEntityType)
+const entityTypeTail = (type: string): string =>
+    type.trim().split(/[\/#]/).pop()?.toLocaleLowerCase() ?? ''
+
+const EXCLUDED_GLOBAL_ENTITY_TYPE_TAILS = new Set(
+    EXCLUDED_GLOBAL_ENTITY_TYPES.map(entityTypeTail),
+)
+
+/** Every entity type is reusable except files, datasets, and description records. */
+export const isSupportedGlobalEntityType = (type: string): type is SupportedGlobalEntityType => {
+    const tail = entityTypeTail(type)
+    return !!tail && !EXCLUDED_GLOBAL_ENTITY_TYPE_TAILS.has(tail)
+}
 
 const compareText = (left: string, right: string): number =>
     left.localeCompare(right, undefined, { sensitivity: 'base' })
@@ -49,7 +59,7 @@ export const getEntityRoleName = (
         : type === 'datasetContact'
             ? 'datasetContactName'
             : undefined
-    if (!property) return ''
+    if (!property) return getEntityName(entity)
     const raw = entity[property]
     if (Array.isArray(raw)) return raw.map(value => String(value)).join(', ')
     return raw === undefined || raw === null ? '' : String(raw)

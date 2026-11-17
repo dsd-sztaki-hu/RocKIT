@@ -83,21 +83,16 @@
 }
 
 .global-entity-library-table-container colgroup col:nth-child(4) {
-    width: var(--global-entity-name-width) !important;
-    min-width: var(--global-entity-name-width) !important;
-}
-
-.global-entity-library-table-container colgroup col:nth-child(5) {
     width: var(--global-entity-properties-width) !important;
     min-width: var(--global-entity-properties-width) !important;
 }
 
-.global-entity-library-table-container colgroup col:nth-child(6) {
+.global-entity-library-table-container colgroup col:nth-child(5) {
     width: var(--global-entity-relationships-width) !important;
     min-width: var(--global-entity-relationships-width) !important;
 }
 
-.global-entity-library-table-container colgroup col:nth-child(7) {
+.global-entity-library-table-container colgroup col:nth-child(6) {
     min-width: 116px !important;
     width: var(--global-entity-actions-width) !important;
 }

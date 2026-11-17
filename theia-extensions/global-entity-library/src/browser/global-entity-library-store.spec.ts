@@ -18,7 +18,9 @@ describe('GlobalEntityLibraryStore collection normalization', () => {
 
     it('keeps supported records, removes transient fields, and normalizes their type', () => {
         expect(normalize({
-            ignored: [{ recordId: 'nope', entity: { name: 'Ignored' } }],
+            File: [{ recordId: 'file', entity: { name: 'Ignored file' } }],
+            Dataset: [{ recordId: 'dataset', entity: { name: 'Ignored dataset' } }],
+            dsDescription: [{ recordId: 'description', entity: { name: 'Ignored description' } }],
             author: [
                 {
                     recordId: 'ada',
@@ -40,6 +42,30 @@ describe('GlobalEntityLibraryStore collection normalization', () => {
                 recordId: 'ada',
                 entity: { '@type': ['author'], name: 'Ada' },
                 relationships: { affiliation: ['org-1'] },
+            }],
+        })
+    })
+
+    it('keeps arbitrary reusable entity types', () => {
+        expect(normalize({
+            Person: [{ recordId: 'person', entity: { name: 'Teszt Elek', email: 'test@example.org' } }],
+            Organization: [{ recordId: 'org', entity: { name: 'SZTAKI' } }],
+            BoundingBox: [{ recordId: 'bounds', entity: { name: 'Study area' } }],
+        })).toEqual({
+            BoundingBox: [{
+                recordId: 'bounds',
+                entity: { '@type': ['BoundingBox'], name: 'Study area' },
+                relationships: undefined,
+            }],
+            Organization: [{
+                recordId: 'org',
+                entity: { '@type': ['Organization'], name: 'SZTAKI' },
+                relationships: undefined,
+            }],
+            Person: [{
+                recordId: 'person',
+                entity: { '@type': ['Person'], name: 'Teszt Elek', email: 'test@example.org' },
+                relationships: undefined,
             }],
         })
     })

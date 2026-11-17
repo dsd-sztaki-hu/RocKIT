@@ -65,8 +65,8 @@ test.use({ rockitRuntimeFixtureName: 'global-author-profile' })
 test.describe('Workspace consent for automatic global entity import', () => {
   test.use({ globalEntityImport: 'ask', electronExternalChangeAction: 'auto' })
 
-  const title = 'Add contacts to the Global Entity Library?'
-  const toggle = 'Toggle Global Contact Sync'
+  const title = 'Add reusable entities to the Global Entity Library?'
+  const toggle = 'Toggle Global Entity Sync'
   const contactName = 'Private Test Contact'
   const crateAuthor = 'Private Test Author'
 

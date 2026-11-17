@@ -74,7 +74,7 @@ export const RO_CRATE_MENU_ITEMS: readonly RoCrateMenuItem[] = [
   {
     commandId: ToggleAutomaticGlobalEntityImport.id,
     labelKey: 'rockit/menu/automaticGlobalEntityImport',
-    label: 'Toggle Global Contact Sync',
+    label: 'Toggle Global Entity Sync',
     order: 'a08a',
   },
   {

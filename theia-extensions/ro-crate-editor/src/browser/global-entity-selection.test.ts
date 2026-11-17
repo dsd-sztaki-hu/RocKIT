@@ -22,7 +22,8 @@ jest.mock('@theia/filesystem/lib/browser/file-service', () => ({ FileService: cl
 jest.mock('global-entity-library/lib/browser/global-entity-import-settings', () => ({ GlobalEntityImportSettings: class {} }))
 jest.mock('app-state/lib/browser/state/app-state-service', () => ({ AppStateService: class {} }))
 jest.mock('global-entity-library/lib/browser/global-entity-library-store', () => ({
-  isSupportedGlobalEntityType: (type: string) => ['author', 'datasetContact'].includes(type),
+  isSupportedGlobalEntityType: (type: string) =>
+    !['file', 'dataset', 'description', 'dsdescription'].includes(type.split(/[\/#]/).pop()?.toLowerCase() ?? ''),
   getPrimaryEntityType: (entity: Record<string, string[]>) => entity['@type'][0],
   sanitizeGlobalEntity: (entity: unknown) => entity,
   withDefaultDisplayName: (entity: unknown) => entity,

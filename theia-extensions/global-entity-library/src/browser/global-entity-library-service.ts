@@ -220,10 +220,10 @@ export class GlobalEntityLibraryService implements FrontendApplicationContributi
     private promptForAutomaticImport(root: URI): void {
         if (!this.layoutReady || this.importPrompt) return
         const dialog = new ConfirmDialog({
-            title: nls.localize('rockit/globalEntities/importTitle', 'Add contacts to the Global Entity Library?'),
+            title: nls.localize('rockit/globalEntities/importTitle', 'Add reusable entities to the Global Entity Library?'),
             msg: nls.localize(
                 'rockit/globalEntities/importPrompt',
-                'Allow RocKIT to copy existing and future authors and points of contact from this workspace, including contact details, into the Global Entity Library? These records will be available in other workspaces.',
+                'Allow RocKIT to copy existing and future reusable entities from this workspace into the Global Entity Library? Files, datasets, and description records are excluded. Stored entities will be available in other workspaces.',
             ),
             ok: nls.localize('rockit/globalEntities/importYes', 'Yes, enable'),
             cancel: nls.localize('rockit/globalEntities/importNo', 'No'),
@@ -456,7 +456,7 @@ export class GlobalEntityLibraryService implements FrontendApplicationContributi
         for (const source of enabled === true ? graph : []) {
             const entityId = typeof source['@id'] === 'string' ? source['@id'].trim() : ''
             const type = this.getSupportedType(source)
-            if (!entityId || !type) continue
+            if (!entityId || entityId === 'ro-crate-metadata.json' || !type) continue
 
             const record = this.projectEntity(source, type)
             const hash = this.hashRecord(record)
@@ -569,6 +569,9 @@ export class GlobalEntityLibraryService implements FrontendApplicationContributi
     protected getSupportedType(entity: Record<string, unknown>): SupportedGlobalEntityType | undefined {
         const raw = entity['@type']
         const types = Array.isArray(raw) ? raw : [raw]
+        if (types.some(type => typeof type === 'string' && !isSupportedGlobalEntityType(type))) {
+            return undefined
+        }
         return types.find((type): type is SupportedGlobalEntityType =>
             typeof type === 'string' && isSupportedGlobalEntityType(type),
         )
