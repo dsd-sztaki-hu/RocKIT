@@ -16,7 +16,7 @@ import { findDuplicateRoCrateIds } from 'app-state/lib/common/duplicate-ro-crate
 import {
     getPrimaryEntityType,
     isSupportedGlobalEntityType,
-    sanitizeGlobalEntity,
+    withDefaultDisplayName,
     type SupportedGlobalEntityType,
 } from './global-entity-library-store'
 import { GlobalEntityLibraryStore } from './global-entity-library-store'
@@ -354,7 +354,7 @@ export class GlobalEntityLibraryService implements FrontendApplicationContributi
             const normalized: GlobalEntityRecord = {
                 recordId: record.recordId,
                 entity: {
-                    ...sanitizeGlobalEntity(record.entity),
+                    ...withDefaultDisplayName(record.entity, type),
                     '@type': [type],
                 },
                 relationships: record.relationships ?? {},
@@ -563,7 +563,7 @@ export class GlobalEntityLibraryService implements FrontendApplicationContributi
             const normalized = withoutEntityReferences(value)
             if (normalized !== undefined) entity[property] = normalized
         }
-        return { entity: sanitizeGlobalEntity(entity), relationships: {} }
+        return { entity: withDefaultDisplayName(entity, type), relationships: {} }
     }
 
     protected getSupportedType(entity: Record<string, unknown>): SupportedGlobalEntityType | undefined {

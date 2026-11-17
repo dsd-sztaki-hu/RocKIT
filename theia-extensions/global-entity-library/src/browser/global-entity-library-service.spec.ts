@@ -24,6 +24,11 @@ jest.mock('./global-entity-library-store', () => ({
         const { '@id': _id, '@reverse': _reverse, recordId: _recordId, relationships: _relationships, ...safe } = entity
         return safe
     },
+    withDefaultDisplayName: (entity: Record<string, unknown>, type: string) => {
+        const { '@id': _id, '@reverse': _reverse, recordId: _recordId, relationships: _relationships, ...safe } = entity
+        const roleName = type === 'author' ? safe.authorName : safe.datasetContactName
+        return safe.name || !roleName ? safe : { ...safe, name: roleName }
+    },
 }))
 jest.mock('./global-entity-mapping-store', () => ({
     GlobalEntityMappingStore: class GlobalEntityMappingStore {},
@@ -103,6 +108,23 @@ describe('GlobalEntityLibraryService', () => {
             author: [{
                 recordId: 'record-1',
                 entity: { '@type': ['author'], name: 'Ada' },
+                relationships: {},
+            }],
+        })
+    })
+
+    it('adds a display name when a saved record only has its metadata name', async () => {
+        const service = createService()
+
+        await service.saveRecord({
+            recordId: 'record-1',
+            entity: { '@type': 'author', authorName: 'Ada Lovelace' },
+        })
+
+        expect(service.store.save).toHaveBeenCalledWith({
+            author: [{
+                recordId: 'record-1',
+                entity: { '@type': ['author'], authorName: 'Ada Lovelace', name: 'Ada Lovelace' },
                 relationships: {},
             }],
         })

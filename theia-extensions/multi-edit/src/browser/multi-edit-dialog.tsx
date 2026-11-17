@@ -3626,6 +3626,7 @@ export class MultiEditDialog extends ReactDialog<string> {
     const candidates = graph.filter((entry) =>
       this.entityMatchesTypes(entry, field.entityTypes),
     )
+    const candidateIds = new Set(candidates.map((entry) => String(entry['@id'] ?? '')))
     const existingOptionsWithLabel = candidates.map((entry) => {
       const id = String(entry['@id'])
       const name = this.getEntityDisplayName(entry)
@@ -3653,10 +3654,23 @@ export class MultiEditDialog extends ReactDialog<string> {
       .map(({ rawLabel, ...rest }) => rest)
     const globalOptionsWithLabel = this.globalEntityDocuments
       .filter((entry) => this.entityMatchesTypes(entry, field.entityTypes))
+      .filter((entry) => !candidateIds.has(String(entry['@id'] ?? '')))
       .map((entry) => {
         const recordId = String(entry.globalRecordId ?? '')
         const entityId = String(entry['@id'] ?? '')
-        const name = this.getEntityDisplayName(entry)
+        const roleName = this.getEntityDisplayName(entry)
+        const displayName = typeof entry.name === 'string' && entry.name.trim()
+          ? entry.name.trim()
+          : roleName
+        const details = [
+          roleName !== displayName ? roleName : '',
+          entry.authorAffiliation ?? entry.datasetContactAffiliation,
+          entry.datasetContactEmail ?? entry.email,
+          entry.authorIdentifier ?? entry.identifier,
+          recordId,
+        ].flatMap((value) => Array.isArray(value) ? value : [value])
+          .map((value) => String(value ?? '').trim())
+          .filter(Boolean)
         const rawType =
           this.getEntityTypeName(entry) ??
           field.entityTypes[0] ??
@@ -3667,11 +3681,13 @@ export class MultiEditDialog extends ReactDialog<string> {
           label: (
             <span className="entities-overview-entity-option">
               <span className="entities-overview-entity-option-type">{typeLabel}</span>
-              <span className="entities-overview-entity-option-name">{name}</span>
+              <span className="entities-overview-entity-option-name">{displayName}</span>
+              <span className="entities-overview-entity-option-details">{details.join(' · ')}</span>
             </span>
           ),
-          title: entityId,
-          rawLabel: String(name ?? '').toLowerCase(),
+          title: [displayName, ...details, entityId].filter(Boolean).join(' · '),
+          rawLabel: [displayName, ...details, entityId, JSON.stringify(entry)]
+            .join(' ').toLowerCase(),
         }
       })
       .filter((option) => Boolean(this.parseGlobalEntityToken(option.value)))

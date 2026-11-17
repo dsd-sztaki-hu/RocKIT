@@ -48,4 +48,28 @@ describe('GlobalEntityLibraryStore collection normalization', () => {
         expect(() => normalize([])).toThrow('must be a JSON object grouped by entity type')
         expect(() => normalize(null)).toThrow('must be a JSON object grouped by entity type')
     })
+
+    it('defaults a missing display name from the role-specific name', () => {
+        expect(normalize({
+            author: [{
+                recordId: 'ada',
+                entity: { '@type': 'author', authorName: 'Ada Lovelace' },
+            }],
+            datasetContact: [{
+                recordId: 'contact',
+                entity: { datasetContactName: 'Support' },
+            }],
+        })).toEqual({
+            author: [{
+                recordId: 'ada',
+                entity: { '@type': ['author'], authorName: 'Ada Lovelace', name: 'Ada Lovelace' },
+                relationships: undefined,
+            }],
+            datasetContact: [{
+                recordId: 'contact',
+                entity: { '@type': ['datasetContact'], datasetContactName: 'Support', name: 'Support' },
+                relationships: undefined,
+            }],
+        })
+    })
 })

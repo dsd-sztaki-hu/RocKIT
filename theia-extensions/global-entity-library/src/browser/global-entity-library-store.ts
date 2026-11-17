@@ -40,6 +40,27 @@ export const getEntityName = (entity: Record<string, unknown>): string => {
     return raw === undefined || raw === null ? '' : String(raw)
 }
 
+export const getEntityRoleName = (
+    entity: Record<string, unknown>,
+    type = getPrimaryEntityType(entity),
+): string => {
+    const property = type === 'author'
+        ? 'authorName'
+        : type === 'datasetContact'
+            ? 'datasetContactName'
+            : undefined
+    if (!property) return ''
+    const raw = entity[property]
+    if (Array.isArray(raw)) return raw.map(value => String(value)).join(', ')
+    return raw === undefined || raw === null ? '' : String(raw)
+}
+
+/** Display labels are independent from the role-specific metadata name. */
+export const getEntityDisplayName = (
+    entity: Record<string, unknown>,
+    type = getPrimaryEntityType(entity),
+): string => getEntityName(entity).trim() || getEntityRoleName(entity, type).trim()
+
 export const sanitizeGlobalEntity = (
     entity: Record<string, unknown>,
 ): Record<string, unknown> => {
@@ -53,13 +74,24 @@ export const sanitizeGlobalEntity = (
     return safeEntity
 }
 
+export const withDefaultDisplayName = (
+    entity: Record<string, unknown>,
+    type = getPrimaryEntityType(entity),
+): Record<string, unknown> => {
+    const sanitized = sanitizeGlobalEntity(entity)
+    const displayName = getEntityDisplayName(sanitized, type)
+    return displayName && !getEntityName(sanitized).trim()
+        ? { ...sanitized, name: displayName }
+        : sanitized
+}
+
 export const sortGlobalEntityCollection = (
     collection: GlobalEntityCollection,
 ): GlobalEntityCollection => {
     const sorted: GlobalEntityCollection = {}
     for (const type of Object.keys(collection).filter(isSupportedGlobalEntityType).sort(compareText)) {
         sorted[type] = [...collection[type]].sort((left, right) =>
-            compareText(getEntityName(left.entity), getEntityName(right.entity)) ||
+            compareText(getEntityDisplayName(left.entity), getEntityDisplayName(right.entity)) ||
             compareText(left.recordId, right.recordId),
         )
     }
@@ -126,7 +158,7 @@ export class GlobalEntityLibraryStore {
             const records = rawRecords.filter(this.isRecord).map(record => ({
                 recordId: record.recordId,
                 entity: {
-                    ...sanitizeGlobalEntity(record.entity),
+                    ...withDefaultDisplayName(record.entity, type),
                     '@type': [type],
                 },
                 relationships: this.normalizeRelationships(record.relationships),

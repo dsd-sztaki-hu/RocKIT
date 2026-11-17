@@ -25,6 +25,7 @@ jest.mock('global-entity-library/lib/browser/global-entity-library-store', () =>
   isSupportedGlobalEntityType: (type: string) => ['author', 'datasetContact'].includes(type),
   getPrimaryEntityType: (entity: Record<string, string[]>) => entity['@type'][0],
   sanitizeGlobalEntity: (entity: unknown) => entity,
+  withDefaultDisplayName: (entity: unknown) => entity,
   GlobalEntityLibraryStore: class {},
 }))
 jest.mock('global-entity-library/lib/browser/global-entity-mapping-store', () => ({ GlobalEntityMappingStore: class {} }))
