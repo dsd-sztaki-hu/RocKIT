@@ -20,7 +20,7 @@ function normalizeExportLogEntries(value) {
     const events = readEvents(candidate)
     if (!events.length) continue
     const { syncedAt: _syncedAt, ...normalized } = candidate
-    const key = `${normalizeUrl(repository)}\n${mappingFile}`
+    const key = `${text(candidate.repositoryId) ? `id:${text(candidate.repositoryId)}` : `url:${normalizeUrl(repository)}`}\n${mappingFile}`
     const previous = grouped.get(key)
     const latest = events.at(-1)
     const lastSuccessfulActionAt = latest.status === 'success'

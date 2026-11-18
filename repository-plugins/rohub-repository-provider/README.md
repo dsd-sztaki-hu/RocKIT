@@ -1,8 +1,8 @@
 # RocKIT ROHub repository provider
 
 This extension registers ROHub as a repository provider in RocKIT. The initial
-implementation covers connection authentication, validation, and linking a local
-RO-Crate to an existing ROHub Research Object.
+implementation covers connection authentication, validation, linking a local
+RO-Crate to an existing ROHub Research Object, and a basic file-by-file export.
 
 Authentication follows the public CLI flow documented and implemented by the
 official ROHub Python client:
@@ -30,3 +30,20 @@ official API host, so existing connections using the public portal URL continue
 to work.
 
 Run the focused tests with `yarn test` in this directory.
+
+The Export action currently creates a private Research Object with static metadata:
+`RocKIT test export`, description `Test Research Object exported from RocKIT.`,
+research area `Biology`, and type `Basic Research Object`. This is a development
+implementation; it does not translate local metadata or use a crosswalk yet.
+
+The exporter creates folders, uploads referenced workspace files individually, and
+also uploads the original `ro-crate-metadata.json` as an ordinary resource. That file
+preserves the original metadata for inspection; uploading it does not apply its
+properties to ROHub's native metadata fields. File uploads use file-backed Blobs
+and multipart requests rather than buffering all payloads or creating a ZIP.
+
+Returned Research Object, folder, and resource identifiers are saved incrementally
+in `.rockit/<mapping>.json`. The export log records the selected repository config
+ID and includes failed exports with their completed mappings. Upload progress is
+shown through RocKIT's repository progress UI. This version does not implement
+resuming, update, synchronization, external-file import, or crosswalk mapping.

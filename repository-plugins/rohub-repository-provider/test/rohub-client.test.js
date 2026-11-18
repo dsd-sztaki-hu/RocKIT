@@ -8,6 +8,38 @@ const response = (status, payload, url = 'https://api.rohub.org/api/users/whoami
 })
 
 describe('RohubClient', () => {
+  it('creates Research Objects and folders using authenticated JSON requests', async () => {
+    const fetchImpl = jest.fn().mockResolvedValue(response(201, { identifier: 'created-id' }))
+    const client = new RohubClient({ baseUrl: 'https://api.rohub.org', fetchImpl })
+    await client.createResearchObject({ title: 'Test', access_mode: 'PRIVATE' }, 'token')
+    await client.createFolder('ro-id', 'data', 'parent-id', 'token')
+    expect(fetchImpl.mock.calls.map(([url]) => url)).toEqual([
+      'https://api.rohub.org/api/ros/', 'https://api.rohub.org/api/ros/ro-id/folders/',
+    ])
+    expect(JSON.parse(fetchImpl.mock.calls[1][1].body)).toEqual({ name: 'data', parent_folder: 'parent-id' })
+    expect(fetchImpl.mock.calls[0][1]).toMatchObject({ method: 'POST', headers: {
+      authorization: 'Bearer token', 'content-type': 'application/json',
+    } })
+  })
+
+  it('uploads one file with the multipart fields expected by ROHub', async () => {
+    const fetchImpl = jest.fn().mockResolvedValue(response(201, { identifier: 'resource-id' }))
+    const fileBlob = jest.fn().mockResolvedValue(new Blob(['payload']))
+    const client = new RohubClient({ baseUrl: 'https://api.rohub.org', fetchImpl, fileBlob })
+    await expect(client.uploadResource('ro-id', {
+      filePath: '/local/data.txt', filename: 'data.txt', folderId: 'folder-id',
+    }, 'token')).resolves.toEqual({ identifier: 'resource-id' })
+    expect(fileBlob).toHaveBeenCalledWith('/local/data.txt')
+    const [url, init] = fetchImpl.mock.calls[0]
+    expect(url).toBe('https://api.rohub.org/api/ros/ro-id/resources/')
+    expect(init.headers.authorization).toBe('Bearer token')
+    expect(init.headers['content-type']).toBeUndefined() // fetch supplies the multipart boundary
+    expect(init.body.get('type')).toBe('File')
+    expect(init.body.get('folder')).toBe('folder-id')
+    expect(init.body.get('file').name).toBe('data.txt')
+    expect(await init.body.get('file').text()).toBe('payload')
+  })
+
   it('normalizes the production host and validates the current user', async () => {
     const fetchImpl = jest.fn().mockResolvedValue(response(200, { username: 'ada' }))
     const client = new RohubClient({ baseUrl: 'https://api.rohub.org', fetchImpl })

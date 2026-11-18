@@ -4,6 +4,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // ******************************************************************************************
 
+const { openAsBlob } = require('node:fs')
+
 class RohubApiError extends Error {
   constructor(message, status, url, payload) {
     super(`${message} (${status}) at ${url}: ${payloadSummary(payload)}`)
@@ -15,13 +17,57 @@ class RohubApiError extends Error {
 }
 
 class RohubClient {
-  constructor({ baseUrl, fetchImpl = globalThis.fetch, timeoutMs = 120000 }) {
+  constructor({ baseUrl, fetchImpl = globalThis.fetch, timeoutMs = 120000,
+    uploadTimeoutMs = 30 * 60 * 1000, fileBlob = openAsBlob }) {
     if (typeof fetchImpl !== 'function') {
       throw new Error('A fetch implementation is required.')
     }
     this.baseUrl = normalizeApiBaseUrl(baseUrl)
     this.fetchImpl = fetchImpl
     this.timeoutMs = timeoutMs
+    this.uploadTimeoutMs = uploadTimeoutMs
+    this.fileBlob = fileBlob
+  }
+
+  createResearchObject(metadata, accessToken) {
+    return this.postJson('ros/', metadata, accessToken, 'ROHub Research Object creation failed')
+  }
+
+  createFolder(identifier, name, parentFolder, accessToken) {
+    return this.postJson(`ros/${encodeURIComponent(identifier)}/folders/`, {
+      name,
+      ...(parentFolder ? { parent_folder: parentFolder } : {}),
+    }, accessToken, 'ROHub folder creation failed')
+  }
+
+  async uploadResource(identifier, file, accessToken) {
+    const body = new FormData()
+    body.set('ro', identifier)
+    body.set('type', 'File')
+    body.set('title', file.filename)
+    if (file.folderId) body.set('folder', file.folderId)
+    // A file-backed Blob lets fetch stream multipart uploads without buffering the file.
+    body.set('file', await this.fileBlob(file.filePath), file.filename)
+    return this.requestJson(`ros/${encodeURIComponent(identifier)}/resources/`, {
+      method: 'POST',
+      headers: {
+        accept: 'application/json',
+        authorization: `Bearer ${requireText(accessToken, 'An ROHub access token is required.')}`,
+      },
+      body,
+    }, `ROHub upload failed for ${file.filename}`, this.uploadTimeoutMs)
+  }
+
+  postJson(path, body, accessToken, errorPrefix) {
+    return this.requestJson(path, {
+      method: 'POST',
+      headers: {
+        accept: 'application/json',
+        'content-type': 'application/json',
+        authorization: `Bearer ${requireText(accessToken, 'An ROHub access token is required.')}`,
+      },
+      body: JSON.stringify(body),
+    }, errorPrefix)
   }
 
   async whoAmI(accessToken) {
@@ -63,10 +109,10 @@ class RohubClient {
     }, errorPrefix)
   }
 
-  async requestJson(path, init, errorPrefix) {
+  async requestJson(path, init, errorPrefix, timeoutMs = this.timeoutMs) {
     const url = new URL(path, this.baseUrl).toString()
     const controller = new AbortController()
-    const timeout = setTimeout(() => controller.abort(), this.timeoutMs)
+    const timeout = setTimeout(() => controller.abort(), timeoutMs)
     try {
       const response = await this.fetchImpl(url, {
         ...init,

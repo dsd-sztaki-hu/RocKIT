@@ -173,6 +173,19 @@ describe('DataRepositoryManagerWidget', () => {
     jest.restoreAllMocks()
   })
 
+  it('runs the RoHub dummy export without opening the crosswalk picker', async () => {
+    const { widget } = createWidget()
+    const rohub = { ...repository, providerId: 'rohub' }
+    widget.hasUnsavedRoCrateChanges = jest.fn(() => false)
+    widget.selectCrosswalkForUpload = jest.fn()
+    widget.executePluginRepositoryOperation = jest.fn().mockResolvedValue(undefined)
+    await widget.handleExportToRemote({ repository: rohub, action: 'export' })
+    expect(widget.selectCrosswalkForUpload).not.toHaveBeenCalled()
+    expect(widget.executePluginRepositoryOperation).toHaveBeenCalledWith(rohub, 'create', {
+      repository: rohub, exportTarget: undefined, syncMode: undefined,
+    })
+  })
+
   it('loads repository connections and clears stale table selection', async () => {
     const { widget, storeService } = createWidget()
     widget.selectedKeys = ['stale-selection']

@@ -73,7 +73,7 @@ class RohubLinkOperation {
     const mapping = this.buildEntityIdMapping(localCrate, remoteCrate)
     const repositoryUrl = this.normalizeBaseUrl(repository.baseUrl)
     const mappingFileName =
-      (await this.findExistingMappingFile(rootUri, repositoryUrl, identifier)) ||
+      (await this.findExistingMappingFile(rootUri, repository, identifier)) ||
       (await this.createUniqueMappingFile(rootUri))
     await this.writeJson(
       this.vscode.Uri.joinPath(rootUri, '.rockit', mappingFileName),
@@ -86,6 +86,7 @@ class RohubLinkOperation {
       pid: identifier,
       target,
       repository: repositoryUrl,
+      repositoryId: repository.id,
       mappingFile: mappingFileName,
       crosswalkFile: repository.crosswalkId,
       syncType: 'update',
@@ -103,6 +104,7 @@ class RohubLinkOperation {
       remoteId: identifier,
       target,
       repository: repositoryUrl,
+      repositoryId: repository.id,
       mappingFileName,
       mappedEntityCount: Object.keys(mapping).length - unmappedEntityIds.length,
       unmappedEntityIds,
@@ -122,13 +124,15 @@ class RohubLinkOperation {
     const repositoryUrl = this.normalizeBaseUrl(repository.baseUrl).toLowerCase()
     const latestByMappingFile = new Map()
     for (const entry of entries) {
-      if (this.normalizeBaseUrl(entry.repository).toLowerCase() !== repositoryUrl) continue
+      if (entry.repositoryId ? entry.repositoryId !== repository.id :
+          this.normalizeBaseUrl(entry.repository).toLowerCase() !== repositoryUrl) continue
       const pid = this.text(entry.pid) || this.extractIdentifier(entry.target)
       if (!pid || !this.text(entry.mappingFile)) continue
       latestByMappingFile.set(entry.mappingFile, {
         pid,
         target: entry.target,
         repository: entry.repository,
+        repositoryId: entry.repositoryId,
         mappingFile: entry.mappingFile,
         crosswalkFile: entry.crosswalkFile,
         lastSuccessfulActionAt: entry.lastSuccessfulActionAt,
@@ -253,7 +257,8 @@ class RohubLinkOperation {
     ))
     return entries
       .filter(entry => this.text(entry.pid) === identifier &&
-        this.normalizeBaseUrl(entry.repository).toLowerCase() === repository.toLowerCase())
+        (entry.repositoryId ? entry.repositoryId === repository.id :
+          this.normalizeBaseUrl(entry.repository).toLowerCase() === this.normalizeBaseUrl(repository.baseUrl).toLowerCase()))
       .sort((left, right) => (right.lastSuccessfulActionAt || '')
         .localeCompare(left.lastSuccessfulActionAt || ''))[0]?.mappingFile
   }
