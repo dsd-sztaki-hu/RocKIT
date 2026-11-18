@@ -37,6 +37,7 @@ export class GlobalEntityLibraryWidget extends ReactWidget {
     protected collection: GlobalEntityCollection = {}
     protected profile?: Record<string, any>
     protected loading = true
+    protected loadError?: string
 
     @postConstruct()
     protected init(): void {
@@ -54,6 +55,7 @@ export class GlobalEntityLibraryWidget extends ReactWidget {
         this.toDispose.push(this.appStateService.onDidChangeSelector(state => state.profile)(updateProfile))
         this.toDispose.push(this.libraryService.onDidChangeCollection(collection => {
             this.collection = collection
+            this.loadError = undefined
             this.loading = false
             this.update()
         }))
@@ -65,13 +67,12 @@ export class GlobalEntityLibraryWidget extends ReactWidget {
         this.update()
         try {
             this.collection = await this.libraryService.getCollection()
+            this.loadError = undefined
         } catch (error) {
             console.error('[GlobalEntityLibrary] Failed to load global entities:', error)
-            this.messageService.error(nls.localize(
-                'rockit/globalEntities/loadFailed',
-                'Failed to load the global entity library: {0}',
-                error instanceof Error ? error.message : String(error),
-            ))
+            this.loadError = error instanceof SyntaxError
+                ? nls.localize('rockit/globalEntities/invalidJson', 'global-entities.json contains invalid JSON.')
+                : error instanceof Error ? error.message : String(error)
         } finally {
             this.loading = false
             this.update()
@@ -111,6 +112,12 @@ export class GlobalEntityLibraryWidget extends ReactWidget {
         this.deleteRecords([recordId])
 
     protected render(): React.ReactNode {
+        if (this.loadError) {
+            return <div className="global-entity-library-error" role="alert">
+                <strong>{nls.localize('rockit/globalEntities/unavailable', 'Global Entity Library is unavailable.')}</strong>
+                <span>{this.loadError}</span>
+            </div>
+        }
         return <AntdThemeProvider themeService={this.themeService}>
             <GlobalEntityLibraryTable
                 collection={this.collection}

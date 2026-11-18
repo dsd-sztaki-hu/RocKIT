@@ -17,6 +17,19 @@
     font-size: var(--theia-ui-font-size1);
 }
 
+.global-entity-library-error {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    margin: 12px;
+    padding: 12px;
+    border: 1px solid var(--theia-inputValidation-errorBorder, var(--theia-errorForeground));
+    border-radius: 3px;
+    color: var(--theia-inputValidation-errorForeground, var(--theia-errorForeground));
+    background: var(--theia-inputValidation-errorBackground, var(--theia-editor-background));
+    overflow-wrap: anywhere;
+}
+
 .global-entity-library-table {
     box-sizing: border-box;
     display: flex;

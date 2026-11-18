@@ -208,6 +208,30 @@ test.describe('Workspace consent for automatic global entity import', () => {
 })
 
 test.describe('Electron Global Entity Library', () => {
+  test('shows a persistent error for invalid library JSON and reloads after repair', async ({
+    electronRuntime,
+    rockit,
+  }) => {
+    await rockit.shell.waitForReady()
+    const libraryPath = path.join(electronRuntime.paths.rockitRoot, 'global-entities.json')
+    const brokenJson = '{"author":'
+    await writeFile(libraryPath, brokenJson)
+    const reopened = await electronRuntime.restartWithPersistedState()
+    await reopened.shell.waitForReady()
+    await reopened.shell.runCommand('Open Global Entity Library')
+    const error = reopened.globalEntities.root.getByRole('alert')
+    await expect(error).toContainText('Global Entity Library is unavailable.')
+    await expect(error).toContainText('global-entities.json contains invalid JSON.')
+    await expect(reopened.globalEntities.table).toHaveCount(0)
+    expect(await readFile(libraryPath, 'utf8')).toBe(brokenJson)
+
+    await writeFile(libraryPath, '{}')
+    await reopened.shell.activateTab('Metadata: ./')
+    await reopened.globalEntities.open()
+    await expect(error).toHaveCount(0)
+    expect(await readFile(libraryPath, 'utf8')).toBe('{}')
+  })
+
   test('creates a global author, selects it in the crate, and persists its mapping', async ({
     electronDiagnostics,
     electronRuntime,

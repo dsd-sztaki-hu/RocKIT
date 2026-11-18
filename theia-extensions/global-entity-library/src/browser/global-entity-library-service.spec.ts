@@ -79,6 +79,18 @@ const createService = (collection: Record<string, unknown[]> = {}): TestService 
 }
 
 describe('GlobalEntityLibraryService', () => {
+    it('retries loading after corrupt library JSON is corrected without overwriting the file', async () => {
+        const service = createService()
+        service.store.load.mockRejectedValueOnce(new SyntaxError('Invalid JSON'))
+
+        await expect(service.getCollection()).rejects.toThrow('Invalid JSON')
+        expect(service.store.save).not.toHaveBeenCalled()
+
+        await expect(service.getCollection()).resolves.toEqual({})
+        expect(service.store.load).toHaveBeenCalledTimes(2)
+        expect(service.store.save).not.toHaveBeenCalled()
+    })
+
     it('replaces a duplicate record identifier and removes transient entity fields', async () => {
         const service = createService({
             author: [{ recordId: 'record-1', entity: { '@type': ['author'], name: 'Old' } }],

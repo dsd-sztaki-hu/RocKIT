@@ -396,7 +396,10 @@ export class GlobalEntityLibraryService implements FrontendApplicationContributi
                 this.rebuildRecordIndexes()
                 this.initialized = true
                 this.collectionChangedEmitter.fire(this.collection)
-            })()
+            })().catch(error => {
+                this.initialization = undefined
+                throw error
+            })
         }
         await this.initialization
     }
