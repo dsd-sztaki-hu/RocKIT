@@ -72,7 +72,7 @@ class ArpLinkOperation {
     progress.report({ message: 'Generating ARP entity mapping...' })
     const mapping = this.buildEntityIdMapping(localCrate, remoteCrate)
     const mappingFileName =
-      (await this.findExistingMappingFile(rootUri, repository.baseUrl, pid)) ||
+      (await this.findExistingMappingFile(rootUri, repository, pid)) ||
       (await this.createUniqueMappingFile(rootUri))
     await this.writeJson(
       this.vscode.Uri.joinPath(rootUri, '.rockit', mappingFileName),
@@ -83,6 +83,7 @@ class ArpLinkOperation {
       pid,
       target,
       repository: this.normalizeBaseUrl(repository.baseUrl),
+      repositoryId: repository.id,
       mappingFile: mappingFileName,
       crosswalkFile: input.crosswalkId,
       syncType: 'update',
@@ -100,6 +101,7 @@ class ArpLinkOperation {
       pid,
       target,
       repository: this.normalizeBaseUrl(repository.baseUrl),
+      repositoryId: repository.id,
       mappingFileName,
       mappedEntityCount: Object.keys(mapping).length - unmappedEntityIds.length,
       unmappedEntityIds,
@@ -173,11 +175,12 @@ class ArpLinkOperation {
     const entries = normalizeExportLogEntries(await this.readExportLog(
       this.vscode.Uri.joinPath(rootUri, '.rockit', 'export-log.json'),
     ))
-    const normalizedRepository = this.normalizeBaseUrl(repository).toLowerCase()
+    const normalizedRepository = this.normalizeBaseUrl(repository.baseUrl).toLowerCase()
     const normalizedPid = this.normalizePid(pid)
     return entries
       .filter(entry =>
-        this.normalizeBaseUrl(entry.repository).toLowerCase() === normalizedRepository &&
+        (entry.repositoryId ? entry.repositoryId === repository.id :
+          this.normalizeBaseUrl(entry.repository).toLowerCase() === normalizedRepository) &&
         this.normalizePid(entry.pid || entry.target) === normalizedPid)
       .sort((left, right) =>
         (right.lastSuccessfulActionAt || '').localeCompare(left.lastSuccessfulActionAt || ''))[0]

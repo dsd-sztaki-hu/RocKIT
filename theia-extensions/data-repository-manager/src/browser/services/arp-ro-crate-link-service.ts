@@ -15,6 +15,7 @@ import { DataRepositoryConfig } from '../types'
 import {
   appendExportLogEvent,
   ExportLogEntry,
+  matchesExportRepository,
   normalizeExportLogEntries,
   serializeExportLogEntries,
 } from './export-log'
@@ -101,11 +102,12 @@ export class ArpRoCrateLinkService {
       localCrate, remote.remoteFiles,
     )
     const mappingFileName =
-      (await this.findExistingMappingFile(rootUri, baseUrl, remote.persistentId)) ??
+      (await this.findExistingMappingFile(rootUri, repository, remote.persistentId)) ??
       (await this.createUniqueMappingFileName(rootUri))
     await this.saveEntityIdMapping(rootUri, mappingFileName, mapping)
     const datasetName = this.getRootDatasetName(localCrate) ?? remote.remoteDatasetTitle
     await this.appendExportLog(rootUri, {
+      repositoryId: repository.id,
       target: remote.target,
       repository: baseUrl,
       mappingFile: mappingFileName,
@@ -284,18 +286,17 @@ export class ArpRoCrateLinkService {
 
   protected async findExistingMappingFile(
     rootUri: URI,
-    repository: string,
+    repository: DataRepositoryConfig,
     pid: string,
   ): Promise<string | undefined> {
     const entries = await this.readExportLogEntries(
       rootUri.resolve('.rockit').resolve(EXPORT_LOG_FILE_NAME),
     )
-    const normalizedRepository = this.normalizeBaseUrl(repository)
     const normalizedPid = this.normalizePid(pid)
     return entries
       .filter(
         (entry) =>
-          this.normalizeBaseUrl(entry.repository) === normalizedRepository &&
+          matchesExportRepository(entry, repository) &&
           this.normalizePid(entry.target) === normalizedPid,
       )
       .sort((a, b) =>

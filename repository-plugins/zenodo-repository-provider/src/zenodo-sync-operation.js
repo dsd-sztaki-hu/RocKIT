@@ -51,6 +51,7 @@ class ZenodoSyncOperation extends ZenodoCreateOperation {
       pid: String(exportTarget.pid),
       target: exportTarget.target,
       repository: this.normalizeBaseUrl(repository.baseUrl),
+      repositoryId: repository.id,
       mappingFile: exportTarget.mappingFile,
       crosswalkFile: input?.crosswalkId,
       syncType: 'sync',

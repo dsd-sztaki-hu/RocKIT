@@ -4,6 +4,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // ******************************************************************************************
 
+import { matchesExportRepository } from './services/export-log'
 import {
   BaseWidget,
   Message,
@@ -878,13 +879,18 @@ export class DataRepositoryManagerWidget extends BaseWidget implements StatefulW
             >(repository, 'listTargets', { repository })) ?? []
         }),
     )
-    return this.mergeExportTargets(
+    const targets = this.mergeExportTargets(
       await this.arpExportService.listExportTargets(repositories.filter(
         repository => !repository.providerId || repository.providerId === 'arp')),
       await this.nativeExportService.listExportTargets(repositories.filter(
         repository => !repository.providerId || repository.providerId === 'dataverse')),
       pluginTargets,
     )
+    for (const repository of repositories) {
+      targets[repository.id] = (targets[repository.id] ?? []).filter(target =>
+        matchesExportRepository(target, repository))
+    }
+    return targets
   }
 
   protected findRepositoriesFromDatasetUrl(

@@ -67,7 +67,7 @@ class ZenodoLinkOperation extends ZenodoCreateOperation {
     progress.report({ message: 'Generating Zenodo entity mapping...' })
     const mapping = this.buildMapping(crate, remoteFiles)
     const mappingFileName =
-      (await this.findExistingMappingFile(rootUri, repository.baseUrl, depositionId)) ||
+      (await this.findExistingMappingFile(rootUri, repository, depositionId)) ||
       (await this.createUniqueMappingFile(rootUri))
     await this.writeJson(
       this.vscode.Uri.joinPath(rootUri, '.rockit', mappingFileName),
@@ -81,6 +81,7 @@ class ZenodoLinkOperation extends ZenodoCreateOperation {
       pid: depositionId,
       target,
       repository: this.normalizeBaseUrl(repository.baseUrl),
+      repositoryId: repository.id,
       mappingFile: mappingFileName,
       crosswalkFile: input?.crosswalkId,
       syncType: 'update',
@@ -98,6 +99,7 @@ class ZenodoLinkOperation extends ZenodoCreateOperation {
       remoteId: depositionId,
       target,
       repository: this.normalizeBaseUrl(repository.baseUrl),
+      repositoryId: repository.id,
       mappingFileName,
       mappedEntityCount: Object.keys(mapping).length - unmappedEntityIds.length,
       unmappedEntityIds,
@@ -185,12 +187,13 @@ class ZenodoLinkOperation extends ZenodoCreateOperation {
         this.vscode.Uri.joinPath(rootUri, '.rockit', 'export-log.json'),
       ),
     )
-    const normalizedRepository = this.normalizeBaseUrl(repository).toLowerCase()
+    const normalizedRepository = this.normalizeBaseUrl(repository.baseUrl).toLowerCase()
     return entries
       .filter(
         (entry) =>
           this.text(entry.pid) === depositionId &&
-          this.normalizeBaseUrl(entry.repository).toLowerCase() === normalizedRepository,
+          (entry.repositoryId ? entry.repositoryId === repository.id :
+          this.normalizeBaseUrl(entry.repository).toLowerCase() === normalizedRepository),
       )
       .sort((left, right) =>
         (right.lastSuccessfulActionAt || '').localeCompare(

@@ -61,6 +61,7 @@ export class DataRepositoryExportRecordService {
 
   protected matches(record: Record<string, unknown>, target: DataRepositoryExportTarget): boolean {
     return !!record && typeof record === 'object' &&
+      record.repositoryId === target.repositoryId &&
       typeof record.repository === 'string' &&
       record.repository.trim().replace(/\/+$/, '').toLowerCase() ===
         target.repository.trim().replace(/\/+$/, '').toLowerCase() &&

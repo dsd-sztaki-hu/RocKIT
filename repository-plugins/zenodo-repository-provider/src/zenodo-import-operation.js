@@ -388,6 +388,7 @@ class ZenodoImportOperation extends ZenodoCreateOperation {
       pid: recordId,
       target,
       repository: this.normalizeBaseUrl(repository.baseUrl),
+      repositoryId: repository.id,
       mappingFile,
       crosswalkFile: crosswalkId,
       syncType: 'update',

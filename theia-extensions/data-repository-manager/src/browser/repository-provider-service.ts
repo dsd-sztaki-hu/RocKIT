@@ -282,6 +282,7 @@ export class RepositoryProviderService {
       pid: String(result.remoteId || ''),
       target: String(result.landingPage || ''),
       repository: repository.baseUrl.replace(/\/+$/, ''),
+      repositoryId: repository.id,
       mappingFile: String(result.mappingFile || ''),
       crosswalkFile: crosswalkId,
       syncType: action,
