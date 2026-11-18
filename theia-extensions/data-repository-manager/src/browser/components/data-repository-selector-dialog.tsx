@@ -65,12 +65,14 @@ export class DataRepositorySelectorDialog extends AbstractDialog<DataRepositoryS
         private readonly repositoryFilter?: (repository: DataRepositoryConfig) => boolean
     ) {
         super({
-            title: nls.localize('rockit/dataRepository/selectRepository', 'Select Data Repository')
+            title: selectionOperation === 'link'
+                ? nls.localize('rockit/dataRepository/selectRepositoryAccount', 'Select Repository Account')
+                : nls.localize('rockit/dataRepository/selectRepository', 'Select Data Repository')
         });
 
         this.contentNode.style.width = '720px';
         this.contentNode.style.maxWidth = '90vw';
-        this.contentNode.style.height = '560px';
+        this.contentNode.style.height = this.selectionOperation === 'link' ? 'auto' : '560px';
         this.contentNode.style.maxHeight = '85vh';
         this.contentNode.style.padding = '0';
 
@@ -205,7 +207,7 @@ export class DataRepositorySelectorDialog extends AbstractDialog<DataRepositoryS
 
         this.reactRoot.render(
             <div
-                className="data-repo-selector"
+                className={`data-repo-selector${this.selectionOperation === 'link' ? ' data-repo-selector--accounts' : ''}`}
                 onClick={() => {
                     if (this.openSyncMenuKey) {
                         this.openSyncMenuKey = undefined;
@@ -225,7 +227,9 @@ export class DataRepositorySelectorDialog extends AbstractDialog<DataRepositoryS
                             <DnsIcon className="data-repo-selector__header-icon" />
                         </div>
                         <div>
-                            <div className="data-repo-selector__title">{nls.localize('rockit/dataRepository/chooseRepository', 'Choose Repository')}</div>
+                            <div className="data-repo-selector__title">{this.selectionOperation === 'link'
+                                ? nls.localize('rockit/dataRepository/chooseAccount', 'Choose Account')
+                                : nls.localize('rockit/dataRepository/chooseRepository', 'Choose Repository')}</div>
                             <div className="data-repo-selector__description">
                                 {this.selectionOperation === 'link'
                                     ? nls.localize(
@@ -297,9 +301,23 @@ export class DataRepositorySelectorDialog extends AbstractDialog<DataRepositoryS
         return (
             <div key={repo.id} className="data-repo-selector__repo-group">
                 <div
-                    className="data-repo-selector__item"
+                    className={`data-repo-selector__item${this.selectionOperation === 'link' ? ' data-repo-selector__item--account' : ''}`}
                     title={repo.baseUrl}
                 >
+                    {this.selectionOperation === 'link' && <button
+                        className="data-repo-selector__account-select"
+                        aria-label={nls.localize('rockit/dataRepository/linkViaRepository', 'Link via {0}', repo.title)}
+                        title={!supports('link')
+                            ? nls.localize('rockit/dataRepository/linkUnavailable', 'This repository does not have an available provider that supports linking.')
+                            : undefined}
+                        disabled={!this.hasWorkspace || !supports('link')}
+                        onClick={() => void this.handleSelect(repo, undefined, 'link')}
+                    >
+                        <span className="data-repo-selector__account-select-label">
+                            {nls.localize('rockit/dataRepository/select', 'Select')}
+                            <LinkIcon aria-hidden="true" />
+                        </span>
+                    </button>}
                     <div className="data-repo-selector__item-content">
                         <div className="data-repo-selector__item-icon-box">
                             <StorageIcon className="data-repo-selector__item-icon" />
@@ -354,18 +372,6 @@ export class DataRepositorySelectorDialog extends AbstractDialog<DataRepositoryS
                     <div
                         className="data-repo-selector__export-actions data-repo-selector__repo-actions"
                     >
-                        {this.selectionOperation === 'link' && <button
-                            className="data-repo-selector__export-action"
-                            aria-label={nls.localize('rockit/dataRepository/linkViaRepository', 'Link via {0}', repo.title)}
-                            title={supports('link')
-                                ? nls.localize('rockit/dataRepository/select', 'Select')
-                                : nls.localize('rockit/dataRepository/linkUnavailable', 'This repository does not have an available provider that supports linking.')}
-                            disabled={!this.hasWorkspace || !supports('link')}
-                            onClick={() => void this.handleSelect(repo, undefined, 'link')}
-                        >
-                            <LinkIcon className="data-repo-selector__export-update-icon" />
-                            {nls.localize('rockit/dataRepository/select', 'Select')}
-                        </button>}
                         {this.selectionOperation !== 'link' && supports('import') && <button
                             className="data-repo-selector__export-action"
                             title={nls.localize('rockit/dataRepository/importFromRemote', 'Import from remote')}

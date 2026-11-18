@@ -49,6 +49,7 @@ describe('DataRepositorySelectorDialog', () => {
       true, {}, undefined, undefined, undefined, 'link',
     ) as any
     const accept = jest.spyOn(dialog, 'accept').mockResolvedValue(undefined)
+    const edit = jest.spyOn(dialog, 'handleEditRepository').mockResolvedValue(undefined)
     act(() => dialog.render())
     const select = dialog.contentNode.querySelector('[aria-label="Link via Legacy repository"]')
     expect(select).not.toBeNull()
@@ -56,6 +57,9 @@ describe('DataRepositorySelectorDialog', () => {
     expect(dialog.node.querySelector('.data-repo-selector__link-button')).toBeNull()
     expect(dialog.contentNode.querySelector('[aria-label="Export to Legacy repository"]')).toBeNull()
     expect(dialog.contentNode.querySelector('[aria-label="Import from Legacy repository"]')).toBeNull()
+    await act(async () => dialog.contentNode.querySelector('[aria-label="Edit repository Legacy repository"]').click())
+    expect(edit).toHaveBeenCalledWith(repo)
+    expect(accept).not.toHaveBeenCalled()
     await act(async () => select.click())
     expect(dialog.value).toEqual({ repository: repo, action: 'link' })
     expect(dialog.isValid(dialog.value)).toBe(true)
