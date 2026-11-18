@@ -40,6 +40,62 @@ describe('DataRepositorySelectorDialog', () => {
     document.body.innerHTML = ''
   })
 
+  it('selects a repository for linking without offering unrelated operations', async () => {
+    const repo = repository('arp')
+    const dialog = new DataRepositorySelectorDialog(
+      [repo],
+      { onDidChange: jest.fn(() => ({ dispose: jest.fn() })) } as any,
+      { getProviderForRepository: jest.fn(), supports: jest.fn(() => true) } as any,
+      true, {}, undefined, undefined, undefined, 'link',
+    ) as any
+    const accept = jest.spyOn(dialog, 'accept').mockResolvedValue(undefined)
+    act(() => dialog.render())
+    const select = dialog.contentNode.querySelector('[aria-label="Link via Legacy repository"]')
+    expect(select).not.toBeNull()
+    expect(dialog.isValid(undefined)).toBe(false)
+    expect(dialog.node.querySelector('.data-repo-selector__link-button')).toBeNull()
+    expect(dialog.contentNode.querySelector('[aria-label="Export to Legacy repository"]')).toBeNull()
+    expect(dialog.contentNode.querySelector('[aria-label="Import from Legacy repository"]')).toBeNull()
+    await act(async () => select.click())
+    expect(dialog.value).toEqual({ repository: repo, action: 'link' })
+    expect(dialog.isValid(dialog.value)).toBe(true)
+    expect(accept).toHaveBeenCalled()
+    act(() => dialog.reactRoot.unmount())
+  })
+
+  it('explains when linking is unavailable and disables selection', () => {
+    const repo = repository('arp')
+    const dialog = new DataRepositorySelectorDialog(
+      [repo],
+      { onDidChange: jest.fn(() => ({ dispose: jest.fn() })) } as any,
+      { getProviderForRepository: jest.fn(), supports: jest.fn(() => false) } as any,
+      true, {}, undefined, undefined, undefined, 'link',
+    ) as any
+    act(() => dialog.render())
+    expect(dialog.contentNode.querySelector('[role="alert"]')?.textContent)
+      .toContain('No configured repository supports linking.')
+    expect(dialog.contentNode.querySelector('[aria-label="Link via Legacy repository"]').disabled).toBe(true)
+    act(() => dialog.reactRoot.unmount())
+  })
+
+  it('keeps the account list filtered when repository settings are reloaded', async () => {
+    const matching = repository('arp')
+    const unrelated = { ...matching, id: 'unrelated', baseUrl: 'https://other.example' }
+    const dialog = new DataRepositorySelectorDialog(
+      [matching],
+      {
+        onDidChange: jest.fn(() => ({ dispose: jest.fn() })),
+        loadRepositories: jest.fn().mockResolvedValue([matching, unrelated]),
+      } as any,
+      { getProviderForRepository: jest.fn(), supports: jest.fn(() => true) } as any,
+      true, {}, undefined, undefined, undefined, 'link',
+      repo => repo.baseUrl === matching.baseUrl,
+    ) as any
+    await act(async () => dialog.loadRepositories())
+    expect(dialog.repositories).toEqual([matching])
+    act(() => dialog.reactRoot.unmount())
+  })
+
   it('opens export editing from its pen button without selecting an operation', async () => {
     const repo = repository('arp')
     const target = {
