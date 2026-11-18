@@ -35,6 +35,7 @@ import {
 import { RockitPreferenceTreeLabelProvider } from './rockit-preference-tree-label-provider'
 import { RockitSplashContribution } from './rockit-splash-contribution'
 import { UpdateCheckContribution } from './update-check-contribution'
+import { StartupResizeContribution } from './startup-resize-contribution'
 import '../../src/browser/style/empty-workspace.css'
 import '../../src/browser/style/help-icons.css'
 import '../../src/browser/style/panel-backgrounds.css'
@@ -61,6 +62,8 @@ export default new ContainerModule((bind, _unbind, _isBound, rebind) => {
     }))
     .inSingletonScope()
   bindRockitPreferences(bind)
+  bind(StartupResizeContribution).toSelf().inSingletonScope()
+  bind(FrontendApplicationContribution).toService(StartupResizeContribution)
   bind(ApplicationEditMenuOverrides).toSelf().inSingletonScope()
   bind(FrontendApplicationContribution).toService(ApplicationEditMenuOverrides)
   bind(CommandContribution).toService(ApplicationEditMenuOverrides)
