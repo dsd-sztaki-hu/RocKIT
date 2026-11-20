@@ -659,7 +659,7 @@ export class DataRepositoryManagerWidget extends BaseWidget implements StatefulW
         !['zenodo', 'rohub'].includes(selectedRepo.providerId)
       const crosswalkId = selectCrosswalk
         ? await this.selectCrosswalkForUpload(selectedRepo)
-        : selectedExportTarget?.crosswalkFile
+        : selectedRepo.providerId === 'rohub' ? undefined : selectedExportTarget?.crosswalkFile
       if (selectCrosswalk && crosswalkId === undefined) return
       await this.executePluginRepositoryOperation(selectedRepo, operation, {
         repository: selectedRepo,
@@ -807,7 +807,8 @@ export class DataRepositoryManagerWidget extends BaseWidget implements StatefulW
       }],
     }).open()
     if (!result) return undefined
-    return result.crosswalkId === noCrosswalkValue ? null : result.crosswalkId
+    return result.crosswalkId === noCrosswalkValue ? null
+      : typeof result.crosswalkId === 'string' ? result.crosswalkId : undefined
   }
 
   protected mergeExportTargets(

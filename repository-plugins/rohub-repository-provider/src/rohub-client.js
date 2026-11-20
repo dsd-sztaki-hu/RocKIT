@@ -5,6 +5,8 @@
 // ******************************************************************************************
 
 const { openAsBlob } = require('node:fs')
+const { createHash } = require('node:crypto')
+const { basename } = require('node:path')
 
 class RohubApiError extends Error {
   constructor(message, status, url, payload) {
@@ -43,8 +45,16 @@ class RohubClient {
   }
 
   getJob(identifier, accessToken) {
-    const id = requireText(identifier, 'An ROHub import job identifier is required.')
-    return this.authorizedJson(`jobs/${encodeURIComponent(id)}/`, accessToken, 'ROHub import job lookup failed')
+    const id = requireText(identifier, 'An ROHub job identifier is required.')
+    return this.authorizedJson(`jobs/${encodeURIComponent(id)}/`, accessToken, 'ROHub job lookup failed')
+  }
+
+  deleteResearchObject(identifier, accessToken) {
+    const id = requireText(identifier, 'An ROHub Research Object identifier is required.')
+    return this.requestJson(`ros/${encodeURIComponent(id)}/`, { method: 'DELETE', headers: {
+      accept: 'application/json',
+      authorization: `Bearer ${requireText(accessToken, 'An ROHub access token is required.')}`,
+    } }, 'ROHub Research Object deletion failed')
   }
 
   async whoAmI(accessToken, timeoutMs = this.timeoutMs) {
@@ -102,6 +112,105 @@ class RohubClient {
       'ROHub RO-Crate metadata download failed',
       'application/ld+json',
     )
+  }
+
+  async listObjects(path, accessToken) {
+    const first = new URL(path, this.baseUrl)
+    const visited = new Set()
+    const results = []
+    let url = first
+    while (url) {
+      if (url.origin !== first.origin || url.pathname !== first.pathname || visited.has(url.href) || visited.size >= 1000) {
+        throw new Error('ROHub returned invalid resource pagination.')
+      }
+      visited.add(url.href)
+      const page = await this.authorizedJson(url.href, accessToken, 'ROHub resource lookup failed')
+      if (!Array.isArray(page?.results)) throw new Error('ROHub returned an invalid resource list.')
+      results.push(...page.results)
+      url = page.next ? new URL(page.next, url) : undefined
+    }
+    return results
+  }
+
+  listResources(id, token) { return this.listObjects(`ros/${encodeURIComponent(id)}/resources/`, token) }
+  listFolders(id, token) { return this.listObjects(`ros/${encodeURIComponent(id)}/folders/`, token) }
+  getAuthors(id, token) { return this.authorizedJson(`ros/${encodeURIComponent(id)}/authors/`, token, 'ROHub author lookup failed') }
+  getKeywords(id, token) { return this.authorizedJson(`ros/${encodeURIComponent(id)}/keywords/`, token, 'ROHub keyword lookup failed') }
+  async getLicense(id, token) {
+    try { return await this.authorizedJson(`ros/${encodeURIComponent(id)}/license/`, token, 'ROHub licence lookup failed') }
+    catch (error) { if (error instanceof RohubApiError && error.status === 404) return null; throw error }
+  }
+  listResearchAreas(token) { return this.listObjects('research-areas/?page_size=200', token) }
+  listLicenses(token) { return this.listObjects('search/licenses/?page_size=200', token) }
+  async searchUsers(search, token) {
+    const values = await this.listObjects(`search/users/?search=${encodeURIComponent(search)}&page_size=100`, token)
+    return values.filter(v => !v.other)
+  }
+  createExternalUser(data, token) { return this.mutate('external_users/', 'POST', data, token) }
+  setAuthors(id, agents, token) {
+    return agents.length ? this.mutate(`ros/${encodeURIComponent(id)}/authors/`, 'POST', { ro: id, agents }, token)
+      : this.remove(`ros/${encodeURIComponent(id)}/authors/`, token)
+  }
+  setKeywords(id, value, token) {
+    return value.length ? this.mutate(`ros/${encodeURIComponent(id)}/keywords/`, 'POST', { value }, token)
+      : this.remove(`ros/${encodeURIComponent(id)}/keywords/`, token)
+  }
+  setLicense(id, identifier, token) {
+    return identifier ? this.mutate(`ros/${encodeURIComponent(id)}/license/`, 'POST', { identifier }, token)
+      : this.remove(`ros/${encodeURIComponent(id)}/license/`, token)
+  }
+  getResource(id, token) { return this.authorizedJson(`resources/${encodeURIComponent(id)}/`, token, 'ROHub file lookup failed') }
+  remove(path, token) {
+    return this.requestJson(path, { method: 'DELETE', headers: {
+      authorization: `Bearer ${requireText(token, 'An ROHub access token is required.')}`,
+    } }, 'ROHub association removal failed')
+  }
+
+  mutate(path, method, data, token) {
+    return this.requestJson(path, { method, headers: { accept: 'application/json',
+      authorization: `Bearer ${requireText(token, 'An ROHub access token is required.')}`,
+      'content-type': 'application/json' }, body: JSON.stringify(data) }, 'ROHub update failed')
+  }
+
+  updateResearchObject(id, data, token) {
+    // Use the official SDK's PUT/form contract for native RO fields.
+    // Empty lists produce no form fields (requests.put(data=...) behaves the same).
+    const body = new URLSearchParams()
+    for (const [key, value] of Object.entries(data)) {
+      if (value === undefined || value === null) continue
+      for (const item of Array.isArray(value) ? value : [value]) body.append(key, String(item))
+    }
+    return this.requestJson(`ros/${encodeURIComponent(id)}/`, { method: 'PUT',
+      headers: { accept: 'application/json', authorization: `Bearer ${requireText(token, 'An ROHub access token is required.')}` }, body,
+    }, 'ROHub metadata update failed [PUT]')
+  }
+  updateResource(id, data, token) { return this.mutate(`resources/${encodeURIComponent(id)}/`, 'PATCH', data, token) }
+  createFolder(id, data, token) { return this.mutate(`ros/${encodeURIComponent(id)}/folders/`, 'POST', data, token) }
+  async uploadResource(roId, resourceId, filePath, metadata, token) {
+    const body = new FormData()
+    body.set('file', await this.fileBlob(filePath), basename(filePath))
+    for (const [key, value] of Object.entries(metadata)) if (value !== undefined && value !== null) body.set(key, String(value))
+    return this.requestJson(resourceId ? `resources/${encodeURIComponent(resourceId)}/` : `ros/${encodeURIComponent(roId)}/resources/`, {
+      method: resourceId ? 'PATCH' : 'POST', headers: { accept: 'application/json',
+        authorization: `Bearer ${requireText(token, 'An ROHub access token is required.')}` }, body,
+    }, 'ROHub file upload failed', this.uploadTimeoutMs)
+  }
+
+  async resourceHash(downloadUrl, token) {
+    const url = new URL(downloadUrl, this.baseUrl)
+    if (!['https:', 'http:'].includes(url.protocol)) throw new Error('ROHub returned an invalid file download URL.')
+    const controller = new AbortController()
+    const timeout = setTimeout(() => controller.abort(), this.uploadTimeoutMs)
+    try {
+      // Signed storage URLs are allowed, but only the API origin receives the bearer token.
+      const headers = url.origin === new URL(this.baseUrl).origin
+        ? { authorization: `Bearer ${requireText(token, 'An ROHub access token is required.')}` } : {}
+      const response = await this.fetchImpl(url.href, { headers, redirect: 'follow', signal: controller.signal })
+      if (!response.ok || !response.body) throw new Error(`Could not download ROHub file for comparison (${response.status}).`)
+      const hash = createHash('sha256')
+      for await (const chunk of response.body) hash.update(chunk)
+      return hash.digest('hex')
+    } finally { clearTimeout(timeout) }
   }
 
   authorizedJson(path, accessToken, errorPrefix, accept = 'application/json', timeoutMs = this.timeoutMs) {

@@ -8,6 +8,8 @@ const { RohubAuthenticationService } = require('./rohub-authentication')
 const { RohubClient } = require('./rohub-client')
 const { RohubLinkOperation } = require('./rohub-link-operation')
 const { RohubCreateOperation } = require('./rohub-create-operation')
+const { RohubUpdateOperation } = require('./rohub-update-operation')
+const { RohubDeleteOperation } = require('./rohub-delete-operation')
 const { withRepositoryProgress } = require('./repository-progress')
 
 const PROVIDER_ID = 'rohub'
@@ -17,6 +19,8 @@ const AUTHENTICATE_COMMAND = 'rockit.rohub.authenticate'
 const AUTHENTICATION_STATUS_COMMAND = 'rockit.rohub.authenticationStatus'
 const DISCONNECT_COMMAND = 'rockit.rohub.disconnect'
 const CREATE_COMMAND = 'rockit.rohub.create'
+const UPDATE_COMMAND = 'rockit.rohub.update'
+const DELETE_COMMAND = 'rockit.rohub.delete'
 const LINK_COMMAND = 'rockit.rohub.link'
 const LIST_TARGETS_COMMAND = 'rockit.rohub.listTargets'
 const VALIDATE_COMMAND = 'rockit.rohub.validate'
@@ -36,8 +40,22 @@ async function activateRohubProvider(vscode, context, overrides = {}) {
   })
 
   const createOperation = new RohubCreateOperation({ vscode, clientFactory, authentication })
+  const updateOperation = new RohubUpdateOperation({ vscode, clientFactory, authentication })
+  const deleteOperation = new RohubDeleteOperation({ vscode, clientFactory, authentication })
 
   context.subscriptions.push(
+    vscode.commands.registerCommand(DELETE_COMMAND, input =>
+      withRepositoryProgress(vscode, PROVIDER_ID, input, {
+        location: vscode.ProgressLocation?.Notification,
+        title: 'Deleting ROHub Research Object', cancellable: false,
+      }, progress => deleteOperation.execute(input, progress)),
+    ),
+    vscode.commands.registerCommand(UPDATE_COMMAND, input =>
+      withRepositoryProgress(vscode, PROVIDER_ID, input, {
+        location: vscode.ProgressLocation?.Notification,
+        title: 'Updating ROHub Research Object', cancellable: false,
+      }, progress => updateOperation.execute(input, progress)),
+    ),
     vscode.commands.registerCommand(CREATE_COMMAND, input =>
       withRepositoryProgress(vscode, PROVIDER_ID, input, {
         location: vscode.ProgressLocation?.Notification,
@@ -85,6 +103,8 @@ async function activateRohubProvider(vscode, context, overrides = {}) {
       authenticationStatus: AUTHENTICATION_STATUS_COMMAND,
       disconnect: DISCONNECT_COMMAND,
       create: CREATE_COMMAND,
+      update: UPDATE_COMMAND,
+      delete: DELETE_COMMAND,
       link: LINK_COMMAND,
       listTargets: LIST_TARGETS_COMMAND,
       validate: VALIDATE_COMMAND,
@@ -105,6 +125,8 @@ async function deactivateRohubProvider(vscode) {
 
 module.exports = {
   CREATE_COMMAND,
+  UPDATE_COMMAND,
+  DELETE_COMMAND,
   AUTHENTICATE_COMMAND,
   AUTHENTICATION_STATUS_COMMAND,
   DISCONNECT_COMMAND,

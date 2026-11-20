@@ -1,5 +1,7 @@
 const {
   CREATE_COMMAND,
+  UPDATE_COMMAND,
+  DELETE_COMMAND,
   AUTHENTICATE_COMMAND,
   AUTHENTICATION_STATUS_COMMAND,
   DISCONNECT_COMMAND,
@@ -66,6 +68,8 @@ describe('ROHub provider', () => {
           authenticationStatus: AUTHENTICATION_STATUS_COMMAND,
           disconnect: DISCONNECT_COMMAND,
           create: CREATE_COMMAND,
+          update: UPDATE_COMMAND,
+          delete: DELETE_COMMAND,
           link: LINK_COMMAND,
           listTargets: LIST_TARGETS_COMMAND,
           validate: VALIDATE_COMMAND,

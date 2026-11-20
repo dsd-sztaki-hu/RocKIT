@@ -4,6 +4,9 @@ const path = require('node:path')
 const { normalizeApiBaseUrl, rohubPortalUrl } = require('./rohub-client')
 const { RohubLinkOperation } = require('./rohub-link-operation')
 const { createRohubZip } = require('./rohub-zip-package')
+const { captureFileState } = require('./rohub-file-state')
+const { readCrateMetadata } = require('./rohub-metadata')
+const { prepareRohubExport, verifyRohubExport } = require('./rohub-export-options')
 
 const METADATA_FILE = 'ro-crate-metadata.json'
 
@@ -40,6 +43,20 @@ class RohubCreateOperation extends RohubLinkOperation {
     await this.readExportLog(this.vscode.Uri.joinPath(rootUri, '.rockit', 'export-log.json'))
     const client = this.clientFactory(repository)
     const token = () => this.authentication.accessToken(input)
+    const metadata = await readCrateMetadata(crate)
+    const details = await prepareRohubExport({ vscode: this.vscode, client, token, metadata })
+    if (!details) return { cancelled: true }
+    // Put the reviewed values into the archive too, so the importer sees a
+    // description immediately. The native fields are still set and verified
+    // after import; a ZIP annotation alone does not populate those fields.
+    const rootId = this.graph(crate).find(v => v['@id']?.replace(/^\.\//, '') === METADATA_FILE)?.about?.['@id'] || './'
+    const packagedRoot = this.graph(uploadCrate).find(v => v['@id'] === rootId)
+    packagedRoot.name = details.title
+    packagedRoot.description = details.description
+    packagedRoot['https://schema.org/name'] = details.title
+    packagedRoot['https://schema.org/description'] = details.description
+    if (Object.hasOwn(packagedRoot, 'http://schema.org/name')) packagedRoot['http://schema.org/name'] = details.title
+    if (Object.hasOwn(packagedRoot, 'http://schema.org/description')) packagedRoot['http://schema.org/description'] = details.description
     let archive
     let entry
     const persist = async (status, errorMessage) => {
@@ -50,6 +67,7 @@ class RohubCreateOperation extends RohubLinkOperation {
       })
     }
     try {
+      const fileState = await captureFileState(files)
       archive = await this.createZip({ files, directories, metadata: uploadCrate, metadataPath: metadataUri.fsPath })
       progress.report({ message: 'Checking existing ROHub Research Objects...' })
       const before = await this.captureResearchObjects(client, token)
@@ -63,21 +81,33 @@ class RohubCreateOperation extends RohubLinkOperation {
         importJobUrl: `${normalizeApiBaseUrl(repository.baseUrl)}jobs/${encodeURIComponent(jobId)}/`,
         repository: this.normalizeBaseUrl(repository.baseUrl), repositoryId: repository.id,
         recordId: `rohub-import:${jobId}`, syncType: 'create', remoteState: 'importing',
-        datasetName: this.rootDatasetName(crate) || 'RO-Crate import',
+        datasetName: details.title,
       }
       await persist('cancelled')
       const job = await this.waitForImport(client, jobId, token, progress)
       entry.remoteState = 'imported'
       if (job.warnings) entry.importWarnings = job.warnings
-      // Finding the landing page is best effort; the server already completed the import.
+      // Native setup needs the actual RO ID, never the import job ID.
       progress.report({ message: 'Looking for the imported Research Object...', completedSteps: 2, totalSteps: 3 })
       const researchObject = await this.findImportedResearchObject(client, token, before,
-        this.rootDatasetName(crate), uploadStartedAt, this.now().getTime())
+        details.title, uploadStartedAt, this.now().getTime())
       if (researchObject) {
         entry.pid = researchObject.identifier
         entry.target = researchObject.shared_link
         entry.datasetName = researchObject.title || entry.datasetName
       }
+      if (!entry.pid) {
+        entry.remoteState = 'configuration-pending'
+        throw new Error('The ZIP import completed, but the Research Object could not be identified for its required metadata setup. The import job is recorded; check ROHub before exporting again')
+      }
+      entry.remoteState = 'configuring'
+      await persist('cancelled')
+      progress.report({ message: 'Setting ROHub description, research areas and permissions...' })
+      await client.updateResearchObject(entry.pid, details, await token())
+      verifyRohubExport(await client.getResearchObject(entry.pid, await token()), details)
+      entry.remoteState = 'configured'
+      entry.datasetName = details.title
+      entry.rohubFileState = fileState
       await persist('success')
       progress.report({ message: 'ROHub ZIP import complete.', completedSteps: 3, totalSteps: 3 })
       return { providerId: 'rohub', importJobId: jobId, jobUrl: entry.importJobUrl,

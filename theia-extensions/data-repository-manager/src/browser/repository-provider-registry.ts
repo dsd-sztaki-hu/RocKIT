@@ -29,8 +29,9 @@ export interface RepositoryMetadataPromptCondition {
 export interface RepositoryMetadataPromptField {
   id: string
   label: string
-  type: 'text' | 'date' | 'textarea' | 'select'
+  type: 'text' | 'date' | 'textarea' | 'select' | 'multiselect'
   defaultValue?: string
+  defaultValues?: string[]
   description?: string
   helpText?: string
   required?: boolean

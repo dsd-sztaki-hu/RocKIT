@@ -36,6 +36,44 @@ const renderDialog = (repositories: DataRepositoryConfig[]) => {
 }
 
 describe('DataRepositorySelectorDialog', () => {
+  it('keeps unlink available but disables remote deletion for job-only RoHub history', () => {
+    const repo = repository('rohub')
+    const targets = ['', '11111111-1111-4111-8111-111111111111'].map((pid, index) => ({
+      pid, recordId: `import:${index}`, importJobId: `job:${index}`, mappingFile: '',
+      repository: repo.baseUrl, target: 'https://www.rohub.org/', datasetName: `Import ${index}`, syncType: 'create' as const,
+    }))
+    const dialog = new DataRepositorySelectorDialog([repo], {
+      onDidChange: jest.fn(() => ({ dispose: jest.fn() })),
+    } as any, { getProviderForRepository: jest.fn(), supports: (_repo: unknown, operation: string) => operation === 'delete' } as any,
+    true, { [repo.id]: targets }, undefined, async () => true) as any
+    act(() => dialog.render())
+    act(() => (dialog.contentNode.querySelector('[aria-label="Delete options for Import 0"]') as HTMLButtonElement).click())
+    const unknown = dialog.contentNode.querySelector('.data-repo-selector__delete-menu-danger') as HTMLButtonElement
+    expect(unknown.disabled).toBe(true)
+    expect(unknown.title).toContain('Link the existing Research Object')
+    expect(dialog.contentNode.querySelector('[role="menuitem"]')?.textContent).toContain('Unlink')
+    act(() => (dialog.contentNode.querySelector('[aria-label="Delete options for Import 1"]') as HTMLButtonElement).click())
+    expect((dialog.contentNode.querySelector('.data-repo-selector__delete-menu-danger') as HTMLButtonElement).disabled).toBe(false)
+    act(() => dialog.reactRoot.unmount())
+  })
+  it('allows ROHub update only for targets with a confirmed Research Object ID', () => {
+    const repo = repository('rohub')
+    const targets = ['', '11111111-1111-4111-8111-111111111111'].map((pid, index) => ({
+      pid, recordId: `import:${index}`, importJobId: `job:${index}`, mappingFile: '',
+      repository: repo.baseUrl, target: 'https://www.rohub.org/', datasetName: `Import ${index}`, syncType: 'create' as const,
+    }))
+    const dialog = new DataRepositorySelectorDialog([repo], {
+      onDidChange: jest.fn(() => ({ dispose: jest.fn() })),
+    } as any, { getProviderForRepository: jest.fn(), supports: (_repo: unknown, operation: string) => operation === 'update' } as any,
+    true, { [repo.id]: targets }) as any
+    act(() => dialog.render())
+    const unknown = dialog.contentNode.querySelector('[aria-label="Upload updates to Import 0"]') as HTMLButtonElement
+    const known = dialog.contentNode.querySelector('[aria-label="Upload updates to Import 1"]') as HTMLButtonElement
+    expect(unknown.disabled).toBe(true)
+    expect(unknown.title).toContain('Link the existing Research Object')
+    expect(known.disabled).toBe(false)
+    act(() => dialog.reactRoot.unmount())
+  })
   it('places the sign-in status between the repository title and edit button', async () => {
     const repo = repository('rohub')
     const dialog = new DataRepositorySelectorDialog([repo], {

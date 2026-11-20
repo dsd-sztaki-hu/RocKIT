@@ -15,8 +15,8 @@ async function fixture() {
   await fs.mkdir(path.join(root, 'data'))
   await fs.writeFile(path.join(root, 'data', 'result.txt'), 'measurements')
   await fs.writeFile(path.join(root, 'top.txt'), 'notes')
-  const crate = { '@graph': [
-    { '@id': './', '@type': 'Dataset', name: 'Local title' },
+  const crate = { '@context': { '@vocab': 'https://schema.org/' }, '@graph': [
+    { '@id': './', '@type': 'Dataset', name: 'Local title', description: 'A meaningful description' },
     { '@id': 'data/', '@type': 'Dataset' },
     { '@id': 'empty/', '@type': 'Dataset' },
     { '@id': 'data/result.txt', '@type': ['File', 'CreativeWork'] },
@@ -26,6 +26,7 @@ async function fixture() {
   const readFile = jest.fn(u => fs.readFile(u.fsPath))
   const vscode = {
     FileType: { Directory: 2 },
+    commands: { executeCommand: jest.fn().mockResolvedValue({ title: 'Local title', description: 'A meaningful description', researchAreas: ['Engineering'], accessMode: 'PRIVATE' }) },
     Uri: { joinPath: (base, ...parts) => uri(path.join(base.fsPath, ...parts)) },
     workspace: { workspaceFolders: [{ uri: uri(root) }], fs: {
       readFile,
@@ -46,7 +47,10 @@ async function fixture() {
   ] }
   const client = {
     whoAmI: jest.fn().mockResolvedValue({ username: 'ada', email: 'ada@example.org' }),
-    listResearchObjects: jest.fn().mockResolvedValue([]),
+    listResearchObjects: jest.fn().mockResolvedValueOnce([]).mockResolvedValue([importedRO()]),
+    listResearchAreas: jest.fn().mockResolvedValue([{ name: 'Engineering' }]),
+    updateResearchObject: jest.fn().mockResolvedValue({}),
+    searchUsers: jest.fn(),
     uploadCrate: jest.fn(async zipPath => {
       uploadedZipPath = zipPath
       uploadedZip = await JSZip.loadAsync(await fs.readFile(zipPath))
@@ -54,14 +58,14 @@ async function fixture() {
     }),
     getJob: jest.fn().mockResolvedValue({ identifier: JOB, status: 'SUCCESS', output: 'Task done successfully' }),
     getResearchObject: jest.fn().mockResolvedValue({ identifier: RO, title: 'Local title',
-      shared_link: `https://w3id.org/ro-id/${RO}`, status: 'LIVE' }),
+      shared_link: `https://w3id.org/ro-id/${RO}`, status: 'LIVE', description: 'A meaningful description', research_areas: ['Engineering'], access_mode: 'PRIVATE' }),
     downloadCrateMetadata: jest.fn().mockResolvedValue(remoteCrate),
   }
   const authentication = { accessToken: jest.fn().mockResolvedValue('fresh-token') }
   const operation = new RohubCreateOperation({ vscode, authentication, clientFactory: () => client,
     randomId: () => 'mapping', sleep: jest.fn().mockResolvedValue(undefined), maxJobPolls: 2, now: () => new Date('2026-11-18T12:00:00Z') })
   const readJson = async name => JSON.parse(await fs.readFile(path.join(root, '.rockit', name), 'utf8'))
-  return { operation, client, authentication, readFile, readJson,
+  return { operation, client, authentication, vscode, readFile, readJson,
     zip: () => uploadedZip, zipPath: () => uploadedZipPath }
 }
 
@@ -85,10 +89,10 @@ it('uploads one real ZIP and records successful import without creating an entit
   expect(await f.operation.listTargets({ repository })).toHaveLength(1)
   expect(await f.operation.listTargets({ repository: { ...repository, id: 'account-b' } })).toEqual([])
   expect(result).toMatchObject({ importJobId: JOB })
-  expect(result.remoteId).toBeUndefined()
-  expect(entry.pid).toBeUndefined()
+  expect(result.remoteId).toBe(RO)
+  expect(entry.pid).toBe(RO)
   expect(entry.mappingFile).toBeUndefined()
-  expect(f.client.getResearchObject).not.toHaveBeenCalled()
+  expect(f.client.getResearchObject).toHaveBeenCalledWith(RO, 'fresh-token')
   expect(f.client.downloadCrateMetadata).not.toHaveBeenCalled()
   await expect(fs.stat(f.zipPath())).rejects.toMatchObject({ code: 'ENOENT' })
 })
@@ -99,7 +103,38 @@ it('waits for server processing rather than reporting success at upload acceptan
   await f.operation.execute({ repository })
   expect(f.client.getJob).toHaveBeenCalledTimes(2)
   expect(f.operation.sleep).toHaveBeenCalledWith(2000)
-  expect(f.client.getResearchObject).not.toHaveBeenCalled()
+  expect(f.client.getResearchObject).toHaveBeenCalledWith(RO, 'fresh-token')
+})
+
+it('cancels before upload and leaves local metadata unchanged when the review form is closed', async () => {
+  const f = await fixture()
+  const original = await fs.readFile(path.join(root, 'ro-crate-metadata.json'), 'utf8')
+  f.vscode.commands.executeCommand.mockResolvedValue(undefined)
+  await expect(f.operation.execute({ repository })).resolves.toEqual({ cancelled: true })
+  expect(f.client.uploadCrate).not.toHaveBeenCalled()
+  expect(f.client.updateResearchObject).not.toHaveBeenCalled()
+  expect(await fs.readFile(path.join(root, 'ro-crate-metadata.json'), 'utf8')).toBe(original)
+})
+
+it('applies reviewed native values only to the imported RO and verifies them before recording success', async () => {
+  const f = await fixture()
+  await f.operation.execute({ repository })
+  expect(f.client.updateResearchObject).toHaveBeenCalledWith(RO, {
+    title: 'Local title', description: 'A meaningful description', research_areas: ['Engineering'], access_mode: 'PRIVATE',
+  }, 'fresh-token')
+  expect(f.client.getJob.mock.invocationCallOrder[0]).toBeLessThan(f.client.updateResearchObject.mock.invocationCallOrder[0])
+  expect(f.client.updateResearchObject.mock.invocationCallOrder[0]).toBeLessThan(f.client.getResearchObject.mock.invocationCallOrder[0])
+  expect((await f.readJson('export-log.json'))[0]).toMatchObject({ status: 'success', remoteState: 'configured' })
+})
+
+it('retains the actual RO ID and reports incomplete setup if the server ignores native metadata', async () => {
+  const f = await fixture()
+  f.client.getResearchObject.mockResolvedValue({ title: 'Local title', description: null, research_areas: [] })
+  await expect(f.operation.execute({ repository })).rejects.toThrow('did not retain')
+  const [entry] = await f.readJson('export-log.json')
+  expect(entry).toMatchObject({ status: 'failed', pid: RO, remoteState: 'configuring' })
+  expect(entry.rohubFileState).toBeUndefined()
+  expect(f.client.uploadCrate).toHaveBeenCalledTimes(1)
 })
 
 it('rewrites local file IDs in the packaged copy without changing the source crate', async () => {
@@ -136,11 +171,11 @@ it('keeps the job ID for follow-up when server processing has not finished', asy
   await expect(fs.stat(f.zipPath())).rejects.toMatchObject({ code: 'ENOENT' })
 })
 
-it.each(['Task done successfully', undefined, { identifier: JOB }, { ro: RO }])('accepts successful jobs without resolving a Research Object ID (%s)', async output => {
+it.each(['Task done successfully', undefined, { identifier: JOB }, { ro: RO }])('resolves the RO independently of the job output (%s)', async output => {
   const f = await fixture()
   f.client.getJob.mockResolvedValue({ identifier: JOB, status: 'SUCCESS', output })
   await expect(f.operation.execute({ repository })).resolves.toMatchObject({ importJobId: JOB })
-  expect(f.client.getResearchObject).not.toHaveBeenCalled()
+  expect(f.client.getResearchObject).toHaveBeenCalled()
   expect(f.client.downloadCrateMetadata).not.toHaveBeenCalled()
   expect((await f.readJson('export-log.json'))[0].status).toBe('success')
 })
@@ -184,7 +219,7 @@ const importedRO = (overrides = {}) => ({
 
 it('discovers a unique new matching RO and records its public landing page', async () => {
   const f = await fixture()
-  f.client.listResearchObjects.mockResolvedValueOnce([{ identifier: 'old-ro' }])
+  f.client.listResearchObjects.mockReset().mockResolvedValueOnce([{ identifier: 'old-ro' }])
     .mockResolvedValueOnce([{ identifier: 'old-ro' }, importedRO()])
   const result = await f.operation.execute({ repository })
   expect(f.client.listResearchObjects).toHaveBeenCalledTimes(2)
@@ -209,36 +244,34 @@ it.each([
   [[importedRO({ title: 'Different title' })]],
   [[importedRO({ created_on: '2020-01-01T12:00:00Z' })]],
   [[importedRO({ created_on: 'invalid' })]],
-])('uses the portal fallback instead of guessing from unsuitable candidates (%#)', async candidates => {
+])('records pending configuration instead of guessing from unsuitable candidates (%#)', async candidates => {
   const f = await fixture()
   f.client.listResearchObjects.mockResolvedValueOnce([]).mockResolvedValue(candidates)
-  const result = await f.operation.execute({ repository })
-  expect(result.remoteId).toBeUndefined()
-  expect(result.landingPage).toBe('https://www.rohub.org/')
-  expect((await f.readJson('export-log.json'))[0].status).toBe('success')
+  await expect(f.operation.execute({ repository })).rejects.toThrow('required metadata setup')
+  expect(f.client.updateResearchObject).not.toHaveBeenCalled()
+  expect((await f.readJson('export-log.json'))[0]).toMatchObject({ status: 'failed', remoteState: 'configuration-pending' })
 })
 
 it('does not select a same-title RO that existed before the upload', async () => {
   const f = await fixture()
-  f.client.listResearchObjects.mockResolvedValue([importedRO()])
-  const result = await f.operation.execute({ repository })
-  expect(result.remoteId).toBeUndefined()
-  expect(result.landingPage).toBe('https://www.rohub.org/')
+  f.client.listResearchObjects.mockReset().mockResolvedValue([importedRO()])
+  await expect(f.operation.execute({ repository })).rejects.toThrow('required metadata setup')
+  expect(f.client.updateResearchObject).not.toHaveBeenCalled()
 })
 
-it.each(['before', 'after'])('keeps successful import status if discovery fails %s upload', async phase => {
+it.each(['before', 'after'])('does not claim setup succeeded if discovery fails %s upload', async phase => {
   const f = await fixture()
   if (phase === 'before') f.client.listResearchObjects.mockRejectedValue(new Error('offline'))
   else f.client.listResearchObjects.mockResolvedValueOnce([]).mockRejectedValue(new Error('offline'))
-  const result = await f.operation.execute({ repository })
-  expect(result.landingPage).toBe('https://www.rohub.org/')
-  expect((await f.readJson('export-log.json'))[0].status).toBe('success')
+  await expect(f.operation.execute({ repository })).rejects.toThrow('required metadata setup')
+  expect((await f.readJson('export-log.json'))[0]).toMatchObject({ status: 'failed', remoteState: 'configuration-pending' })
 })
 
 it('replaces legacy import-job API links with the public portal when listing history', async () => {
   const f = await fixture()
   await f.operation.execute({ repository })
   const records = await f.readJson('export-log.json')
+  delete records[0].pid
   records[0].target = `https://api.rohub.org/api/jobs/${JOB}/`
   await fs.writeFile(path.join(root, '.rockit', 'export-log.json'), JSON.stringify(records))
   const [target] = await f.operation.listTargets({ repository })

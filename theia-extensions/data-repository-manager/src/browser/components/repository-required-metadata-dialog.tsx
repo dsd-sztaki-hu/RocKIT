@@ -16,44 +16,49 @@ import {
 import '../styles/native-dataverse-dataset-metadata-dialog.css'
 
 export class RepositoryRequiredMetadataDialog extends AbstractDialog<
-  Record<string, string> | undefined
+  Record<string, string | string[]> | undefined
 > {
   protected reactRoot: Root | undefined
-  protected readonly values: Record<string, string>
+  protected readonly values: Record<string, string | string[]>
 
   constructor(protected readonly prompt: RepositoryRequiredMetadataPrompt) {
     super({ title: prompt.title })
     this.validatePrompt(prompt)
     this.values = Object.fromEntries(
-      prompt.fields.map(field => [field.id, field.defaultValue ?? '']),
+      prompt.fields.map(field => [field.id, field.type === 'multiselect' ? field.defaultValues ?? [] : field.defaultValue ?? '']),
     )
     this.contentNode.style.width = '620px'
     this.contentNode.style.maxWidth = '90vw'
     this.contentNode.style.padding = '0'
+    this.contentNode.style.maxHeight = '75vh'
+    this.contentNode.style.overflowY = 'auto'
     this.appendCloseButton()
     this.appendAcceptButton(
       prompt.acceptLabel ?? nls.localize('rockit/dataRepository/continue', 'Continue'),
     )
   }
 
-  get value(): Record<string, string> | undefined {
+  get value(): Record<string, string | string[]> | undefined {
     if (!this.isValid(undefined)) return undefined
     return Object.fromEntries(
       this.prompt.fields
-        .filter(field => this.isFieldVisible(field) && this.values[field.id]?.trim())
-        .map(field => [field.id, this.values[field.id].trim()]),
+        .filter(field => this.isFieldVisible(field) && (Array.isArray(this.values[field.id])
+          ? this.values[field.id].length > 0 : !!(this.values[field.id] as string)?.trim()))
+        .map(field => [field.id, Array.isArray(this.values[field.id])
+          ? this.values[field.id] : (this.values[field.id] as string).trim()]),
     )
   }
 
   protected isValid(_value: Record<string, string> | undefined): boolean {
     return this.prompt.fields.every(field =>
-      !this.isFieldVisible(field) || !field.required || !!this.values[field.id]?.trim(),
+      !this.isFieldVisible(field) || !field.required || (Array.isArray(this.values[field.id])
+        ? this.values[field.id].length > 0 : !!(this.values[field.id] as string)?.trim()),
     )
   }
 
   protected isFieldVisible(field: RepositoryMetadataPromptField): boolean {
     return !field.visibleWhen || field.visibleWhen.values.includes(
-      this.values[field.visibleWhen.field],
+      this.values[field.visibleWhen.field] as string,
     )
   }
 
@@ -86,8 +91,9 @@ export class RepositoryRequiredMetadataDialog extends AbstractDialog<
             ? <span className='native-dv-metadata__required'> *</span>
             : undefined}
         </span>
-        {field.type === 'select'
+        {['select', 'multiselect'].includes(field.type)
           ? <Select
+              mode={field.type === 'multiselect' ? 'multiple' : undefined}
               className='native-dv-metadata__select'
               value={this.values[field.id] || undefined}
               options={field.options}
@@ -104,14 +110,14 @@ export class RepositoryRequiredMetadataDialog extends AbstractDialog<
           : field.type === 'textarea'
             ? <Input.TextArea
                 className='native-dv-metadata__textarea'
-                value={this.values[field.id]}
+                value={this.values[field.id] as string}
                 onChange={(event: React.ChangeEvent<HTMLTextAreaElement>) =>
                   this.setValue(field.id, event.target.value)}
               />
             : <Input
                 className='native-dv-metadata__input'
                 type={field.type}
-                value={this.values[field.id]}
+                value={this.values[field.id] as string}
                 onChange={(event: React.ChangeEvent<HTMLInputElement>) =>
                   this.setValue(field.id, event.target.value)}
               />}
@@ -122,7 +128,7 @@ export class RepositoryRequiredMetadataDialog extends AbstractDialog<
     </React.Fragment>
   }
 
-  protected setValue(field: string, value: string): void {
+  protected setValue(field: string, value: string | string[]): void {
     this.values[field] = value
     this.render()
     this.update()
@@ -135,10 +141,11 @@ export class RepositoryRequiredMetadataDialog extends AbstractDialog<
     const ids = new Set<string>()
     for (const field of prompt.fields) {
       if (!/^[a-zA-Z][a-zA-Z0-9_.-]*$/.test(field.id) || ids.has(field.id) ||
-          !field.label?.trim() || !['text', 'date', 'textarea', 'select'].includes(field.type) ||
+          !field.label?.trim() || !['text', 'date', 'textarea', 'select', 'multiselect'].includes(field.type) ||
           (field.defaultValue !== undefined && typeof field.defaultValue !== 'string') ||
           (field.helpText !== undefined && typeof field.helpText !== 'string') ||
-          (field.type === 'select' && (!Array.isArray(field.options) ||
+          (field.defaultValues !== undefined && (!Array.isArray(field.defaultValues) || !field.defaultValues.every(value => typeof value === 'string'))) ||
+          (['select', 'multiselect'].includes(field.type) && (!Array.isArray(field.options) ||
             !field.options.every(option => typeof option?.value === 'string' &&
               typeof option?.label === 'string'))) ||
           (field.visibleWhen !== undefined &&

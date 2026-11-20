@@ -62,11 +62,12 @@
     "build": "node build.js"
   },
   "devDependencies": {
-    "jest": "^29.5.0",
     "esbuild": "^0.28.2",
+    "jest": "^29.5.0",
     "jszip": "^3.10.1"
   },
   "dependencies": {
+    "jsonld": "^9.0.0",
     "yazl": "^2.5.1"
   }
 }

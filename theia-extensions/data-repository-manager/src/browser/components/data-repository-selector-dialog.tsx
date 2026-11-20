@@ -484,7 +484,10 @@ export class DataRepositorySelectorDialog extends AbstractDialog<DataRepositoryS
                                     </div>}
                                     {supports('update') && <button
                                         className="data-repo-selector__export-action"
-                                        title={nls.localize('rockit/dataRepository/uploadUpdates', 'Upload updates')}
+                                        disabled={repo.providerId === 'rohub' && !target.pid}
+                                        title={repo.providerId === 'rohub' && !target.pid
+                                            ? nls.localize('rockit/dataRepository/rohubUpdateRequiresLink', 'Link the existing Research Object before uploading updates')
+                                            : nls.localize('rockit/dataRepository/uploadUpdates', 'Upload updates')}
                                         aria-label={nls.localize(
                                             'rockit/dataRepository/uploadUpdatesTo',
                                             'Upload updates to {0}',
@@ -554,6 +557,10 @@ export class DataRepositorySelectorDialog extends AbstractDialog<DataRepositoryS
                                                         </span>
                                                     </button>
                                                     {supports('delete') && <button
+                                                        disabled={repo.providerId === 'rohub' && !target.pid}
+                                                        title={repo.providerId === 'rohub' && !target.pid
+                                                            ? nls.localize('rockit/dataRepository/rohubDeleteRequiresLink', 'Link the existing Research Object before deleting it')
+                                                            : undefined}
                                                         className="data-repo-selector__delete-menu-danger"
                                                         role="menuitem"
                                                         onClick={() => void this.handleDeleteExport(repo, target, 'delete')}
