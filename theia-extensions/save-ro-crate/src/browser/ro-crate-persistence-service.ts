@@ -10,13 +10,11 @@ import { inject, injectable } from '@theia/core/shared/inversify'
 import { FileService } from '@theia/filesystem/lib/browser/file-service'
 import { AppStateService } from 'app-state/lib/browser/state/app-state-service'
 import {
+  FULL_PREVIEW_ENTITY_LIMIT,
   RoCrateHtmlGenerator,
-  writeJsonObjectFile,
-  writeUtf8TextFile,
+  writeRoCrateFiles,
 } from 'rockit-common/lib/browser'
 import { LoadMaskService } from 'rockit-loadmask/lib/browser/loadmask-service'
-
-const FULL_PREVIEW_ENTITY_LIMIT = 5_000
 
 export interface RoCratePersistenceResult {
   previewLimited: boolean
@@ -70,57 +68,36 @@ export class RoCratePersistenceService {
         await this.waitForLoadMaskPaint()
       }
 
-      const metadataUri = rootUri.resolve('ro-crate-metadata.json')
-      await writeJsonObjectFile(this.fileService, metadataUri, crate, (worked, total) => {
-        loadMask.update({
+      const result = await writeRoCrateFiles(
+        this.fileService,
+        rootUri,
+        crate,
+        this.htmlGenerator,
+        (worked, total) => {
+          loadMask.update({
+            message: nls.localize(
+              'rockit/saveRoCrate/savingMetadata',
+              'Saving RO-Crate metadata...',
+            ),
+            progress: { worked, total },
+          })
+        },
+        () => loadMask.update({
           message: nls.localize(
-            'rockit/saveRoCrate/savingMetadata',
-            'Saving RO-Crate metadata...',
+            'rockit/saveRoCrate/savingPreview',
+            'Saving RO-Crate preview...',
           ),
-          progress: { worked, total },
-        })
-      })
-
-      loadMask.update({
-        message: nls.localize(
-          'rockit/saveRoCrate/savingPreview',
-          'Saving RO-Crate preview...',
-        ),
-        progress: null,
-      })
-      const previewUri = rootUri.resolve('ro-crate-preview.html')
-      const preview = isLarge
-        ? this.createLimitedPreview(graph.length)
-        : this.htmlGenerator.generate(crate)
-      await writeUtf8TextFile(this.fileService, previewUri, preview)
+          progress: null,
+        }),
+      )
 
       this.appStateService.markRoCrateSaved(crate)
 
-      return { previewLimited: isLarge }
+      return result
     } finally {
       this.appStateService.endRoCrateSave()
       loadMask.dispose()
     }
-  }
-
-  protected createLimitedPreview(entityCount: number): string {
-    const locale = nls.isSelectedLocale('hu') ? 'hu' : 'en'
-    const title = nls.localize('rockit/roCratePreview/title', 'RO-Crate Preview')
-    const entityCountText = entityCount.toLocaleString(locale)
-    const entitySummary = nls.localize(
-      'rockit/roCratePreview/entitySummary',
-      'This crate contains {0} entities.',
-      entityCountText,
-    )
-    const limitedPreview = nls.localize(
-      'rockit/roCratePreview/limitedPreview',
-      'The full HTML preview was not generated because the crate is too large. See {0}.',
-      '<a href="ro-crate-metadata.json">ro-crate-metadata.json</a>',
-    )
-    return `<!doctype html>
-<html lang="${locale}"><head><meta charset="utf-8"><title>${title}</title></head>
-<body><h1>${title}</h1><p>${entitySummary}</p>
-<p>${limitedPreview}</p></body></html>\n`
   }
 
   protected async waitForLoadMaskPaint(): Promise<void> {

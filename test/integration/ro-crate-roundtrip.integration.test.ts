@@ -18,6 +18,7 @@ jest.mock('rockit-loadmask/lib/browser/loadmask-service', () => ({
 }))
 jest.mock('rockit-common/lib/browser', () => ({
   ...jest.requireActual('rockit-common/lib/browser/utf8-text-file'),
+  ...jest.requireActual('rockit-common/lib/browser/ro-crate-file-write'),
   MetadataProfileManager: class MetadataProfileManager {},
   RoCrateHtmlGenerator: class RoCrateHtmlGenerator {},
 }))

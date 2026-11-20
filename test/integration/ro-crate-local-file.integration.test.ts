@@ -18,6 +18,7 @@ jest.mock('rockit-loadmask/lib/browser/loadmask-service', () => ({
 }))
 jest.mock('rockit-common/lib/browser', () => ({
   ...jest.requireActual('rockit-common/lib/browser/utf8-text-file'),
+  ...jest.requireActual('rockit-common/lib/browser/ro-crate-file-write'),
   MetadataProfileManager: class MetadataProfileManager {},
   RoCrateHtmlGenerator: class RoCrateHtmlGenerator {},
 }))
@@ -44,6 +45,7 @@ import { RoCrateHistoryService } from 'app-state/lib/browser/state/ro-crate-hist
 import { RoCrateLoaderContribution } from 'app-state/lib/browser/state/ro-crate-loader'
 import { RoCrateHtmlGeneratorImpl } from 'save-ro-crate/lib/browser/ro-crate-html-generator'
 import { RoCratePersistenceService } from 'save-ro-crate/lib/browser/ro-crate-persistence-service'
+import { writeRoCrateFiles } from 'rockit-common/lib/browser'
 
 type Crate = Record<string, any>
 
@@ -207,6 +209,31 @@ const readMetadata = async (workspacePath: string): Promise<Crate> =>
   JSON.parse(await readFile(path.join(workspacePath, 'ro-crate-metadata.json'), 'utf8'))
 
 describe('RO-Crate local file inclusion and omission persistence', () => {
+  it('generates UTF-8-safe anchors for Unicode and quoted IDs', () => {
+    const id = 'caf%C3%A9/東京 "quote".txt'
+    const html = new RoCrateHtmlGeneratorImpl().generate({
+      '@graph': [
+        { '@id': './', '@type': 'Dataset', name: 'Root', hasPart: [{ '@id': id }] },
+        { '@id': id, '@type': 'File', name: '東京 "quote".txt' },
+      ],
+    })
+    const safeId = Buffer.from(id, 'utf8').toString('base64url')
+    expect(html).toContain(`id="entity-${safeId}"`)
+    expect(html).toContain(`href="#${encodeURIComponent(id)}"`)
+    expect(html).toContain('new TextEncoder().encode(id)')
+  })
+
+  it('preserves the actual preview generator error after writing metadata', async () => {
+    const generatorError = new Error('Preview rendering failed for a specific entity')
+    await expect(writeRoCrateFiles(
+      fileService as any,
+      rootUri,
+      originalCrate,
+      { generate: () => { throw generatorError } },
+    )).rejects.toBe(generatorError)
+    expect(await readMetadata(workspacePath)).toEqual(originalCrate)
+  })
+
   let workspacePath: string
   let rootUri: URI
   let fileService: TemporaryFileService
