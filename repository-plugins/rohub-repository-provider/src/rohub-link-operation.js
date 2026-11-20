@@ -4,6 +4,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // ******************************************************************************************
 
+const { rohubPortalUrl } = require('./rohub-client')
 const { randomBytes } = require('node:crypto')
 
 const {
@@ -126,14 +127,19 @@ class RohubLinkOperation {
     for (const entry of entries) {
       if (entry.repositoryId ? entry.repositoryId !== repository.id :
           this.normalizeBaseUrl(entry.repository).toLowerCase() !== repositoryUrl) continue
-      const pid = this.text(entry.pid) || this.extractIdentifier(entry.target)
-      if (!pid || !this.text(entry.mappingFile)) continue
-      latestByMappingFile.set(entry.mappingFile, {
-        pid,
-        target: entry.target,
+      const importJobId = this.text(entry.importJobId)
+      const pid = this.text(entry.pid) || (!importJobId ? this.extractIdentifier(entry.target) : '')
+      const recordId = this.text(entry.recordId)
+      const recordKey = recordId || this.text(entry.mappingFile)
+      if ((!pid && !importJobId) || !recordKey) continue
+      latestByMappingFile.set(recordKey, {
+        pid: pid || '',
+        recordId,
+        importJobId,
+        target: importJobId && !pid ? rohubPortalUrl(repository.baseUrl) : entry.target,
         repository: entry.repository,
         repositoryId: entry.repositoryId,
-        mappingFile: entry.mappingFile,
+        mappingFile: entry.mappingFile || '',
         crosswalkFile: entry.crosswalkFile,
         lastSuccessfulActionAt: entry.lastSuccessfulActionAt,
         syncType: entry.syncType,

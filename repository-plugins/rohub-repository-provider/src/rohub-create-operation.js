@@ -1,110 +1,172 @@
 // Copyright (C) 2026 SZTAKI. SPDX-License-Identifier: Apache-2.0
 
 const path = require('node:path')
-const { normalizeApiBaseUrl } = require('./rohub-client')
+const { normalizeApiBaseUrl, rohubPortalUrl } = require('./rohub-client')
 const { RohubLinkOperation } = require('./rohub-link-operation')
+const { createRohubZip } = require('./rohub-zip-package')
 
-// Deliberately static until the metadata/crosswalk workflow is implemented.
-const DUMMY_METADATA = {
-  title: 'RocKIT test export',
-  description: 'Test Research Object exported from RocKIT.',
-  research_areas: ['Biology'],
-  access_mode: 'PRIVATE',
-  type: 'Basic Research Object',
-  creation_mode: 'MANUAL',
-}
 const METADATA_FILE = 'ro-crate-metadata.json'
 
 class RohubCreateOperation extends RohubLinkOperation {
+  constructor(options) {
+    super(options)
+    this.createZip = options.createZip || createRohubZip
+    this.sleep = options.sleep || (ms => new Promise(resolve => setTimeout(resolve, ms)))
+    this.pollIntervalMs = options.pollIntervalMs ?? 2000
+    this.maxJobPolls = options.maxJobPolls ?? 900
+    this.lookupTimeoutMs = options.lookupTimeoutMs ?? 3000
+    this.lookupAttempts = options.lookupAttempts ?? 3
+    this.lookupDelayMs = options.lookupDelayMs ?? 750
+  }
+
   async execute(input, progress = { report() {} }) {
     const repository = this.object(input?.repository)
-    if (!repository?.id || !repository?.baseUrl) {
-      throw new Error('The ROHub repository configuration is missing.')
-    }
+    if (!repository?.id || !repository?.baseUrl) throw new Error('The ROHub repository configuration is missing.')
     const rootUri = this.workspaceRoot()
     if (rootUri.scheme !== 'file') throw new Error('ROHub export requires a local workspace.')
     const metadataUri = this.vscode.Uri.joinPath(rootUri, METADATA_FILE)
     const crate = this.parseCrate(await this.readFile(metadataUri, `Could not read ${METADATA_FILE}.`))
-    progress.report({ message: 'Checking files for ROHub export...' })
+    progress.report({ message: 'Preparing RO-Crate ZIP for ROHub...' })
     const files = await this.collectFiles(rootUri, crate)
-    // Validate the existing log before making any remote changes.
+    const preview = this.vscode.Uri.joinPath(rootUri, 'ro-crate-preview.html')
+    if (!files.some(file => file.entryPath === 'ro-crate-preview.html') && await this.exists(preview)) {
+      files.push({ entryPath: 'ro-crate-preview.html', uri: preview, entityIds: ['ro-crate-preview.html'] })
+    }
+    const uploadCrate = JSON.parse(JSON.stringify(crate))
+    const rewrittenIds = new Map(files.flatMap(file => file.entityIds.map(id => [id, file.entryPath])))
+    this.rewritePackagedIds(uploadCrate, rewrittenIds)
+    const directories = this.graph(crate).filter(entity => this.hasType(entity, 'Dataset'))
+      .map(entity => this.relativePath(entity['@id'])).filter(Boolean)
     await this.readExportLog(this.vscode.Uri.joinPath(rootUri, '.rockit', 'export-log.json'))
-    const mappingFileName = await this.createUniqueMappingFile(rootUri)
-    const mappingUri = this.vscode.Uri.joinPath(rootUri, '.rockit', mappingFileName)
     const client = this.clientFactory(repository)
     const token = () => this.authentication.accessToken(input)
-    progress.report({ message: 'Creating test Research Object in ROHub...' })
-    const researchObject = await client.createResearchObject({ ...DUMMY_METADATA }, await token())
-    const identifier = this.requireIdentifier(researchObject, 'Research Object')
-    const target = this.text(researchObject.shared_link) ||
-      this.text(researchObject.api_link) ||
-      `${normalizeApiBaseUrl(repository.baseUrl)}ros/${encodeURIComponent(identifier)}/`
-    const mapping = { './': identifier }
-    const entry = {
-      pid: identifier,
-      target,
-      repository: this.normalizeBaseUrl(repository.baseUrl),
-      repositoryId: repository.id,
-      mappingFile: mappingFileName,
-      syncType: 'create',
-      remoteState: this.text(researchObject.status)?.toLowerCase() || 'live',
-      datasetName: DUMMY_METADATA.title,
-    }
+    let archive
+    let entry
     const persist = async (status, errorMessage) => {
-      await this.writeJson(mappingUri, mapping)
-      await this.writeLinkLog(rootUri, {
-        ...entry, status,
+      await this.vscode.workspace.fs.createDirectory(this.vscode.Uri.joinPath(rootUri, '.rockit'))
+      await this.writeLinkLog(rootUri, { ...entry, status,
         ...(errorMessage ? { errorMessage } : {}),
         ...(status === 'success' ? { lastSuccessfulActionAt: this.now().toISOString() } : {}),
       })
     }
-    const folders = new Map()
-    const ensureFolder = async directory => {
-      if (!directory) return undefined
-      if (folders.has(directory)) return folders.get(directory)
-      const parent = path.posix.dirname(directory)
-      const parentId = await ensureFolder(parent === '.' ? '' : parent)
-      const folder = await client.createFolder(identifier, path.posix.basename(directory), parentId, await token())
-      const folderId = this.requireIdentifier(folder, `folder ${directory}`)
-      folders.set(directory, folderId)
-      for (const entity of this.graph(crate)) {
-        if (this.hasType(entity, 'Dataset') && this.relativePath(entity['@id']) === directory) {
-          mapping[entity['@id']] = folderId
-        }
-      }
-      await persist('cancelled')
-      return folderId
-    }
     try {
-      await persist('cancelled')
-      // Include explicit empty Dataset directories as well as file parent directories.
-      for (const entity of this.graph(crate)) {
-        if (entity['@id'] !== './' && this.hasType(entity, 'Dataset')) {
-          const directory = this.relativePath(entity['@id'])
-          if (directory) await ensureFolder(directory)
-        }
+      archive = await this.createZip({ files, directories, metadata: uploadCrate, metadataPath: metadataUri.fsPath })
+      progress.report({ message: 'Checking existing ROHub Research Objects...' })
+      const before = await this.captureResearchObjects(client, token)
+      const uploadStartedAt = this.now().getTime()
+      progress.report({ message: 'Uploading RO-Crate ZIP to ROHub...', completedSteps: 1, totalSteps: 3 })
+      const upload = await client.uploadCrate(archive.zipPath, await token())
+      const jobId = this.requireIdentifier(upload, 'ZIP import job')
+      entry = {
+        importJobId: jobId,
+        target: rohubPortalUrl(repository.baseUrl),
+        importJobUrl: `${normalizeApiBaseUrl(repository.baseUrl)}jobs/${encodeURIComponent(jobId)}/`,
+        repository: this.normalizeBaseUrl(repository.baseUrl), repositoryId: repository.id,
+        recordId: `rohub-import:${jobId}`, syncType: 'create', remoteState: 'importing',
+        datasetName: this.rootDatasetName(crate) || 'RO-Crate import',
       }
-      for (const [index, file] of files.entries()) {
-        progress.report({ message: `Uploading ${index + 1}/${files.length}: ${file.entryPath}...`,
-          completedSteps: index, totalSteps: files.length })
-        const parent = path.posix.dirname(file.entryPath)
-        const folderId = await ensureFolder(parent === '.' ? '' : parent)
-        const resource = await client.uploadResource(identifier, {
-          filePath: file.uri.fsPath, filename: path.posix.basename(file.entryPath), folderId,
-        }, await token())
-        const resourceId = this.requireIdentifier(resource, `uploaded file ${file.entryPath}`)
-        for (const entityId of file.entityIds) mapping[entityId] = resourceId
-        await persist('cancelled')
+      await persist('cancelled')
+      const job = await this.waitForImport(client, jobId, token, progress)
+      entry.remoteState = 'imported'
+      if (job.warnings) entry.importWarnings = job.warnings
+      // Finding the landing page is best effort; the server already completed the import.
+      progress.report({ message: 'Looking for the imported Research Object...', completedSteps: 2, totalSteps: 3 })
+      const researchObject = await this.findImportedResearchObject(client, token, before,
+        this.rootDatasetName(crate), uploadStartedAt, this.now().getTime())
+      if (researchObject) {
+        entry.pid = researchObject.identifier
+        entry.target = researchObject.shared_link
+        entry.datasetName = researchObject.title || entry.datasetName
       }
       await persist('success')
+      progress.report({ message: 'ROHub ZIP import complete.', completedSteps: 3, totalSteps: 3 })
+      return { providerId: 'rohub', importJobId: jobId, jobUrl: entry.importJobUrl,
+        remoteId: entry.pid, landingPage: entry.target,
+        uploadedFileCount: files.length, warnings: job.warnings }
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error)
-      await persist('failed', message)
-      throw new Error(`ROHub export stopped for ${target}: ${message}. Completed mappings are in .rockit/${mappingFileName}.`, { cause: error })
+      if (entry) {
+        const message = error instanceof Error ? error.message : String(error)
+        await persist('failed', message)
+        throw new Error(`ROHub ZIP import stopped (${entry.target}): ${message}. Import state is saved in .rockit/export-log.json.`, { cause: error })
+      }
+      throw error
+    } finally {
+      if (archive) await archive.cleanup()
     }
-    progress.report({ message: 'ROHub export complete.', completedSteps: files.length, totalSteps: files.length })
-    return { providerId: 'rohub', remoteId: identifier, landingPage: target,
-      mappingFileName, uploadedFileCount: files.length }
+  }
+
+  async captureResearchObjects(client, token) {
+    try {
+      const user = await client.whoAmI(await token(), this.lookupTimeoutMs)
+      const owner = this.text(user.username) || this.text(user.email)
+      if (!owner) return undefined
+      const records = await client.listResearchObjects(owner, await token(), { timeoutMs: this.lookupTimeoutMs })
+      return { owner, ids: new Set(records.map(record => this.text(record.identifier)?.toLowerCase()).filter(Boolean)),
+        identities: new Set([owner, user.email, user.id, user.identifier].map(value => this.text(value)?.toLowerCase()).filter(Boolean)) }
+    } catch {
+      // Never block export when optional landing-page discovery is unavailable.
+      return undefined
+    }
+  }
+
+  async findImportedResearchObject(client, token, before, title, startedAt, completedAt) {
+    if (!before || !title) return undefined
+    const deadline = Date.now() + 5000
+    try {
+      for (let attempt = 0; attempt < this.lookupAttempts && Date.now() < deadline; attempt++) {
+        const records = await client.listResearchObjects(before.owner, await token(), {
+          timeoutMs: Math.max(1, Math.min(this.lookupTimeoutMs, deadline - Date.now())),
+        })
+        const candidates = new Map()
+        for (const record of records) {
+          const identifier = this.text(record.identifier)
+          const id = identifier && this.extractIdentifier(identifier)
+          if (!id || before.ids.has(id) || this.normalizeTitle(this.text(record.title)) !== this.normalizeTitle(title)) continue
+          const owner = this.object(record.owner)
+          const ownerValues = owner ? [owner.username, owner.email, owner.id, owner.identifier] : [record.owner]
+          if (!ownerValues.some(value => before.identities.has(this.text(value)?.toLowerCase()))) continue
+          const created = Date.parse(record.created_on)
+          // Allow small clock differences, while excluding unrelated/older records.
+          if (!Number.isFinite(created) || created < startedAt - 60000 || created > completedAt + 60000) continue
+          const link = this.text(record.shared_link)
+          if (!link || !['https:', 'http:'].includes(new URL(link).protocol)) continue
+          candidates.set(id, { identifier: id, title: this.text(record.title), shared_link: link })
+        }
+        if (candidates.size === 1) return candidates.values().next().value
+        if (candidates.size > 1) return undefined
+        if (attempt + 1 < this.lookupAttempts && Date.now() + this.lookupDelayMs < deadline) await this.sleep(this.lookupDelayMs)
+      }
+    } catch {
+      // An incomplete list or failed request must not turn a successful import into an error.
+    }
+    return undefined
+  }
+
+  async waitForImport(client, jobId, token, progress) {
+    for (let attempt = 0; attempt < this.maxJobPolls; attempt++) {
+      const job = await client.getJob(jobId, await token())
+      const status = this.text(job?.status)?.toUpperCase()
+      if (status === 'SUCCESS' || status === 'WARNING') return job
+      if (status === 'FAILURE' || status === 'REVOKED') {
+        throw new Error(`ROHub import job ${jobId} failed: ${JSON.stringify(job.output ?? job.error ?? status)}`)
+      }
+      if (!['PENDING', 'STARTED', 'RETRY', 'PROGRESS', 'RECEIVED', 'RUNNING'].includes(status)) {
+        throw new Error(`ROHub returned an unrecognized import job status: ${status || '(missing)'}.`)
+      }
+      progress.report({ message: `Waiting for ROHub ZIP import (${status.toLowerCase()})...`, completedSteps: 2, totalSteps: 3 })
+      if (attempt + 1 < this.maxJobPolls) await this.sleep(this.pollIntervalMs)
+    }
+    throw new Error(`ROHub import job ${jobId} is still running. Check its status before starting another export.`)
+  }
+
+  rewritePackagedIds(value, ids) {
+    if (Array.isArray(value)) value.forEach(child => this.rewritePackagedIds(child, ids))
+    else if (value && typeof value === 'object') {
+      for (const [key, child] of Object.entries(value)) {
+        if (key === '@id' && ids.has(child)) value[key] = ids.get(child)
+        else this.rewritePackagedIds(child, ids)
+      }
+    }
   }
 
   requireIdentifier(value, label) {
@@ -166,4 +228,4 @@ class RohubCreateOperation extends RohubLinkOperation {
   }
 }
 
-module.exports = { RohubCreateOperation, DUMMY_METADATA }
+module.exports = { RohubCreateOperation }

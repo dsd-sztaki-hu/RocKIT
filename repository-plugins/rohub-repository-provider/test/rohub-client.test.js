@@ -8,36 +8,57 @@ const response = (status, payload, url = 'https://api.rohub.org/api/users/whoami
 })
 
 describe('RohubClient', () => {
-  it('creates Research Objects and folders using authenticated JSON requests', async () => {
-    const fetchImpl = jest.fn().mockResolvedValue(response(201, { identifier: 'created-id' }))
+  it('lists the owner’s ROs across all pages without dropping the owner filter', async () => {
+    const fetchImpl = jest.fn()
+      .mockResolvedValueOnce(response(200, { results: [{ identifier: 'old' }], next: '?page=2' }))
+      .mockResolvedValueOnce(response(200, { results: [{ identifier: 'new' }], next: null }))
     const client = new RohubClient({ baseUrl: 'https://api.rohub.org', fetchImpl })
-    await client.createResearchObject({ title: 'Test', access_mode: 'PRIVATE' }, 'token')
-    await client.createFolder('ro-id', 'data', 'parent-id', 'token')
-    expect(fetchImpl.mock.calls.map(([url]) => url)).toEqual([
-      'https://api.rohub.org/api/ros/', 'https://api.rohub.org/api/ros/ro-id/folders/',
+    await expect(client.listResearchObjects('ada@example.org', 'token')).resolves.toEqual([
+      { identifier: 'old' }, { identifier: 'new' },
     ])
-    expect(JSON.parse(fetchImpl.mock.calls[1][1].body)).toEqual({ name: 'data', parent_folder: 'parent-id' })
-    expect(fetchImpl.mock.calls[0][1]).toMatchObject({ method: 'POST', headers: {
-      authorization: 'Bearer token', 'content-type': 'application/json',
-    } })
+    for (const [url, init] of fetchImpl.mock.calls) {
+      expect(new URL(url).searchParams.get('owner')).toBe('ada@example.org')
+      expect(init.headers.authorization).toBe('Bearer token')
+    }
+    expect(new URL(fetchImpl.mock.calls[1][0]).searchParams.get('page')).toBe('2')
   })
 
-  it('uploads one file with the multipart fields expected by ROHub', async () => {
-    const fetchImpl = jest.fn().mockResolvedValue(response(201, { identifier: 'resource-id' }))
-    const fileBlob = jest.fn().mockResolvedValue(new Blob(['payload']))
+  it('rejects off-server pagination links without sending the token to them', async () => {
+    const fetchImpl = jest.fn().mockResolvedValue(response(200, {
+      results: [], next: 'https://other.example/api/search/ros/',
+    }))
+    const client = new RohubClient({ baseUrl: 'https://api.rohub.org', fetchImpl })
+    await expect(client.listResearchObjects('ada', 'token')).rejects.toThrow('unexpected pagination URL')
+    expect(fetchImpl).toHaveBeenCalledTimes(1)
+  })
+
+  it('fails rather than returning a partial baseline when pagination exceeds its limit', async () => {
+    const fetchImpl = jest.fn().mockResolvedValue(response(200, { results: [], next: '?page=2' }))
+    const client = new RohubClient({ baseUrl: 'https://api.rohub.org', fetchImpl })
+    await expect(client.listResearchObjects('ada', 'token', { maxPages: 1 })).rejects.toThrow('exceeded its limit')
+    expect(fetchImpl).toHaveBeenCalledTimes(1)
+  })
+
+  it('uploads a single ZIP to the crate import endpoint and looks up the returned job', async () => {
+    const fetchImpl = jest.fn()
+      .mockResolvedValueOnce(response(202, { identifier: 'job-id' }))
+      .mockResolvedValueOnce(response(200, { status: 'SUCCESS', output: { ro: 'ro-id' } }))
+    const fileBlob = jest.fn().mockResolvedValue(new Blob(['zip bytes'], { type: 'application/zip' }))
     const client = new RohubClient({ baseUrl: 'https://api.rohub.org', fetchImpl, fileBlob })
-    await expect(client.uploadResource('ro-id', {
-      filePath: '/local/data.txt', filename: 'data.txt', folderId: 'folder-id',
-    }, 'token')).resolves.toEqual({ identifier: 'resource-id' })
-    expect(fileBlob).toHaveBeenCalledWith('/local/data.txt')
+    await expect(client.uploadCrate('/temporary/ro-crate.zip', 'token')).resolves.toEqual({ identifier: 'job-id' })
+    expect(fileBlob).toHaveBeenCalledWith('/temporary/ro-crate.zip', { type: 'application/zip' })
     const [url, init] = fetchImpl.mock.calls[0]
-    expect(url).toBe('https://api.rohub.org/api/ros/ro-id/resources/')
+    expect(url).toBe('https://api.rohub.org/api/ros/upload/')
+    expect(init.method).toBe('POST')
     expect(init.headers.authorization).toBe('Bearer token')
-    expect(init.headers['content-type']).toBeUndefined() // fetch supplies the multipart boundary
-    expect(init.body.get('type')).toBe('File')
-    expect(init.body.get('folder')).toBe('folder-id')
-    expect(init.body.get('file').name).toBe('data.txt')
-    expect(await init.body.get('file').text()).toBe('payload')
+    expect(init.headers['content-type']).toBeUndefined()
+    expect(Array.from(init.body.keys())).toEqual(['file'])
+    expect(init.body.get('file').name).toBe('ro-crate.zip')
+    expect(await init.body.get('file').text()).toBe('zip bytes')
+    await expect(client.getJob('job-id', 'refreshed-token')).resolves.toMatchObject({ status: 'SUCCESS' })
+    expect(fetchImpl.mock.calls[1]).toEqual(['https://api.rohub.org/api/jobs/job-id/', expect.objectContaining({
+      method: 'GET', headers: expect.objectContaining({ authorization: 'Bearer refreshed-token' }),
+    })])
   })
 
   it('normalizes the production host and validates the current user', async () => {

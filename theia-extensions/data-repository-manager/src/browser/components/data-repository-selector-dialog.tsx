@@ -17,6 +17,7 @@ import FileUploadOutlinedIcon from '@mui/icons-material/FileUploadOutlined';
 import FileDownloadOutlinedIcon from '@mui/icons-material/FileDownloadOutlined';
 import ErrorOutlineIcon from '@mui/icons-material/ErrorOutline';
 import EditIcon from '@mui/icons-material/Edit';
+import { RepositoryAuthenticationIndicator } from './repository-authentication-indicator';
 import WarningAmberOutlinedIcon from '@mui/icons-material/WarningAmberOutlined';
 import { ConfirmDialog } from '@theia/core/lib/browser/dialogs';
 import {
@@ -176,7 +177,7 @@ export class DataRepositorySelectorDialog extends AbstractDialog<DataRepositoryS
         if (await this.onDeleteExportTarget?.(repo, target, action)) {
             this.exportTargetsByRepositoryId[repo.id] =
                 (this.exportTargetsByRepositoryId[repo.id] ?? []).filter(candidate =>
-                    candidate.mappingFile !== target.mappingFile
+                    (candidate.recordId || candidate.mappingFile) !== (target.recordId || target.mappingFile)
                 );
             this.render();
         }
@@ -279,6 +280,7 @@ export class DataRepositorySelectorDialog extends AbstractDialog<DataRepositoryS
                         <div className="data-repo-selector__item-details">
                             <div className="data-repo-selector__item-title-row">
                                 <div className="data-repo-selector__item-title">{repo.title}</div>
+                                <RepositoryAuthenticationIndicator repository={repo} providerService={this.providerService} />
                                 {isRepositoryTypeMissing && (
                                     <span
                                         className="data-repo-selector__missing-type-indicator"
@@ -361,7 +363,7 @@ export class DataRepositorySelectorDialog extends AbstractDialog<DataRepositoryS
                 {exportTargets.length > 0 && (
                     <div className="data-repo-selector__exports">
                         {exportTargets.map(target => {
-                            const menuKey = `${repo.id}:${target.mappingFile}`;
+                            const menuKey = `${repo.id}:${target.recordId || target.mappingFile}`;
                             return (
                             <div
                                 key={menuKey}
@@ -375,7 +377,7 @@ export class DataRepositorySelectorDialog extends AbstractDialog<DataRepositoryS
                                         <div className="data-repo-selector__export-title">
                                             {target.datasetName || target.pid}
                                         </div>
-                                        {this.onEditExportTarget && <button
+                                        {this.onEditExportTarget && repo.providerId !== 'rohub' && <button
                                             className="data-repo-selector__edit-repository"
                                             title={nls.localize('rockit/dataRepository/editExport', 'Edit export')}
                                             aria-label={nls.localize(
@@ -615,6 +617,9 @@ export class DataRepositorySelectorDialog extends AbstractDialog<DataRepositoryS
     }
 
     protected formatTargetLinkLabel(target: DataRepositoryExportTarget): string {
+        if (target.importJobId && !target.pid) return nls.localize(
+            'rockit/dataRepository/openRohub', 'Open ROHub'
+        );
         return target.pid || this.extractPersistentId(target.target) || target.target;
     }
 

@@ -36,8 +36,46 @@ const renderDialog = (repositories: DataRepositoryConfig[]) => {
 }
 
 describe('DataRepositorySelectorDialog', () => {
+  it('places the sign-in status between the repository title and edit button', async () => {
+    const repo = repository('rohub')
+    const dialog = new DataRepositorySelectorDialog([repo], {
+      onDidChange: jest.fn(() => ({ dispose: jest.fn() })),
+    } as any, {
+      getProviderForRepository: () => ({ displayName: 'ROHub', connection: { authentication: 'provider' },
+        operations: { authenticationStatus: 'rockit.rohub.authenticationStatus' } }),
+      supports: () => false,
+      executeForRepository: jest.fn().mockResolvedValue({ authenticated: true }),
+    } as any) as any
+    await act(async () => dialog.render())
+    const indicator = dialog.contentNode.querySelector('.repository-authentication-indicator')
+    expect(indicator.className).toContain('--signed-in')
+    expect(indicator.previousElementSibling.textContent).toBe(repo.title)
+    expect(indicator.nextElementSibling.className).toContain('data-repo-selector__edit-repository')
+    act(() => dialog.reactRoot.unmount())
+  })
+
   afterEach(() => {
     document.body.innerHTML = ''
+  })
+
+  it('lists independent RoHub import jobs without a crosswalk-edit action', async () => {
+    const repo = repository('rohub')
+    const targets = ['a', 'b'].map(id => ({ recordId: `rohub-import:${id}`, importJobId: id,
+      pid: '', mappingFile: '', repository: repo.baseUrl, target: `https://api.rohub.org/api/jobs/${id}/`,
+      datasetName: `Import ${id}`, syncType: 'create' as const,
+    }))
+    const dialog = new DataRepositorySelectorDialog([repo], {
+      onDidChange: jest.fn(() => ({ dispose: jest.fn() })),
+    } as any, { getProviderForRepository: jest.fn(), supports: () => false } as any,
+    true, { [repo.id]: targets }, undefined, async () => true, async () => true) as any
+    act(() => dialog.render())
+    expect(dialog.contentNode.querySelectorAll('.data-repo-selector__export-item')).toHaveLength(2)
+    expect(dialog.contentNode.querySelector('.data-repo-selector__export-url')?.textContent).toBe('Open ROHub')
+    expect(dialog.contentNode.querySelector('[aria-label="Edit export Import a"]')).toBeNull()
+    await act(async () => dialog.handleDeleteExport(repo, targets[0], 'unlink'))
+    expect(dialog.contentNode.querySelectorAll('.data-repo-selector__export-item')).toHaveLength(1)
+    expect(dialog.contentNode.querySelector('.data-repo-selector__export-title')?.textContent).toBe('Import b')
+    act(() => dialog.reactRoot.unmount())
   })
 
   it('opens export editing from its pen button without selecting an operation', async () => {

@@ -313,6 +313,8 @@ export class DataRepositoryConfigDialog extends AbstractDialog<DataRepositoryCon
         }
 
         this.isDetecting = true;
+        this.providerIdValue = '';
+        this.authenticationResult = undefined;
         this.errorMsg = null;
         this.render();
         try {
@@ -334,7 +336,7 @@ export class DataRepositoryConfigDialog extends AbstractDialog<DataRepositoryCon
                         operation: 'detect',
                         input: { baseUrl: baseUrl.replace(/\/+$/, '') }
                     });
-                    if (result?.supported) {
+                    if (result?.supported === true) {
                         this.changeProvider(provider.id);
                         return;
                     }

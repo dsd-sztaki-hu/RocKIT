@@ -26,7 +26,8 @@
   "files": [
     "extension.js",
     "src/**",
-    "README.md"
+    "README.md",
+    "lib/**"
   ],
   "engines": {
     "vscode": "^1.95.0"
@@ -37,7 +38,7 @@
   "activationEvents": [
     "onStartupFinished"
   ],
-  "main": "./extension.js",
+  "main": "./lib/extension.js",
   "contributes": {
     "configuration": {
       "title": "RocKIT ROHub Repository Provider",
@@ -56,10 +57,16 @@
     }
   },
   "scripts": {
-    "package:vsix": "vsce package --no-dependencies --skip-license",
-    "test": "jest --runInBand"
+    "package:vsix": "yarn build && vsce package --no-dependencies --skip-license",
+    "test": "jest --runInBand",
+    "build": "node build.js"
   },
   "devDependencies": {
-    "jest": "^29.5.0"
+    "jest": "^29.5.0",
+    "esbuild": "^0.28.2",
+    "jszip": "^3.10.1"
+  },
+  "dependencies": {
+    "yazl": "^2.5.1"
   }
 }

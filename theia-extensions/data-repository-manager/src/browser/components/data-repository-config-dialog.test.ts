@@ -223,12 +223,12 @@ describe('DataRepositoryConfigDialog', () => {
     act(() => dialog.reactRoot.unmount())
   })
 
-  it('notifies when no provider recognizes the URL', async () => {
+  it.each([false, 'false', undefined])('clears a previous choice and notifies when no provider recognizes the URL (%s)', async supported => {
     const info = jest.fn().mockResolvedValue(undefined)
     const dialog = new DataRepositoryConfigDialog(
       repository,
       [provider('arp')],
-      { execute: jest.fn().mockResolvedValue({ supported: false }) } as any,
+      { execute: jest.fn().mockResolvedValue({ supported }) } as any,
       { info } as any,
     ) as any
 
@@ -240,6 +240,10 @@ describe('DataRepositoryConfigDialog', () => {
     expect(info).toHaveBeenCalledWith(
       'None of the installed repository providers could identify this URL.',
     )
+    const select = dialog.contentNode.querySelector('select') as HTMLSelectElement
+    expect(select.value).toBe('')
+    expect(select.selectedOptions[0].textContent).toBe('Select a repository type')
+    expect((dialog.contentNode.querySelector('.data-repo-config__btn-save') as HTMLButtonElement).disabled).toBe(true)
 
     act(() => dialog.reactRoot.unmount())
   })

@@ -1,0 +1,21 @@
+.repository-authentication-indicator {
+    display: inline-flex;
+    align-items: center;
+    vertical-align: middle;
+    flex-shrink: 0;
+    margin-inline-start: 6px;
+    color: var(--theia-descriptionForeground);
+    cursor: help;
+}
+
+.repository-authentication-indicator svg {
+    font-size: 17px;
+}
+
+.repository-authentication-indicator--signed-in {
+    color: var(--theia-testing-iconPassed, #2e7d32);
+}
+
+.repository-authentication-indicator--signed-out {
+    color: var(--theia-errorForeground, #d32f2f);
+}

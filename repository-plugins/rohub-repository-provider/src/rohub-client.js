@@ -29,55 +29,60 @@ class RohubClient {
     this.fileBlob = fileBlob
   }
 
-  createResearchObject(metadata, accessToken) {
-    return this.postJson('ros/', metadata, accessToken, 'ROHub Research Object creation failed')
-  }
-
-  createFolder(identifier, name, parentFolder, accessToken) {
-    return this.postJson(`ros/${encodeURIComponent(identifier)}/folders/`, {
-      name,
-      ...(parentFolder ? { parent_folder: parentFolder } : {}),
-    }, accessToken, 'ROHub folder creation failed')
-  }
-
-  async uploadResource(identifier, file, accessToken) {
+  async uploadCrate(zipPath, accessToken) {
     const body = new FormData()
-    body.set('ro', identifier)
-    body.set('type', 'File')
-    body.set('title', file.filename)
-    if (file.folderId) body.set('folder', file.folderId)
-    // A file-backed Blob lets fetch stream multipart uploads without buffering the file.
-    body.set('file', await this.fileBlob(file.filePath), file.filename)
-    return this.requestJson(`ros/${encodeURIComponent(identifier)}/resources/`, {
+    body.set('file', await this.fileBlob(zipPath, { type: 'application/zip' }), 'ro-crate.zip')
+    return this.requestJson('ros/upload/', {
       method: 'POST',
       headers: {
         accept: 'application/json',
         authorization: `Bearer ${requireText(accessToken, 'An ROHub access token is required.')}`,
       },
       body,
-    }, `ROHub upload failed for ${file.filename}`, this.uploadTimeoutMs)
+    }, 'ROHub RO-Crate ZIP upload failed', this.uploadTimeoutMs)
   }
 
-  postJson(path, body, accessToken, errorPrefix) {
-    return this.requestJson(path, {
-      method: 'POST',
-      headers: {
-        accept: 'application/json',
-        'content-type': 'application/json',
-        authorization: `Bearer ${requireText(accessToken, 'An ROHub access token is required.')}`,
-      },
-      body: JSON.stringify(body),
-    }, errorPrefix)
+  getJob(identifier, accessToken) {
+    const id = requireText(identifier, 'An ROHub import job identifier is required.')
+    return this.authorizedJson(`jobs/${encodeURIComponent(id)}/`, accessToken, 'ROHub import job lookup failed')
   }
 
-  async whoAmI(accessToken) {
+  async whoAmI(accessToken, timeoutMs = this.timeoutMs) {
     const profile = await this.authorizedJson(
-      'users/whoami/', accessToken, 'ROHub connection validation failed',
+      'users/whoami/', accessToken, 'ROHub connection validation failed', 'application/json', timeoutMs,
     )
     if (!profile || typeof profile !== 'object' || Array.isArray(profile)) {
       throw new Error('ROHub connection validation returned an invalid response.')
     }
     return profile
+  }
+
+  async listResearchObjects(owner, accessToken, { timeoutMs = 3000, maxPages = 20 } = {}) {
+    const endpoint = new URL('search/ros/', this.baseUrl)
+    endpoint.searchParams.set('owner', requireText(owner, 'An ROHub owner is required.'))
+    const deadline = Date.now() + timeoutMs
+    const visited = new Set()
+    const results = []
+    let url = endpoint
+    while (url) {
+      if (url.origin !== endpoint.origin || url.pathname !== endpoint.pathname) {
+        throw new Error('ROHub returned an unexpected pagination URL.')
+      }
+      url.searchParams.set('owner', owner)
+      if (visited.has(url.href) || visited.size >= maxPages || Date.now() >= deadline) {
+        throw new Error('ROHub Research Object lookup exceeded its limit.')
+      }
+      visited.add(url.href)
+      const page = await this.requestJson(url.href, {
+        method: 'GET',
+        headers: { accept: 'application/json',
+          authorization: `Bearer ${requireText(accessToken, 'An ROHub access token is required.')}` },
+      }, 'ROHub Research Object lookup failed', Math.max(1, deadline - Date.now()))
+      if (!page || !Array.isArray(page.results)) throw new Error('ROHub returned an invalid Research Object list.')
+      results.push(...page.results)
+      url = page.next ? new URL(page.next, url) : undefined
+    }
+    return results
   }
 
   getResearchObject(identifier, accessToken) {
@@ -99,14 +104,14 @@ class RohubClient {
     )
   }
 
-  authorizedJson(path, accessToken, errorPrefix, accept = 'application/json') {
+  authorizedJson(path, accessToken, errorPrefix, accept = 'application/json', timeoutMs = this.timeoutMs) {
     return this.requestJson(path, {
       method: 'GET',
       headers: {
         accept,
         authorization: `Bearer ${requireText(accessToken, 'An ROHub access token is required.')}`,
       },
-    }, errorPrefix)
+    }, errorPrefix, timeoutMs)
   }
 
   async requestJson(path, init, errorPrefix, timeoutMs = this.timeoutMs) {
@@ -135,6 +140,14 @@ class RohubClient {
       clearTimeout(timeout)
     }
   }
+}
+
+function rohubPortalUrl(baseUrl) {
+  const url = new URL(baseUrl)
+  if (['api.rohub.org', 'rohub.org', 'www.rohub.org'].includes(url.hostname.toLowerCase())) {
+    return 'https://www.rohub.org/'
+  }
+  return url.origin + '/'
 }
 
 function normalizeApiBaseUrl(value) {
@@ -185,4 +198,4 @@ function payloadSummary(payload) {
   }
 }
 
-module.exports = { RohubApiError, RohubClient, normalizeApiBaseUrl }
+module.exports = { RohubApiError, RohubClient, normalizeApiBaseUrl, rohubPortalUrl }

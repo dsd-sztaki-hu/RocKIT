@@ -817,17 +817,17 @@ export class DataRepositoryManagerWidget extends BaseWidget implements StatefulW
     for (const targetMap of targetMaps) {
       for (const [repositoryId, targets] of Object.entries(targetMap)) {
         const latestByMappingFile = new Map(
-          (merged[repositoryId] ?? []).map((target) => [target.mappingFile, target]),
+          (merged[repositoryId] ?? []).map((target) => [target.recordId || target.mappingFile, target]),
         )
         for (const target of targets) {
-          const previous = latestByMappingFile.get(target.mappingFile)
+          const previous = latestByMappingFile.get(target.recordId || target.mappingFile)
           if (
             !previous ||
             (previous.lastSuccessfulActionAt ?? '').localeCompare(
               target.lastSuccessfulActionAt ?? '',
             ) < 0
           ) {
-            latestByMappingFile.set(target.mappingFile, target)
+            latestByMappingFile.set(target.recordId || target.mappingFile, target)
           }
         }
         merged[repositoryId] = Array.from(latestByMappingFile.values()).sort((a, b) =>
@@ -1672,6 +1672,7 @@ export class DataRepositoryManagerWidget extends BaseWidget implements StatefulW
           onDeleteSelected={this.handleDeleteSelected} // NEW
         />
         <DataRepositoryTable
+          providerService={this.providerService}
           repositories={this.repositories}
           isLoading={this.isLoading}
           onDelete={this.handleDelete}

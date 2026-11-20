@@ -114,6 +114,27 @@ describe('RohubAuthenticationService', () => {
     expect(fetchImpl.mock.calls[1][1].body).toContain('refresh_token=refresh-1')
   })
 
+  it('shares token renewal between concurrent status checks and uploads', async () => {
+    const fetchImpl = jest.fn()
+      .mockResolvedValueOnce(tokenResponse({ access_token: jwt({ preferred_username: 'ada' }),
+        refresh_token: 'refresh-1', expires_in: 1, refresh_expires_in: 120 }))
+      .mockResolvedValueOnce(tokenResponse({ access_token: jwt({ preferred_username: 'ada' }),
+        refresh_token: 'refresh-2', expires_in: 300, refresh_expires_in: 120 }))
+    let now = 1_000_000
+    const { authentication } = service({ credentials: { username: 'ada', password: 'password' },
+      fetchImpl, now: () => now })
+    await authentication.authenticate({ repository })
+    now += 2000
+    const [first, second, token] = await Promise.all([
+      authentication.status({ repository }), authentication.status({ repository }),
+      authentication.accessToken({ repository }),
+    ])
+    expect(first.authenticated).toBe(true)
+    expect(second.authenticated).toBe(true)
+    expect(token).toBeTruthy()
+    expect(fetchImpl).toHaveBeenCalledTimes(2) // sign-in plus a single refresh
+  })
+
   it('removes the stored session on disconnect', async () => {
     const fetchImpl = jest.fn().mockResolvedValue(tokenResponse({
       access_token: jwt({ preferred_username: 'ada' }),

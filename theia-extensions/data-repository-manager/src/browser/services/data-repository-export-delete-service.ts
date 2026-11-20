@@ -37,7 +37,7 @@ export class DataRepositoryExportDeleteService {
     const remaining = entries.filter(
       (entry) =>
         this.normalizeUrl(entry.repository) !== this.normalizeUrl(target.repository) ||
-        entry.mappingFile !== target.mappingFile,
+        (entry.recordId || entry.mappingFile) !== (target.recordId || target.mappingFile),
     )
     await this.fileService.writeFile(
       logUri,
@@ -45,6 +45,7 @@ export class DataRepositoryExportDeleteService {
         `${JSON.stringify(serializeExportLogEntries(remaining), null, 2)}\n`,
       ),
     )
+    if (!target.mappingFile) return
     const mappingUri = rockit.resolve(target.mappingFile)
     if (await this.fileService.exists(mappingUri)) {
       await this.fileService.delete(mappingUri)

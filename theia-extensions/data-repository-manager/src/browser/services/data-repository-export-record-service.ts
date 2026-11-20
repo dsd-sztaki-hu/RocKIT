@@ -64,6 +64,7 @@ export class DataRepositoryExportRecordService {
       typeof record.repository === 'string' &&
       record.repository.trim().replace(/\/+$/, '').toLowerCase() ===
         target.repository.trim().replace(/\/+$/, '').toLowerCase() &&
-      typeof record.mappingFile === 'string' && record.mappingFile.trim() === target.mappingFile
+      (target.recordId ? record.recordId === target.recordId :
+        typeof record.mappingFile === 'string' && record.mappingFile.trim() === target.mappingFile)
   }
 }

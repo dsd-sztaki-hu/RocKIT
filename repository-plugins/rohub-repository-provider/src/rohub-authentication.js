@@ -34,6 +34,7 @@ class RohubAuthenticationService {
     this.secrets = context.secrets
     this.fetchImpl = fetchImpl
     this.now = now
+    this.sessionChecks = new Map()
     const configuration = vscode.workspace.getConfiguration('rockit.rohub')
     this.tokenUrl = tokenUrl || configuration.get('keycloakTokenUrl', DEFAULT_TOKEN_URL)
     this.clientId = clientId || configuration.get('keycloakClientId', DEFAULT_CLIENT_ID)
@@ -88,16 +89,13 @@ class RohubAuthenticationService {
 
   async status(input) {
     const repository = requireRepository(input)
-    const session = await this.readSession(repository.id)
-    if (!session) return { authenticated: false }
-    const usable = await this.ensureFreshSession(repository.id, session)
+    const usable = await this.ensureFreshSession(repository.id)
     return usable ? authenticationResult(usable) : { authenticated: false }
   }
 
   async accessToken(input) {
     const repository = requireRepository(input)
-    const session = await this.readSession(repository.id)
-    const usable = session && (await this.ensureFreshSession(repository.id, session))
+    const usable = await this.ensureFreshSession(repository.id)
     if (!usable?.accessToken) {
       throw new Error('Sign in to ROHub before validating this repository connection.')
     }
@@ -106,11 +104,27 @@ class RohubAuthenticationService {
 
   async disconnect(input) {
     const repository = requireRepository(input)
+    // Finish an in-flight refresh before deleting it so it cannot restore a signed-out session.
+    await this.sessionChecks.get(repository.id)?.catch(() => undefined)
     await this.secrets.delete(secretKey(repository.id))
     return { authenticated: false }
   }
 
-  async ensureFreshSession(repositoryId, session) {
+  async ensureFreshSession(repositoryId) {
+    const pending = this.sessionChecks.get(repositoryId)
+    if (pending) return pending
+    const check = this.refreshSession(repositoryId)
+    this.sessionChecks.set(repositoryId, check)
+    try {
+      return await check
+    } finally {
+      if (this.sessionChecks.get(repositoryId) === check) this.sessionChecks.delete(repositoryId)
+    }
+  }
+
+  async refreshSession(repositoryId) {
+    const session = await this.readSession(repositoryId)
+    if (!session) return undefined
     if (
       session.accessToken &&
       session.accessExpiresAt > this.now() + EXPIRATION_SKEW_MS

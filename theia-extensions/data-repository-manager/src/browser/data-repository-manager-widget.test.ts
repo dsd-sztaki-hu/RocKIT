@@ -186,6 +186,12 @@ describe('DataRepositoryManagerWidget', () => {
     })
   })
 
+  it('keeps separate RoHub import records when merging export history without mapping files', () => {
+    const { widget } = createWidget()
+    const targets = ['a', 'b'].map(id => ({ recordId: `rohub-import:${id}`, mappingFile: '' }))
+    expect(widget.mergeExportTargets({ repo: targets }).repo).toHaveLength(2)
+  })
+
   it('loads repository connections and clears stale table selection', async () => {
     const { widget, storeService } = createWidget()
     widget.selectedKeys = ['stale-selection']
