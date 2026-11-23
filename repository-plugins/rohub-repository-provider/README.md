@@ -31,6 +31,9 @@ to work.
 
 Run the focused tests with `yarn test` in this directory.
 
+The planned ARP and Schema.org crosswalk work is described in
+[the crosswalk handoff](README-crosswalks.md).
+
 The repository selector checks provider-managed sign-in before accepting an
 operation. A signed-out/expired session or a failed status check displays an
 inline error and leaves the operations window open for sign-in and retry.
