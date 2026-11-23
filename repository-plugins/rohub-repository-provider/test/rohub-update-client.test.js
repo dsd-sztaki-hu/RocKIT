@@ -1,6 +1,13 @@
 const { createHash } = require('node:crypto')
 const { RohubClient } = require('../src/rohub-client')
 const response = data => ({ ok: true, text: async () => JSON.stringify(data) })
+it('deletes a payload resource using its ROHub identifier', async () => {
+  const fetchImpl = jest.fn().mockResolvedValue(response({}))
+  const client = new RohubClient({ baseUrl: 'https://api.rohub.org', fetchImpl })
+  await client.deleteResource('resource-id', 'token')
+  expect(fetchImpl).toHaveBeenCalledWith('https://api.rohub.org/api/resources/resource-id/',
+    expect.objectContaining({ method: 'DELETE', headers: { authorization: 'Bearer token' } }))
+})
 it('uses dedicated association endpoints with IDs and DELETE for explicit removal', async () => {
   const fetchImpl = jest.fn().mockResolvedValue(response({}))
   const client = new RohubClient({ baseUrl: 'https://api.rohub.org', fetchImpl })

@@ -1,4 +1,46 @@
-const { readCrateMetadata, personMatches } = require('../src/rohub-metadata')
+const { readCrateMetadata, personMatches, keywordsFromApi } = require('../src/rohub-metadata')
+
+it('reads the ROHub keyword record format and rejects malformed nested values', () => {
+  const record = { identifier: 'keyword-record', ro: 'research-object', keywords: ['cica', 'data'] }
+  expect(keywordsFromApi([record])).toEqual(['cica', 'data'])
+  expect(keywordsFromApi({ results: [record] })).toEqual(['cica', 'data'])
+  expect(keywordsFromApi([{ ...record, keywords: [] }])).toEqual([])
+  expect(() => keywordsFromApi([{ ...record, keywords: ['cica', {}] }])).toThrow('invalid keyword value')
+})
+
+it('uses keyword terms without concatenating display names and retains literal/name-only keywords', async () => {
+  const result = await readCrateMetadata({ '@context': {
+    '@vocab': 'https://schema.org/', keywordValue: 'https://dataverse.org/schema/citation/keywordValue',
+  }, '@graph': [
+    { '@id': './', name: 'Crate', keywords: [
+      { '@id': '#cica' }, { '@id': '#sziami' }, { '@id': '#different-label' }, { '@id': '#fallback' }, 'Literal keyword',
+    ] },
+    { '@id': '#cica', name: 'Cica', keywordValue: 'Cica' },
+    { '@id': '#sziami', name: 'Sziámi', keywordValue: 'Sziámi' },
+    { '@id': '#different-label', name: 'Entity display label', keywordValue: 'Actual term' },
+    { '@id': '#fallback', name: 'Name-only keyword', keywordValue: '' },
+  ] })
+  expect(result.keywords).toEqual(['Cica', 'Sziámi', 'Actual term', 'Name-only keyword', 'Literal keyword'])
+})
+
+it('prefers the Citation title over the root entity label without changing person/file names', async () => {
+  const result = await readCrateMetadata({ '@context': {
+    '@vocab': 'https://schema.org/', title: 'http://purl.org/dc/terms/title',
+  }, '@graph': [
+    { '@id': './', name: './', title: 'The Citation title', author: { '@id': '#person' } },
+    { '@id': '#person', name: 'Person name', title: 'Dr' },
+    { '@id': 'file.txt', name: 'File name', title: 'Other title' },
+  ] })
+  expect(result.title).toBe('The Citation title')
+  expect(result.titles).toEqual(['The Citation title', './'])
+  expect(result.authors[0].name).toBe('Person name')
+  expect(result.files.get('file.txt').title).toBe('File name')
+})
+
+it('does not prefill the dataset path as its title when no meaningful title is available', async () => {
+  const result = await readCrateMetadata({ '@context': { '@vocab': 'https://schema.org/' }, '@graph': [{ '@id': './', name: './' }] })
+  expect(result.title).toBe('')
+})
 
 it('projects known properties when a profile contains unmapped terms that trigger JSON-LD safe mode', async () => {
   const result = await readCrateMetadata({ '@context': {

@@ -160,6 +160,7 @@ class RohubClient {
       : this.remove(`ros/${encodeURIComponent(id)}/license/`, token)
   }
   getResource(id, token) { return this.authorizedJson(`resources/${encodeURIComponent(id)}/`, token, 'ROHub file lookup failed') }
+  deleteResource(id, token) { return this.remove(`resources/${encodeURIComponent(id)}/`, token) }
   remove(path, token) {
     return this.requestJson(path, { method: 'DELETE', headers: {
       authorization: `Bearer ${requireText(token, 'An ROHub access token is required.')}`,

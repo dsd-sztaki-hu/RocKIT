@@ -108,6 +108,22 @@
 }
 
 /* Loading & Empty States */
+.data-repo-selector__operation-error {
+    display: flex;
+    flex-shrink: 0;
+    align-items: center;
+    gap: 8px;
+    margin: 0 0 12px;
+    padding: 10px;
+    border: 1px solid var(--theia-inputValidation-errorBorder, var(--theia-errorForeground));
+    color: var(--theia-inputValidation-errorForeground, var(--theia-errorForeground));
+    background: var(--theia-inputValidation-errorBackground);
+}
+
+.data-repo-selector__operation-error svg {
+    flex-shrink: 0;
+}
+
 .data-repo-selector__state-msg {
     flex: 1;
     display: flex;

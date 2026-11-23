@@ -1,5 +1,6 @@
 // Copyright (C) 2026 SZTAKI. SPDX-License-Identifier: Apache-2.0
-const { readCrateMetadata, meaningful, authorsFromApi, keywordsFromApi, nameKey, urlKey, orcid, sameSet, sameAuthors, personMatches } = require('./rohub-metadata')
+const { readCrateMetadata, meaningful, authorsFromApi, keywordsFromApi, nameKey, urlKey, sameSet, sameAuthors, personMatches } = require('./rohub-metadata')
+const { withRepositoryInput } = require('./repository-progress')
 
 class UpdateCancelled extends Error {}
 const licenseMatches = (actual, expected) => {
@@ -9,19 +10,19 @@ const licenseMatches = (actual, expected) => {
 }
 
 class RohubMetadataUpdate {
-  constructor({ client, id, token, ui, sleep = ms => new Promise(resolve => setTimeout(resolve, ms)) }) {
-    Object.assign(this, { client, id, token, ui, sleep })
+  constructor({ client, id, token, ui, progress = { report() {} }, sleep = ms => new Promise(resolve => setTimeout(resolve, ms)) }) {
+    Object.assign(this, { client, id, token, ui, progress, sleep })
   }
   async input(options) {
     if (!this.ui?.showInputBox) throw new Error(options.prompt)
-    const answer = await this.ui.showInputBox(options)
+    const answer = await withRepositoryInput(this.progress, () => this.ui.showInputBox(options))
     if (answer === undefined) throw new UpdateCancelled()
     if (options.validateInput?.(answer)) throw new Error(options.validateInput(answer))
     return answer.trim()
   }
   async choose(items, options) {
     if (!this.ui?.showQuickPick) throw new Error(options.placeHolder)
-    const result = await this.ui.showQuickPick(items, options)
+    const result = await withRepositoryInput(this.progress, () => this.ui.showQuickPick(items, options))
     if (result === undefined) throw new UpdateCancelled()
     return result
   }
@@ -58,14 +59,23 @@ class RohubMetadataUpdate {
     if (local.authors !== undefined) {
       const existing = authorsFromApi(await this.client.getAuthors(this.id, await this.token()))
       const people = []
-      for (const author of local.authors) people.push(await this.resolveAuthor(author, existing))
+      this.plan.skippedAuthors = []
+      for (const author of local.authors) {
+        const person = await this.resolveAuthor(author, existing)
+        if (person) people.push(person)
+      }
+      if (this.plan.skippedAuthors.length) {
+        for (const user of existing) {
+          if (!people.some(person => person.user.identifier === user.identifier)) people.push({ source: user, user })
+        }
+      }
       const unique = new Set()
       this.plan.people = people.filter(v => {
-        const key = v.user?.identifier || v.create.user_id.toLowerCase()
+        const key = v.user.identifier
         if (unique.has(key)) return false
         unique.add(key); return true
       })
-      this.plan.authorsChanged = this.plan.people.some(v => !v.user) || !sameAuthors(this.plan.people.map(v => v.user), existing)
+      this.plan.authorsChanged = !sameAuthors(this.plan.people.map(v => v.user), existing)
     }
     if (local.keywords !== undefined) {
       this.plan.keywords = [...new Set(local.keywords)]
@@ -80,42 +90,29 @@ class RohubMetadataUpdate {
         const catalogue = await this.client.listLicenses(await this.token())
         const match = catalogue.find(v => String(v.identifier).toLowerCase() === String(license).toLowerCase()) ||
           catalogue.find(v => !v.custom && urlKey(v.url) === urlKey(license)) || catalogue.find(v => urlKey(v.url) === urlKey(license))
-        if (!match) throw new Error(`The root dataset’s licence is not in ROHub’s licence catalogue: ${license}`)
-        this.plan.license = match
+        if (match) this.plan.license = match
+        else this.plan.skippedLicense = license
       } else this.plan.license = null
-      this.plan.licenseChanged = !licenseMatches(existing, this.plan.license)
+      this.plan.licenseChanged = !this.plan.skippedLicense && !licenseMatches(existing, this.plan.license)
     }
     return this.plan
   }
   async resolveAuthor(author, current) {
     const matches = current.filter(v => personMatches(author, v))
     if (matches.length === 1) return { source: author, user: matches[0] }
-    let identity = { ...author }
-    if (!identity.email && !identity.orcid) {
-      const candidates = authorsFromApi(await this.client.searchUsers(author.name, await this.token()))
-      if (candidates.length) {
-        const selected = await this.choose([...candidates.map(user => ({ label: user.name, description: user.username || user.orcid_identifier, user })),
-          { label: 'Enter an email address or ORCID', manual: true }], { title: `ROHub author: ${author.name}`,
-          placeHolder: 'Choose the matching ROHub person, or identify the author by email/ORCID', ignoreFocusOut: true })
-        if (selected.user) return { source: author, user: selected.user }
-      }
-      const answer = await this.input({ title: `Identify author: ${author.name}`,
-        prompt: 'Enter this author’s email address or ORCID so ROHub can identify the person.', ignoreFocusOut: true,
-        validateInput: v => orcid(v) || /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v.trim()) ? undefined : 'Enter an email address or ORCID.' })
-      identity = { ...identity, ...(orcid(answer) ? { orcid: orcid(answer) } : { email: answer }) }
-    }
-    for (const search of [identity.orcid, identity.email].filter(Boolean)) {
-      const candidates = authorsFromApi(await this.client.searchUsers(search, await this.token())).filter(v => personMatches(identity, v))
-      if (candidates.length === 1) return { source: author, user: candidates[0] }
-      if (candidates.length > 1) {
-        const selected = await this.choose(candidates.map(user => ({ label: user.name, description: user.username, user })),
-          { title: `ROHub author: ${author.name}`, placeHolder: 'Choose the matching ROHub account', ignoreFocusOut: true })
-        return { source: author, user: selected.user }
+    const candidates = new Map(matches.map(user => [user.identifier, user]))
+    const searches = author.orcid || author.email ? [author.orcid, author.email].filter(Boolean) : [author.name]
+    for (const search of matches.length > 1 ? [] : searches) {
+      for (const user of authorsFromApi(await this.client.searchUsers(search, await this.token()))) {
+        if (personMatches(author, user)) candidates.set(user.identifier, user)
       }
     }
-    return { source: author, create: { display_name: author.name, user_id: identity.orcid || identity.email,
-      ...(identity.email ? { email: identity.email } : {}), ...(identity.orcid ? { orcid_identifier: identity.orcid.split('/').pop() } : {}),
-      ...(identity.affiliation ? { affiliation: identity.affiliation } : {}) } }
+    if (candidates.size === 1) return { source: author, user: [...candidates.values()][0] }
+    this.plan.skippedAuthors.push({
+      name: author.name,
+      reason: matches.length > 1 || candidates.size > 1 ? 'Multiple matching ROHub people' : 'No matching ROHub person',
+    })
+    return undefined
   }
   async apply(progress) {
     let count = 0
@@ -129,12 +126,6 @@ class RohubMetadataUpdate {
     }
     if (p.authorsChanged) {
       progress.report({ message: 'Updating ROHub authors...' })
-      for (const person of p.people) if (!person.user) {
-        const created = await this.client.createExternalUser(person.create, await this.token())
-        if (!created?.identifier) throw new Error('ROHub did not return an ID for the new author.')
-        person.user = { ...created, identifier: created.identifier, name: created.display_name || person.source.name,
-          email: person.create.email, orcid: orcid(person.create.orcid_identifier) }
-      }
       const ids = p.people.map(v => v.user.identifier)
       if (new Set(ids).size !== ids.length) throw new Error('Multiple local authors resolve to the same ROHub person.')
       await this.client.setAuthors(this.id, ids, await this.token()); count++

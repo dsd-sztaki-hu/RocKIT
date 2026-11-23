@@ -31,7 +31,7 @@ import { DataRepositoryStoreService } from '../services/data-repository-store-se
 import '../styles/data-repository-selector-dialog.css';
 import { nls } from '@theia/core/lib/common/nls';
 import { ExportDeleteAction } from './data-repository-export-delete-dialog';
-import { RepositoryOperation } from '../repository-provider-registry';
+import { RepositoryAuthenticationResult, RepositoryOperation } from '../repository-provider-registry';
 import { RepositoryProviderService } from '../repository-provider-service';
 
 export type DeleteExportTargetHandler = (
@@ -48,6 +48,8 @@ export class DataRepositorySelectorDialog extends AbstractDialog<DataRepositoryS
     private openDeleteMenuKey: string | undefined;
     private syncMenuOpensUpward = false;
     private deleteMenuOpensUpward = false;
+    private selectionPending = false;
+    private selectionError: string | undefined;
 
     constructor(
         private repositories: DataRepositoryConfig[],
@@ -104,6 +106,7 @@ export class DataRepositorySelectorDialog extends AbstractDialog<DataRepositoryS
     protected async loadRepositories() {
         try {
             this.repositories = await this.storeService.loadRepositories();
+            this.selectionError = undefined;
             this.render();
         } catch (error) {
             console.error("Failed to load repositories:", error);
@@ -116,8 +119,34 @@ export class DataRepositorySelectorDialog extends AbstractDialog<DataRepositoryS
         action: 'export' | 'sync' | 'import' = 'export',
         syncMode?: RepositorySyncMode
     ) {
-        this.result = { repository: repo, exportTarget, action, syncMode };
-        this.accept();
+        if (this.selectionPending) return;
+        this.selectionPending = true;
+        this.selectionError = undefined;
+        try {
+            const provider = this.providerService.getProviderForRepository(repo);
+            if (provider?.connection?.authentication === 'provider') {
+                const status = await this.providerService.executeForRepository<
+                    { repository: DataRepositoryConfig }, RepositoryAuthenticationResult
+                >(repo, 'authenticationStatus', { repository: repo });
+                const expiresAt = status?.expirationDate ? Date.parse(status.expirationDate) : undefined;
+                if (status?.authenticated !== true ||
+                    (expiresAt !== undefined && (!Number.isFinite(expiresAt) || expiresAt <= Date.now()))) {
+                    this.selectionError = nls.localize('rockit/dataRepository/signInBeforeOperation',
+                        'Sign in to {0} before using repository operations. Edit the repository to sign in.',
+                        provider.displayName || repo.title);
+                    this.render();
+                    return;
+                }
+            }
+            this.result = { repository: repo, exportTarget, action, syncMode };
+            this.accept();
+        } catch (error) {
+            this.selectionError = nls.localize('rockit/dataRepository/signInCheckFailed',
+                'Could not check sign-in status: {0}', error instanceof Error ? error.message : String(error));
+            this.render();
+        } finally {
+            this.selectionPending = false;
+        }
     }
 
     protected handleLinkLocalToRemote(): void {
@@ -221,6 +250,10 @@ export class DataRepositorySelectorDialog extends AbstractDialog<DataRepositoryS
                         </div>
                     </div>
 
+                    {this.selectionError && <div className="data-repo-selector__operation-error" role="alert">
+                        <ErrorOutlineIcon />
+                        <span>{this.selectionError}</span>
+                    </div>}
                     {hasRepositoriesWithoutType && (
                         <div className="data-repo-selector__missing-type-warning" role="alert">
                             <WarningAmberOutlinedIcon className="data-repo-selector__missing-type-warning-icon" />
@@ -364,6 +397,7 @@ export class DataRepositorySelectorDialog extends AbstractDialog<DataRepositoryS
                     <div className="data-repo-selector__exports">
                         {exportTargets.map(target => {
                             const menuKey = `${repo.id}:${target.recordId || target.mappingFile}`;
+                            const unlinkOnly = repo.providerId === 'rohub' && !target.pid;
                             return (
                             <div
                                 key={menuKey}
@@ -500,16 +534,26 @@ export class DataRepositorySelectorDialog extends AbstractDialog<DataRepositoryS
                                     {this.onDeleteExportTarget && (
                                         <div className="data-repo-selector__delete-control">
                                             <button
-                                                className="data-repo-selector__export-action data-repo-selector__export-action--delete"
-                                                title={nls.localize('rockit/dataRepository/deleteOptions', 'Delete options')}
-                                                aria-label={nls.localize(
+                                                className={`data-repo-selector__export-action${unlinkOnly ? '' : ' data-repo-selector__export-action--delete'}`}
+                                                title={unlinkOnly
+                                                    ? nls.localize('rockit/dataRepository/removeLocalExportEntry', 'Remove local export entry')
+                                                    : nls.localize('rockit/dataRepository/deleteOptions', 'Delete options')}
+                                                aria-label={unlinkOnly ? nls.localize(
+                                                    'rockit/dataRepository/removeLocalExportEntryFor',
+                                                    'Remove local export entry for {0}',
+                                                    target.datasetName || target.pid
+                                                ) : nls.localize(
                                                     'rockit/dataRepository/deleteOptionsFor',
                                                     'Delete options for {0}',
                                                     target.datasetName || target.pid
                                                 )}
-                                                aria-expanded={this.openDeleteMenuKey === menuKey}
+                                                aria-expanded={unlinkOnly ? undefined : this.openDeleteMenuKey === menuKey}
                                                     onClick={event => {
                                                         event.stopPropagation();
+                                                        if (unlinkOnly) {
+                                                            void this.handleDeleteExport(repo, target, 'unlink');
+                                                            return;
+                                                        }
                                                         this.openSyncMenuKey = undefined;
                                                         this.syncMenuOpensUpward = false;
                                                         if (this.openDeleteMenuKey === menuKey) {
@@ -534,9 +578,9 @@ export class DataRepositorySelectorDialog extends AbstractDialog<DataRepositoryS
                                                     this.render();
                                                 }}
                                             >
-                                                <DeleteOutlineIcon />
+                                                {unlinkOnly ? <LinkOffIcon /> : <DeleteOutlineIcon />}
                                             </button>
-                                            {this.openDeleteMenuKey === menuKey && (
+                                            {!unlinkOnly && this.openDeleteMenuKey === menuKey && (
                                                 <div
                                                     className={`data-repo-selector__delete-menu${
                                                         this.deleteMenuOpensUpward
@@ -557,10 +601,6 @@ export class DataRepositorySelectorDialog extends AbstractDialog<DataRepositoryS
                                                         </span>
                                                     </button>
                                                     {supports('delete') && <button
-                                                        disabled={repo.providerId === 'rohub' && !target.pid}
-                                                        title={repo.providerId === 'rohub' && !target.pid
-                                                            ? nls.localize('rockit/dataRepository/rohubDeleteRequiresLink', 'Link the existing Research Object before deleting it')
-                                                            : undefined}
                                                         className="data-repo-selector__delete-menu-danger"
                                                         role="menuitem"
                                                         onClick={() => void this.handleDeleteExport(repo, target, 'delete')}

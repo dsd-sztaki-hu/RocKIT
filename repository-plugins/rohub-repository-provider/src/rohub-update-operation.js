@@ -28,11 +28,11 @@ class RohubUpdateOperation extends RohubCreateOperation {
     const client = this.clientFactory(repository), token = () => this.authentication.accessToken(input)
     const ro = await client.getResearchObject(id, await token())
     if (ro.read_only) throw new Error('This ROHub Research Object is read-only.')
-    const metadata = new RohubMetadataUpdate({ client, token, id, ui: this.vscode.window, sleep: this.sleep })
+    const metadata = new RohubMetadataUpdate({ client, token, id, ui: this.vscode.window, progress, sleep: this.sleep })
     let plan
     try { plan = await metadata.prepare(desired, ro, input.rohubOptions) }
     catch (error) { if (error instanceof UpdateCancelled) return { cancelled: true }; throw error }
-    const resources = files.length ? await client.listResources(id, await token()) : []
+    const resources = await client.listResources(id, await token())
     const remote = new Map()
     for (const resource of resources) {
       if (resource.url) continue
@@ -40,6 +40,9 @@ class RohubUpdateOperation extends RohubCreateOperation {
       if (!key || !resource.identifier || remote.has(key)) throw new Error('ROHub returned ambiguous or missing file paths/IDs. No remote changes were made.')
       remote.set(key, resource)
     }
+    const removed = [...remote.entries()]
+      .filter(([filePath]) => !Object.hasOwn(current.files, filePath) && !GENERATED_FILES.has(filePath))
+      .map(([filePath, resource]) => ({ filePath, resource }))
     const changes = []
     for (const file of files) {
       progress.report({ message: `Comparing ${file.entryPath}...` })
@@ -91,7 +94,7 @@ class RohubUpdateOperation extends RohubCreateOperation {
       ...(status === 'success' ? { rohubFileState: current, lastSuccessfulActionAt: this.now().toISOString(), datasetName: plan.core.title }
         : oldFiles ? { rohubFileState: oldFiles } : {}),
     })
-    let uploaded = 0, metadataCount = 0
+    let uploaded = 0, metadataCount = 0, deleted = 0
     let fileWrites = 0
     try {
       await persist('cancelled')
@@ -125,13 +128,34 @@ class RohubUpdateOperation extends RohubCreateOperation {
         change.verified = stored
         fileWrites++
       }
+      for (const { filePath, resource } of removed) {
+        progress.report({ message: `Removing ${filePath} from ROHub...` })
+        await client.deleteResource(resource.identifier, await token())
+        deleted++
+        fileWrites++
+      }
+      if (removed.length) {
+        const remaining = await client.listResources(id, await token())
+        if (remaining.some(resource => removed.some(change =>
+          change.resource.identifier === resource.identifier || change.filePath === remotePath(resource.path)))) {
+          throw new Error('ROHub still contains a removed file.')
+        }
+      }
       for (let attempt = 0; attempt < 3; attempt++) {
         if (fileWrites || attempt) {
           progress.report({ message: 'Verifying file metadata in the generated RO-Crate...' })
           generated = await readCrateMetadata(await client.downloadCrateMetadata(id, await token()))
         }
         let mismatch
+        for (const { filePath, resource } of removed) {
+          const iri = resource.shared_link || `${(ro.shared_link || `https://w3id.org/ro-id/${id}`).replace(/\/$/, '')}/resources/${resource.identifier}`
+          if (generated.files.has(iri) || generated.files.has(filePath) || generated.files.has(`./${filePath}`)) {
+            mismatch = `The generated RO-Crate still contains removed file ${filePath}.`
+            break
+          }
+        }
         for (const change of changes) {
+          if (mismatch) break
           const { file, fields } = change, resource = change.verified || change.resource
           const iri = resource.shared_link || `${(ro.shared_link || `https://w3id.org/ro-id/${id}`).replace(/\/$/, '')}/resources/${resource.identifier}`
           const actual = generated.files.get(iri) || generated.files.get(file.entryPath) || generated.files.get(`./${file.entryPath}`)
@@ -146,10 +170,16 @@ class RohubUpdateOperation extends RohubCreateOperation {
         await this.sleep(500 * (attempt + 1))
       }
       await persist('success')
-      progress.report({ message: uploaded || metadataCount
-        ? `ROHub Update verified: ${uploaded} file upload(s), ${metadataCount} metadata operation(s).`
+      progress.report({ message: uploaded || metadataCount || deleted
+        ? `ROHub Update verified: ${uploaded} file upload(s), ${deleted} file removal(s), ${metadataCount} metadata operation(s).`
         : 'No supported metadata or file changes found. No uploads were made.' })
-      return { providerId: 'rohub', remoteId: id, landingPage: entry.target, uploadedFileCount: uploaded, updatedMetadataCount: metadataCount }
+      const skippedAuthors = plan.skippedAuthors || []
+      const warnings = []
+      if (skippedAuthors.length) {
+        warnings.push(`Skipped authors: ${skippedAuthors.map(author => `${author.name} (${author.reason})`).join('; ')}. Add or resolve these people in ROHub’s People & organizations editor, then retry the update.`)
+      }
+      if (warnings.length) this.vscode.window.showWarningMessage(`ROHub update completed. ${warnings.join(' ')}`)
+      return { providerId: 'rohub', remoteId: id, landingPage: entry.target, uploadedFileCount: uploaded, removedFileCount: deleted, updatedMetadataCount: metadataCount, skippedAuthors, warnings }
     } catch (error) {
       await persist('failed', `Update was not fully verified; some changes may already be applied. ${error.message}`)
       throw new Error(`ROHub Update was not fully verified. ${error.message} Retry after resolving the error; the successful file baseline has not advanced.`, { cause: error })

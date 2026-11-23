@@ -3,6 +3,7 @@ const jsonld = require('jsonld')
 
 const schema = name => [`https://schema.org/${name}`, `http://schema.org/${name}`]
 const P = {
+  title: ['http://purl.org/dc/terms/title', ...schema('name'), 'http://xmlns.com/foaf/0.1/name'],
   name: [...schema('name'), 'http://xmlns.com/foaf/0.1/name', 'http://purl.org/dc/terms/title'],
   description: [...schema('description'), 'http://purl.org/dc/terms/description'],
   author: [...schema('author'), 'http://purl.org/dc/terms/creator'],
@@ -58,6 +59,13 @@ async function readCrateMetadata(crate, { documentLoader } = {}) {
     return values(node, predicates).map(v => text(v['@value'])).filter(Boolean).join('\n\n')
   }
   const strings = (node, predicates) => values(node, predicates).map(v => literal(v)).filter(Boolean)
+  const keywordText = value => {
+    if (typeof value?.['@value'] === 'string') return value['@value'].trim()
+    const node = resolve(value)
+    // The entity's display name and its term are alternatives, not parts of
+    // one keyword. Joining both turns a named term into "Cica Cica".
+    return strings(node, ['https://dataverse.org/schema/citation/keywordValue'])[0] || strings(node, P.name)[0] || ''
+  }
   const descriptiveText = node => [...new Set(values(node, P.description).map(v => literal(v, [
     ...schema('text'), ...schema('value'), 'https://dataverse.org/schema/citation/dsDescriptionValue', ...P.name,
   ])).filter(Boolean))].join('\n\n')
@@ -80,14 +88,18 @@ async function readCrateMetadata(crate, { documentLoader } = {}) {
     ...(has(node, P.name) ? { title: strings(node, P.name)[0] || '' } : {}),
     ...(has(node, P.description) ? { description: descriptiveText(node) } : {}),
   }]))
+  // Citation's title is the dataset title; schema:name can be a UI label such
+  // as "./". Keep all known titles for import discovery, but prefer citation.
+  const titles = strings(root, P.title)
+  const title = titles.find(value => meaningful(value) && value !== './') || ''
   return {
-    titles: strings(root, P.name), descriptions: values(root, P.description).map(v => literal(v, [
+    titles, descriptions: values(root, P.description).map(v => literal(v, [
       ...schema('text'), ...schema('value'), 'https://dataverse.org/schema/citation/dsDescriptionValue', ...P.name,
     ])).filter(Boolean),
-    ...(has(root, P.name) ? { title: strings(root, P.name)[0] || '' } : {}),
+    ...(has(root, P.title) ? { title } : {}),
     ...(has(root, P.description) ? { description: descriptiveText(root) } : {}),
     ...(has(root, P.author) ? { authors: people } : {}),
-    ...(has(root, P.keywords) ? { keywords: values(root, P.keywords).map(v => literal(v, [...P.name, 'https://dataverse.org/schema/citation/keywordValue'])).filter(Boolean) } : {}),
+    ...(has(root, P.keywords) ? { keywords: values(root, P.keywords).map(keywordText).filter(Boolean) } : {}),
     ...(has(root, P.license) ? { license: licenses[0] || null } : {}),
     ...(has(root, P.areas) ? { researchAreas: strings(root, P.areas) } : {}), files,
   }
@@ -108,7 +120,11 @@ function authorsFromApi(payload) {
 function keywordsFromApi(payload) {
   const entries = list(payload) || (Array.isArray(payload?.value) ? payload.value : undefined)
   if (!entries) throw new Error('ROHub returned an invalid keyword list.')
-  const result = entries.map(v => typeof v === 'string' ? v : v.value)
+  const result = entries.flatMap(entry => {
+    if (typeof entry === 'string') return [entry]
+    if (Array.isArray(entry?.keywords)) return entry.keywords
+    return [entry?.value]
+  })
   if (result.some(v => typeof v !== 'string')) throw new Error('ROHub returned an invalid keyword value.')
   return result
 }

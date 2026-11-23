@@ -127,6 +127,58 @@ it('applies reviewed native values only to the imported RO and verifies them bef
   expect((await f.readJson('export-log.json'))[0]).toMatchObject({ status: 'success', remoteState: 'configured' })
 })
 
+it('identifies the imported RO by the original crate title before applying a different form title', async () => {
+  const f = await fixture()
+  const original = await fs.readFile(path.join(root, 'ro-crate-metadata.json'), 'utf8')
+  f.vscode.commands.executeCommand.mockResolvedValue({ title: 'Requested RO title', description: 'Reviewed description',
+    researchAreas: ['Engineering'], accessMode: 'PRIVATE' })
+  // The importer still reports the original title; the form title is applied
+  // by the later native PUT, which must not be a prerequisite for discovery.
+  f.client.getResearchObject.mockResolvedValue({ title: 'Requested RO title', description: 'Reviewed description',
+    research_areas: ['Engineering'], access_mode: 'PRIVATE' })
+  const result = await f.operation.execute({ repository })
+  expect(result).toMatchObject({ remoteId: RO, landingPage: `https://w3id.org/ro-id/${RO}` })
+  expect(f.client.updateResearchObject).toHaveBeenCalledWith(RO, expect.objectContaining({ title: 'Requested RO title' }), 'fresh-token')
+  expect((await f.readJson('export-log.json'))[0]).toMatchObject({ pid: RO, datasetName: 'Requested RO title', status: 'success' })
+  const packaged = JSON.parse(await f.zip().file('ro-crate-metadata.json').async('string'))
+  expect(packaged['@graph'][0].name).toBe('Local title')
+  expect(await fs.readFile(path.join(root, 'ro-crate-metadata.json'), 'utf8')).toBe(original)
+})
+
+it('does not guess between new ROs matching the original and requested titles', async () => {
+  const f = await fixture()
+  f.vscode.commands.executeCommand.mockResolvedValue({ title: 'Requested RO title', description: 'Description',
+    researchAreas: ['Engineering'], accessMode: 'PRIVATE' })
+  f.client.listResearchObjects.mockReset().mockResolvedValueOnce([]).mockResolvedValue([
+    importedRO(), importedRO({ title: 'Requested RO title', identifier: '33333333-3333-4333-8333-333333333333' }),
+  ])
+  await expect(f.operation.execute({ repository })).rejects.toThrow('Several newly imported Research Objects match')
+  expect(f.client.updateResearchObject).not.toHaveBeenCalled()
+})
+
+it('sets linked local keywords after native setup and verifies the stored keywords', async () => {
+  const f = await fixture()
+  const metadataPath = path.join(root, 'ro-crate-metadata.json')
+  const crate = JSON.parse(await fs.readFile(metadataPath, 'utf8'))
+  crate['@context'].keywords = 'https://dataverse.org/schema/citation/keyword'
+  crate['@context'].keywordValue = 'https://dataverse.org/schema/citation/keywordValue'
+  crate['@graph'][0].keywords = [{ '@id': '#word1' }, { '@id': '#word2' }]
+  crate['@graph'].push({ '@id': '#word1', name: 'Biology', keywordValue: 'Biology' },
+    { '@id': '#word2', name: 'Chemistry', keywordValue: 'Chemistry' })
+  await fs.writeFile(metadataPath, JSON.stringify(crate))
+  f.client.setKeywords = jest.fn().mockResolvedValue({})
+  f.client.getKeywords = jest.fn().mockResolvedValue([{ value: 'Chemistry' }, { value: 'Biology' }])
+  await f.operation.execute({ repository })
+  expect(f.client.setKeywords).toHaveBeenCalledWith(RO, ['Biology', 'Chemistry'], 'fresh-token')
+  expect(f.client.setKeywords.mock.invocationCallOrder[0]).toBeGreaterThan(f.client.updateResearchObject.mock.invocationCallOrder[0])
+  expect((await f.readJson('export-log.json'))[0].status).toBe('success')
+  f.client.getKeywords.mockResolvedValue([])
+  // New import baseline for a second independent export attempt.
+  f.client.listResearchObjects.mockReset().mockResolvedValueOnce([]).mockResolvedValue([importedRO()])
+  await expect(f.operation.execute({ repository })).rejects.toThrow('did not retain the local keywords')
+  expect((await f.readJson('export-log.json'))[0]).toMatchObject({ status: 'failed', pid: RO })
+})
+
 it('retains the actual RO ID and reports incomplete setup if the server ignores native metadata', async () => {
   const f = await fixture()
   f.client.getResearchObject.mockResolvedValue({ title: 'Local title', description: null, research_areas: [] })
@@ -223,7 +275,7 @@ it('discovers a unique new matching RO and records its public landing page', asy
     .mockResolvedValueOnce([{ identifier: 'old-ro' }, importedRO()])
   const result = await f.operation.execute({ repository })
   expect(f.client.listResearchObjects).toHaveBeenCalledTimes(2)
-  expect(f.client.whoAmI).toHaveBeenCalledWith('fresh-token', 3000)
+  expect(f.client.whoAmI).toHaveBeenCalledWith('fresh-token', 10000)
   expect(result).toMatchObject({ remoteId: RO, landingPage: `https://w3id.org/ro-id/${RO}` })
   expect((await f.readJson('export-log.json'))[0]).toMatchObject({ pid: RO, target: result.landingPage, status: 'success' })
   expect((await f.operation.listTargets({ repository }))[0].target).toBe(result.landingPage)
@@ -235,7 +287,7 @@ it('retries briefly when the new RO is not immediately visible in search', async
   f.client.listResearchObjects.mockResolvedValueOnce([]).mockResolvedValueOnce([]).mockResolvedValueOnce([importedRO()])
   const result = await f.operation.execute({ repository })
   expect(result.remoteId).toBe(RO)
-  expect(f.operation.sleep).toHaveBeenCalledWith(750)
+  expect(f.operation.sleep).toHaveBeenCalledWith(1500)
 })
 
 it.each([
@@ -259,12 +311,43 @@ it('does not select a same-title RO that existed before the upload', async () =>
   expect(f.client.updateResearchObject).not.toHaveBeenCalled()
 })
 
-it.each(['before', 'after'])('does not claim setup succeeded if discovery fails %s upload', async phase => {
+it('does not upload if the pre-import account snapshot remains unavailable', async () => {
   const f = await fixture()
-  if (phase === 'before') f.client.listResearchObjects.mockRejectedValue(new Error('offline'))
-  else f.client.listResearchObjects.mockResolvedValueOnce([]).mockRejectedValue(new Error('offline'))
-  await expect(f.operation.execute({ repository })).rejects.toThrow('required metadata setup')
+  f.client.listResearchObjects.mockReset().mockRejectedValue(new Error('offline'))
+  await expect(f.operation.execute({ repository })).rejects.toThrow('Export has not started: offline')
+  expect(f.client.uploadCrate).not.toHaveBeenCalled()
+})
+
+it('records the real lookup error if post-import discovery remains unavailable', async () => {
+  const f = await fixture()
+  f.client.listResearchObjects.mockReset().mockResolvedValueOnce([]).mockRejectedValue(new Error('offline'))
+  await expect(f.operation.execute({ repository })).rejects.toThrow('ROHub ID lookup failed: offline')
   expect((await f.readJson('export-log.json'))[0]).toMatchObject({ status: 'failed', remoteState: 'configuration-pending' })
+})
+
+it('retries transient post-import search errors and retains the discovered RO ID', async () => {
+  const f = await fixture()
+  f.client.listResearchObjects.mockReset().mockResolvedValueOnce([])
+    .mockRejectedValueOnce(new Error('temporary search failure')).mockResolvedValue([importedRO()])
+  const result = await f.operation.execute({ repository })
+  expect(result.remoteId).toBe(RO)
+  expect((await f.readJson('export-log.json'))[0].pid).toBe(RO)
+})
+
+it('keeps polling when search indexing takes more than the old three attempts', async () => {
+  const f = await fixture()
+  f.client.listResearchObjects.mockReset().mockResolvedValueOnce([])
+    .mockResolvedValueOnce([]).mockResolvedValueOnce([]).mockResolvedValueOnce([])
+    .mockResolvedValueOnce([]).mockResolvedValue([importedRO()])
+  expect((await f.operation.execute({ repository })).remoteId).toBe(RO)
+})
+
+it('ignores a malformed link on another search result without abandoning the valid import', async () => {
+  const f = await fixture()
+  f.client.listResearchObjects.mockReset().mockResolvedValueOnce([]).mockResolvedValue([
+    importedRO({ identifier: '33333333-3333-4333-8333-333333333333', shared_link: 'invalid url' }), importedRO(),
+  ])
+  expect((await f.operation.execute({ repository })).remoteId).toBe(RO)
 })
 
 it('replaces legacy import-job API links with the public portal when listing history', async () => {

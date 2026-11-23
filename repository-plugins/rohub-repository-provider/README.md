@@ -31,17 +31,26 @@ to work.
 
 Run the focused tests with `yarn test` in this directory.
 
+The repository selector checks provider-managed sign-in before accepting an
+operation. A signed-out/expired session or a failed status check displays an
+inline error and leaves the operations window open for sign-in and retry.
+
 The Export action packages the saved RO-Crate metadata and referenced workspace
 files into a ZIP and submits it to `POST /api/ros/upload/`. Metadata is included
 inside the crate; no static dataset-creation metadata or crosswalk is applied.
 Before upload, a review form prefills the title and description from the crate
+(`dcterms:title` from Citation takes precedence over the root's display name,
+such as `./`)
 and requires a meaningful description and one or more live ROHub research-area
 choices. It also offers access mode and optional comma-separated existing editor
 usernames, validated before upload. The owner remains the signed-in user.
-Reviewed title/description are included in the archive without changing local
-metadata. After import, a native RO PUT sets the reviewed fields together, and
+The reviewed description is included in the archive without changing local
+metadata. The original crate title is retained during import; the requested
+title is set afterward through the native API. After import, a native RO PUT sets the reviewed fields together, and
 a GET verifies that ROHub retained them. The selected access mode applies after
 ZIP import; during import the server uses its default access mode.
+Non-empty local keywords, including linked profile keyword entities, are set
+through the dedicated keywords API after native setup and read back to verify.
 If local file identifiers differ from archive paths, identifiers and references
 are rewritten in the packaged copy only. The workspace metadata is not changed.
 Empty Dataset folders and an existing RO-Crate preview are included.
@@ -60,9 +69,11 @@ are still reported.
 
 For a public landing-page link, RocKIT reads the current user's RO list before
 upload and compares it with the list after import. It accepts only one new RO
-matching the owner, crate title, and upload-time window (with a one-minute clock
-margin), and uses its returned `shared_link`. The API lookups are time-limited and
-briefly retried for search-index delays. If lookup is unavailable or ambiguous,
+matching the owner, a known source/requested title, and upload-time window (with a one-minute clock
+margin), and uses its returned `shared_link`. The account snapshot is retried before upload; if unavailable, export stops
+before creating a remote RO. After import, lookup allows up to 45 seconds and
+retries temporary API failures as well as search-index delays. Failure details
+are retained in export history instead of silently dropping the link. If lookup is unavailable or ambiguous,
 RocKIT records `configuration-pending` and reports that the ZIP was imported but
 required native setup could not finish. Check the existing import before retrying
 export; do not create duplicates blindly. No import job ID
@@ -84,8 +95,8 @@ the returned background job to succeed before removing the local export link
 and its mapping. Workspace metadata and payload files are retained. Failed,
 timed-out or unverified deletion leaves the local link intact; a 404 is reported
 as an error, since it can also indicate restricted access. Job-only import
-history must first be linked to an actual RO before remote deletion is enabled.
-Unlink remains available separately and makes no remote changes.
+history offers only a local-removal action; it must first be linked to an actual
+RO before remote deletion is offered. Unlink makes no remote changes.
 
 The local JSON-LD context is expanded to read supported fields, including aliases
 and linked profile entities. Unmapped profile terms are ignored for this native
@@ -99,12 +110,23 @@ values and calls only the operations that differ:
 - licence: dedicated licence endpoint, using a catalogue ID;
 - file title/description and changed bytes: resource PATCH or new-resource POST.
 
+Unmappable licences are skipped silently during Update.
+The current remote licence is retained while the other supported updates proceed.
+
+ROHub stores SHA-256 file fingerprints in each export record's `rohubFileState`.
+These values track that Research Object's verified file baseline independently
+of the MD5 hashes used by other repository providers.
+
 Authors, keywords and licence follow the local values, including removals when
 those properties are absent/empty. Removing an author association does not delete
 the person globally. Existing people's global profile details are not rewritten.
-Authors are matched by ORCID/email or their existing association with this RO;
-new name-only authors require an explicit account choice or email/ORCID. Identified
-people not yet in ROHub can be created as external users, following the SDK.
+Update connects uniquely matching existing ROHub people by ORCID, email, or
+exact name. Missing or ambiguous authors are skipped and listed in a warning
+after the update completes. Add or resolve those people through ROHub's
+People & organizations editor before retrying. When any author is skipped,
+existing remote author associations are retained while resolved additions proceed.
+All Update text/picker prompts suspend
+the application load mask, restoring it after an answer, cancellation or error.
 
 A meaningful native description and at least one valid native research area are
 required. Linked profile description entities are resolved to text. Missing text
@@ -125,8 +147,11 @@ Arbitrary annotation/custom-property updates are not implemented by this version
 The earlier graph-replacement writer, RDF parser and graph caches have been
 removed. The JSON-LD processor remains necessary for profile-aware field reading.
 No crosswalk, new RO, reserved metadata/preview upload, or file-ID mapping is used.
-ROHub generates the root metadata/preview files itself. Remote-only payload files
-are retained; this Update does not delete remote-only content.
+ROHub generates the root metadata/preview files itself. Update reconciles uploaded
+payload resources with the local File entities. It adds missing files, replaces
+changed bytes, and deletes remote payload files absent from the local crate.
+Resource deletions are verified against both the resource list and generated
+RO-Crate before the file baseline advances.
 
 Successful ZIP imports/verified updates store file SHA-256 fingerprints in their
 export-log record (`rohubFileState`). Unchanged local files use this baseline to

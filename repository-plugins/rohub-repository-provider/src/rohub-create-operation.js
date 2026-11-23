@@ -5,7 +5,7 @@ const { normalizeApiBaseUrl, rohubPortalUrl } = require('./rohub-client')
 const { RohubLinkOperation } = require('./rohub-link-operation')
 const { createRohubZip } = require('./rohub-zip-package')
 const { captureFileState } = require('./rohub-file-state')
-const { readCrateMetadata } = require('./rohub-metadata')
+const { readCrateMetadata, keywordsFromApi, sameSet } = require('./rohub-metadata')
 const { prepareRohubExport, verifyRohubExport } = require('./rohub-export-options')
 
 const METADATA_FILE = 'ro-crate-metadata.json'
@@ -17,9 +17,10 @@ class RohubCreateOperation extends RohubLinkOperation {
     this.sleep = options.sleep || (ms => new Promise(resolve => setTimeout(resolve, ms)))
     this.pollIntervalMs = options.pollIntervalMs ?? 2000
     this.maxJobPolls = options.maxJobPolls ?? 900
-    this.lookupTimeoutMs = options.lookupTimeoutMs ?? 3000
-    this.lookupAttempts = options.lookupAttempts ?? 3
-    this.lookupDelayMs = options.lookupDelayMs ?? 750
+    this.lookupTimeoutMs = options.lookupTimeoutMs ?? 10000
+    this.lookupAttempts = options.lookupAttempts ?? 12
+    this.lookupDelayMs = options.lookupDelayMs ?? 1500
+    this.discoveryTimeoutMs = options.discoveryTimeoutMs ?? 45000
   }
 
   async execute(input, progress = { report() {} }) {
@@ -46,16 +47,13 @@ class RohubCreateOperation extends RohubLinkOperation {
     const metadata = await readCrateMetadata(crate)
     const details = await prepareRohubExport({ vscode: this.vscode, client, token, metadata })
     if (!details) return { cancelled: true }
-    // Put the reviewed values into the archive too, so the importer sees a
-    // description immediately. The native fields are still set and verified
-    // after import; a ZIP annotation alone does not populate those fields.
+    // Keep the source title during import. ROHub can retain it until native
+    // setup, regardless of the title requested in the export form.
+    // Include the reviewed description, then set/verify native fields after import.
     const rootId = this.graph(crate).find(v => v['@id']?.replace(/^\.\//, '') === METADATA_FILE)?.about?.['@id'] || './'
     const packagedRoot = this.graph(uploadCrate).find(v => v['@id'] === rootId)
-    packagedRoot.name = details.title
     packagedRoot.description = details.description
-    packagedRoot['https://schema.org/name'] = details.title
     packagedRoot['https://schema.org/description'] = details.description
-    if (Object.hasOwn(packagedRoot, 'http://schema.org/name')) packagedRoot['http://schema.org/name'] = details.title
     if (Object.hasOwn(packagedRoot, 'http://schema.org/description')) packagedRoot['http://schema.org/description'] = details.description
     let archive
     let entry
@@ -89,8 +87,10 @@ class RohubCreateOperation extends RohubLinkOperation {
       if (job.warnings) entry.importWarnings = job.warnings
       // Native setup needs the actual RO ID, never the import job ID.
       progress.report({ message: 'Looking for the imported Research Object...', completedSteps: 2, totalSteps: 3 })
+      const discovery = {}
       const researchObject = await this.findImportedResearchObject(client, token, before,
-        details.title, uploadStartedAt, this.now().getTime())
+        [metadata.title, ...(metadata.titles || []), this.rootDatasetName(crate), details.title],
+        uploadStartedAt, this.now().getTime(), discovery)
       if (researchObject) {
         entry.pid = researchObject.identifier
         entry.target = researchObject.shared_link
@@ -98,13 +98,21 @@ class RohubCreateOperation extends RohubLinkOperation {
       }
       if (!entry.pid) {
         entry.remoteState = 'configuration-pending'
-        throw new Error('The ZIP import completed, but the Research Object could not be identified for its required metadata setup. The import job is recorded; check ROHub before exporting again')
+        throw new Error(`The ZIP import completed, but the Research Object could not be identified for its required metadata setup. ${discovery.reason || ''} The import job is recorded; check ROHub before exporting again`)
       }
       entry.remoteState = 'configuring'
       await persist('cancelled')
       progress.report({ message: 'Setting ROHub description, research areas and permissions...' })
       await client.updateResearchObject(entry.pid, details, await token())
       verifyRohubExport(await client.getResearchObject(entry.pid, await token()), details)
+      const keywords = [...new Set(metadata.keywords || [])]
+      if (keywords.length) {
+        progress.report({ message: 'Setting ROHub keywords from the local crate...' })
+        await client.setKeywords(entry.pid, keywords, await token())
+        if (!sameSet(keywordsFromApi(await client.getKeywords(entry.pid, await token())), keywords)) {
+          throw new Error('The ZIP was imported, but ROHub did not retain the local keywords. Check the existing RO before exporting again.')
+        }
+      }
       entry.remoteState = 'configured'
       entry.datasetName = details.title
       entry.rohubFileState = fileState
@@ -126,48 +134,75 @@ class RohubCreateOperation extends RohubLinkOperation {
   }
 
   async captureResearchObjects(client, token) {
-    try {
-      const user = await client.whoAmI(await token(), this.lookupTimeoutMs)
-      const owner = this.text(user.username) || this.text(user.email)
-      if (!owner) return undefined
-      const records = await client.listResearchObjects(owner, await token(), { timeoutMs: this.lookupTimeoutMs })
-      return { owner, ids: new Set(records.map(record => this.text(record.identifier)?.toLowerCase()).filter(Boolean)),
-        identities: new Set([owner, user.email, user.id, user.identifier].map(value => this.text(value)?.toLowerCase()).filter(Boolean)) }
-    } catch {
-      // Never block export when optional landing-page discovery is unavailable.
-      return undefined
+    let lastError
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        const user = await client.whoAmI(await token(), this.lookupTimeoutMs)
+        const owner = this.text(user.username) || this.text(user.email)
+        if (!owner) throw new Error('The signed-in ROHub account has no username or email.')
+        const records = await client.listResearchObjects(owner, await token(), { timeoutMs: this.lookupTimeoutMs })
+        return { owner, ids: new Set(records.map(record => this.text(record.identifier)?.toLowerCase()).filter(Boolean)),
+          identities: new Set([owner, user.email, user.id, user.identifier].map(value => this.text(value)?.toLowerCase()).filter(Boolean)) }
+      } catch (error) {
+        lastError = error
+        if (attempt < 2) await this.sleep(this.lookupDelayMs)
+      }
     }
+    // Without a baseline we cannot distinguish this import from older ROs.
+    // Fail before uploading instead of creating an RO we cannot identify.
+    throw new Error(`Could not read the existing ROHub Research Objects. Export has not started: ${lastError.message}`, { cause: lastError })
   }
 
-  async findImportedResearchObject(client, token, before, title, startedAt, completedAt) {
-    if (!before || !title) return undefined
-    const deadline = Date.now() + 5000
-    try {
-      for (let attempt = 0; attempt < this.lookupAttempts && Date.now() < deadline; attempt++) {
+  async findImportedResearchObject(client, token, before, titles, startedAt, completedAt, diagnostics = {}) {
+    const expectedTitles = new Set((Array.isArray(titles) ? titles : [titles])
+      .map(value => this.normalizeTitle(this.text(value))).filter(Boolean))
+    if (!before || !expectedTitles.size) {
+      diagnostics.reason = 'The account snapshot or imported title is missing.'
+      return undefined
+    }
+    const deadline = Date.now() + this.discoveryTimeoutMs
+    for (let attempt = 0; attempt < this.lookupAttempts && Date.now() < deadline; attempt++) {
+      try {
         const records = await client.listResearchObjects(before.owner, await token(), {
           timeoutMs: Math.max(1, Math.min(this.lookupTimeoutMs, deadline - Date.now())),
         })
         const candidates = new Map()
+        const rejected = { existing: 0, title: 0, owner: 0, timestamp: 0, link: 0 }
+        const otherTitles = new Set()
         for (const record of records) {
           const identifier = this.text(record.identifier)
           const id = identifier && this.extractIdentifier(identifier)
-          if (!id || before.ids.has(id) || this.normalizeTitle(this.text(record.title)) !== this.normalizeTitle(title)) continue
+          if (!id || before.ids.has(id)) { rejected.existing++; continue }
+          if (!expectedTitles.has(this.normalizeTitle(this.text(record.title)))) {
+            rejected.title++
+            if (otherTitles.size < 3) otherTitles.add(this.text(record.title) || '(empty title)')
+            continue
+          }
           const owner = this.object(record.owner)
           const ownerValues = owner ? [owner.username, owner.email, owner.id, owner.identifier] : [record.owner]
-          if (!ownerValues.some(value => before.identities.has(this.text(value)?.toLowerCase()))) continue
+          if (!ownerValues.some(value => before.identities.has(this.text(value)?.toLowerCase()))) { rejected.owner++; continue }
           const created = Date.parse(record.created_on)
           // Allow small clock differences, while excluding unrelated/older records.
-          if (!Number.isFinite(created) || created < startedAt - 60000 || created > completedAt + 60000) continue
+          if (!Number.isFinite(created) || created < startedAt - 60000 || created > completedAt + 60000) { rejected.timestamp++; continue }
           const link = this.text(record.shared_link)
-          if (!link || !['https:', 'http:'].includes(new URL(link).protocol)) continue
+          let validLink = false
+          try { validLink = link && ['https:', 'http:'].includes(new URL(link).protocol) } catch { /* Skip this record, not the entire search. */ }
+          if (!validLink) { rejected.link++; continue }
           candidates.set(id, { identifier: id, title: this.text(record.title), shared_link: link })
         }
         if (candidates.size === 1) return candidates.values().next().value
-        if (candidates.size > 1) return undefined
-        if (attempt + 1 < this.lookupAttempts && Date.now() + this.lookupDelayMs < deadline) await this.sleep(this.lookupDelayMs)
+        if (candidates.size > 1) {
+          diagnostics.reason = 'Several newly imported Research Objects match; no ID was guessed.'
+          return undefined
+        }
+        diagnostics.reason = `ROHub search returned ${records.length} record(s) but no unique matching import (existing/invalid IDs: ${rejected.existing}, title mismatch: ${rejected.title}, owner mismatch: ${rejected.owner}, timestamp mismatch: ${rejected.timestamp}, missing/invalid link: ${rejected.link}).`
+        if (otherTitles.size) diagnostics.reason += ` New record title(s): ${JSON.stringify([...otherTitles])}; expected a crate or requested title: ${JSON.stringify([...expectedTitles])}.`
+      } catch (error) {
+        // Search indexes and API requests may briefly fail after an import.
+        // A failed attempt must not terminate all remaining retries.
+        diagnostics.reason = `ROHub ID lookup failed: ${error.message}`
       }
-    } catch {
-      // An incomplete list or failed request must not turn a successful import into an error.
+      if (attempt + 1 < this.lookupAttempts && Date.now() + this.lookupDelayMs < deadline) await this.sleep(this.lookupDelayMs)
     }
     return undefined
   }
