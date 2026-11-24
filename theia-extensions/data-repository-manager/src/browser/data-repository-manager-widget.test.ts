@@ -173,16 +173,16 @@ describe('DataRepositoryManagerWidget', () => {
     jest.restoreAllMocks()
   })
 
-  it('runs the RoHub dummy export without opening the crosswalk picker', async () => {
+  it('selects and forwards the ROHub crosswalk for a new export', async () => {
     const { widget } = createWidget()
     const rohub = { ...repository, providerId: 'rohub' }
     widget.hasUnsavedRoCrateChanges = jest.fn(() => false)
-    widget.selectCrosswalkForUpload = jest.fn()
+    widget.selectCrosswalkForUpload = jest.fn().mockResolvedValue('arp-rohub')
     widget.executePluginRepositoryOperation = jest.fn().mockResolvedValue(undefined)
     await widget.handleExportToRemote({ repository: rohub, action: 'export' })
-    expect(widget.selectCrosswalkForUpload).not.toHaveBeenCalled()
+    expect(widget.selectCrosswalkForUpload).toHaveBeenCalledWith(rohub)
     expect(widget.executePluginRepositoryOperation).toHaveBeenCalledWith(rohub, 'create', {
-      repository: rohub, exportTarget: undefined, syncMode: undefined,
+      repository: rohub, exportTarget: undefined, syncMode: undefined, crosswalkId: 'arp-rohub',
     })
   })
 

@@ -3,6 +3,7 @@ const path = require('node:path')
 const os = require('node:os')
 const JSZip = require('jszip')
 const { RohubCreateOperation } = require('../src/rohub-create-operation')
+const { RohubApiError } = require('../src/rohub-client')
 
 const uri = fsPath => ({ scheme: 'file', fsPath })
 const RO = '11111111-1111-4111-8111-111111111111'
@@ -60,10 +61,16 @@ async function fixture() {
     getResearchObject: jest.fn().mockResolvedValue({ identifier: RO, title: 'Local title',
       shared_link: `https://w3id.org/ro-id/${RO}`, status: 'LIVE', description: 'A meaningful description', research_areas: ['Engineering'], access_mode: 'PRIVATE' }),
     downloadCrateMetadata: jest.fn().mockResolvedValue(remoteCrate),
+    addAnnotation: jest.fn().mockResolvedValue({ identifier: 'annotation-id' }),
+    listAnnotations: jest.fn().mockResolvedValue([{ identifier: 'annotation-id' }]),
   }
   const authentication = { accessToken: jest.fn().mockResolvedValue('fresh-token') }
   const operation = new RohubCreateOperation({ vscode, authentication, clientFactory: () => client,
     randomId: () => 'mapping', sleep: jest.fn().mockResolvedValue(undefined), maxJobPolls: 2, now: () => new Date('2026-11-18T12:00:00Z') })
+  const execute = operation.execute.bind(operation)
+  operation.execute = async (input, progress) => execute({
+    ...input, annotationBody: input.annotationBody || JSON.parse(await fs.readFile(path.join(root, 'ro-crate-metadata.json'), 'utf8')),
+  }, progress)
   const readJson = async name => JSON.parse(await fs.readFile(path.join(root, '.rockit', name), 'utf8'))
   return { operation, client, authentication, vscode, readFile, readJson,
     zip: () => uploadedZip, zipPath: () => uploadedZipPath }
@@ -92,9 +99,33 @@ it('uploads one real ZIP and records successful import without creating an entit
   expect(result.remoteId).toBe(RO)
   expect(entry.pid).toBe(RO)
   expect(entry.mappingFile).toBeUndefined()
-  expect(f.client.getResearchObject).toHaveBeenCalledWith(RO, 'fresh-token')
-  expect(f.client.downloadCrateMetadata).not.toHaveBeenCalled()
+  expect(f.client.addAnnotation).not.toHaveBeenCalled()
   await expect(fs.stat(f.zipPath())).rejects.toMatchObject({ code: 'ENOENT' })
+})
+
+it('packages the prepared crosswalk graph and records its identifier', async () => {
+  const f = await fixture()
+  f.vscode.commands.executeCommand.mockResolvedValue({ title: 'Reviewed title', description: 'Reviewed description',
+    researchAreas: ['Engineering'], accessMode: 'PRIVATE' })
+  f.client.getResearchObject.mockResolvedValue({ identifier: RO, title: 'Reviewed title',
+    shared_link: `https://w3id.org/ro-id/${RO}`, status: 'LIVE', description: 'Reviewed description',
+    research_areas: ['Engineering'], access_mode: 'PRIVATE' })
+  const annotationBody = { '@context': 'https://schema.org', '@graph': [
+    { '@id': './', '@type': 'Dataset', 'https://schema.org/name': 'Local title',
+      'https://schema.org/hasPart': { '@id': 'data/result.txt' },
+      'https://schema.org/author': { '@id': '#ada' } },
+    { '@id': '#ada', '@type': 'https://schema.org/Person', 'https://schema.org/name': 'Ada' },
+  ] }
+  const result = await f.operation.execute({ repository, crosswalkId: 'arp-rohub', annotationBody })
+  const packaged = JSON.parse(await f.zip().file('ro-crate-metadata.json').async('string'))
+  expect(packaged['@graph'][0]['https://schema.org/name']).toBe('Local title')
+  expect(packaged['@graph'][0]['https://schema.org/hasPart']).toEqual({ '@id': 'data/result.txt' })
+  expect(packaged['@graph'][1]['https://schema.org/name']).toBe('Ada')
+  expect(f.client.addAnnotation).not.toHaveBeenCalled()
+  expect(result.remoteId).toBe(RO)
+  expect((await f.readJson('export-log.json'))[0]).toMatchObject({
+    crosswalkFile: 'arp-rohub', status: 'success', remoteState: 'metadata-imported',
+  })
 })
 
 it('waits for server processing rather than reporting success at upload acceptance', async () => {
@@ -103,31 +134,75 @@ it('waits for server processing rather than reporting success at upload acceptan
   await f.operation.execute({ repository })
   expect(f.client.getJob).toHaveBeenCalledTimes(2)
   expect(f.operation.sleep).toHaveBeenCalledWith(2000)
-  expect(f.client.getResearchObject).toHaveBeenCalledWith(RO, 'fresh-token')
+  expect(f.client.uploadCrate).toHaveBeenCalledTimes(1)
 })
 
-it('cancels before upload and leaves local metadata unchanged when the review form is closed', async () => {
+it('retries a temporary 504 while the ZIP import job is pending', async () => {
+  const f = await fixture()
+  f.operation.maxJobPolls = 4
+  f.client.getJob.mockReset()
+    .mockResolvedValueOnce({ status: 'PENDING' })
+    .mockRejectedValueOnce(new RohubApiError('ROHub job lookup failed', 504, 'https://api.rohub.org/api/jobs/id/', 'Gateway Timeout'))
+    .mockResolvedValueOnce({ status: 'SUCCESS' })
+  const progress = { report: jest.fn() }
+  await expect(f.operation.execute({ repository }, progress)).resolves.toMatchObject({ remoteId: RO })
+  expect(f.client.getJob).toHaveBeenCalledTimes(3)
+  expect(progress.report).toHaveBeenCalledWith(expect.objectContaining({ message: expect.stringContaining('temporarily unavailable') }))
+  expect(progress.report.mock.calls.map(([update]) => update)).toEqual(expect.arrayContaining([
+    expect.objectContaining({ message: expect.stringContaining('ZIP import (pending)'), completedSteps: 2, totalSteps: 3 }),
+    expect.objectContaining({ message: expect.stringContaining('temporarily unavailable'), completedSteps: 2, totalSteps: 3 }),
+  ]))
+  expect(progress.report.mock.calls.every(([update]) =>
+    Number.isFinite(update.completedSteps) && update.totalSteps === 3)).toBe(true)
+  expect(f.client.uploadCrate).toHaveBeenCalledTimes(1)
+})
+
+it('records an unknown import state after repeated gateway timeouts', async () => {
+  const f = await fixture()
+  f.operation.maxJobPolls = 4
+  f.client.getJob.mockRejectedValue(new RohubApiError('ROHub job lookup failed', 504, 'https://api.rohub.org/api/jobs/id/', 'Gateway Timeout'))
+  await expect(f.operation.execute({ repository })).rejects.toThrow('The ZIP may still be processing')
+  expect(f.client.getJob).toHaveBeenCalledTimes(3)
+  expect(f.client.addAnnotation).not.toHaveBeenCalled()
+  expect((await f.readJson('export-log.json'))[0]).toMatchObject({
+    importJobId: JOB, status: 'failed', remoteState: 'import-status-unknown',
+  })
+})
+
+it('exports without a native metadata review form', async () => {
   const f = await fixture()
   const original = await fs.readFile(path.join(root, 'ro-crate-metadata.json'), 'utf8')
   f.vscode.commands.executeCommand.mockResolvedValue(undefined)
-  await expect(f.operation.execute({ repository })).resolves.toEqual({ cancelled: true })
-  expect(f.client.uploadCrate).not.toHaveBeenCalled()
+  await expect(f.operation.execute({ repository })).resolves.toMatchObject({ remoteId: RO })
+  expect(f.client.uploadCrate).toHaveBeenCalledTimes(1)
   expect(f.client.updateResearchObject).not.toHaveBeenCalled()
   expect(await fs.readFile(path.join(root, 'ro-crate-metadata.json'), 'utf8')).toBe(original)
 })
 
-it('applies reviewed native values only to the imported RO and verifies them before recording success', async () => {
+it('imports crosswalk metadata without an annotation POST or native core property writes', async () => {
   const f = await fixture()
   await f.operation.execute({ repository })
-  expect(f.client.updateResearchObject).toHaveBeenCalledWith(RO, {
-    title: 'Local title', description: 'A meaningful description', research_areas: ['Engineering'], access_mode: 'PRIVATE',
-  }, 'fresh-token')
-  expect(f.client.getJob.mock.invocationCallOrder[0]).toBeLessThan(f.client.updateResearchObject.mock.invocationCallOrder[0])
-  expect(f.client.updateResearchObject.mock.invocationCallOrder[0]).toBeLessThan(f.client.getResearchObject.mock.invocationCallOrder[0])
-  expect((await f.readJson('export-log.json'))[0]).toMatchObject({ status: 'success', remoteState: 'configured' })
+  expect(f.client.updateResearchObject).not.toHaveBeenCalled()
+  expect(f.client.addAnnotation).not.toHaveBeenCalled()
+  expect((await f.readJson('export-log.json'))[0]).toMatchObject({ status: 'success', remoteState: 'metadata-imported' })
 })
 
-it('identifies the imported RO by the original crate title before applying a different form title', async () => {
+it('exports an organization author through the ZIP without native projection', async () => {
+  const f = await fixture()
+  const metadataPath = path.join(root, 'ro-crate-metadata.json')
+  const crate = JSON.parse(await fs.readFile(metadataPath, 'utf8'))
+  crate['@graph'][0].author = { '@id': '#organization' }
+  crate['@graph'].push({ '@id': '#organization', '@type': 'Organization', name: 'Research Lab' })
+  await fs.writeFile(metadataPath, JSON.stringify(crate))
+  await expect(f.operation.execute({ repository })).resolves.toMatchObject({ remoteId: RO })
+  const packaged = JSON.parse(await f.zip().file('ro-crate-metadata.json').async('string'))
+  expect(packaged['@graph']).toEqual(expect.arrayContaining([
+    expect.objectContaining({ '@type': 'Organization', name: 'Research Lab' }),
+  ]))
+  expect(f.client.updateResearchObject).not.toHaveBeenCalled()
+})
+
+it('identifies the imported RO by the original crate title', async () => {
   const f = await fixture()
   const original = await fs.readFile(path.join(root, 'ro-crate-metadata.json'), 'utf8')
   f.vscode.commands.executeCommand.mockResolvedValue({ title: 'Requested RO title', description: 'Reviewed description',
@@ -138,25 +213,25 @@ it('identifies the imported RO by the original crate title before applying a dif
     research_areas: ['Engineering'], access_mode: 'PRIVATE' })
   const result = await f.operation.execute({ repository })
   expect(result).toMatchObject({ remoteId: RO, landingPage: `https://w3id.org/ro-id/${RO}` })
-  expect(f.client.updateResearchObject).toHaveBeenCalledWith(RO, expect.objectContaining({ title: 'Requested RO title' }), 'fresh-token')
-  expect((await f.readJson('export-log.json'))[0]).toMatchObject({ pid: RO, datasetName: 'Requested RO title', status: 'success' })
+  expect(f.client.updateResearchObject).not.toHaveBeenCalled()
+  expect((await f.readJson('export-log.json'))[0]).toMatchObject({ pid: RO, datasetName: 'Local title', status: 'success' })
   const packaged = JSON.parse(await f.zip().file('ro-crate-metadata.json').async('string'))
   expect(packaged['@graph'][0].name).toBe('Local title')
   expect(await fs.readFile(path.join(root, 'ro-crate-metadata.json'), 'utf8')).toBe(original)
 })
 
-it('does not guess between new ROs matching the original and requested titles', async () => {
+it('does not guess between new ROs matching the original title', async () => {
   const f = await fixture()
   f.vscode.commands.executeCommand.mockResolvedValue({ title: 'Requested RO title', description: 'Description',
     researchAreas: ['Engineering'], accessMode: 'PRIVATE' })
   f.client.listResearchObjects.mockReset().mockResolvedValueOnce([]).mockResolvedValue([
-    importedRO(), importedRO({ title: 'Requested RO title', identifier: '33333333-3333-4333-8333-333333333333' }),
+    importedRO(), importedRO({ identifier: '33333333-3333-4333-8333-333333333333' }),
   ])
   await expect(f.operation.execute({ repository })).rejects.toThrow('Several newly imported Research Objects match')
   expect(f.client.updateResearchObject).not.toHaveBeenCalled()
 })
 
-it('sets linked local keywords after native setup and verifies the stored keywords', async () => {
+it('does not guess native keyword values from unmapped linked entities', async () => {
   const f = await fixture()
   const metadataPath = path.join(root, 'ro-crate-metadata.json')
   const crate = JSON.parse(await fs.readFile(metadataPath, 'utf8'))
@@ -169,22 +244,39 @@ it('sets linked local keywords after native setup and verifies the stored keywor
   f.client.setKeywords = jest.fn().mockResolvedValue({})
   f.client.getKeywords = jest.fn().mockResolvedValue([{ value: 'Chemistry' }, { value: 'Biology' }])
   await f.operation.execute({ repository })
-  expect(f.client.setKeywords).toHaveBeenCalledWith(RO, ['Biology', 'Chemistry'], 'fresh-token')
-  expect(f.client.setKeywords.mock.invocationCallOrder[0]).toBeGreaterThan(f.client.updateResearchObject.mock.invocationCallOrder[0])
+  expect(f.client.setKeywords).not.toHaveBeenCalled()
+  const packaged = JSON.parse(await f.zip().file('ro-crate-metadata.json').async('string'))
+  expect(packaged['@graph']).toEqual(expect.arrayContaining([
+    expect.objectContaining({ keywordValue: 'Biology' }),
+    expect.objectContaining({ keywordValue: 'Chemistry' }),
+  ]))
   expect((await f.readJson('export-log.json'))[0].status).toBe('success')
-  f.client.getKeywords.mockResolvedValue([])
-  // New import baseline for a second independent export attempt.
-  f.client.listResearchObjects.mockReset().mockResolvedValueOnce([]).mockResolvedValue([importedRO()])
-  await expect(f.operation.execute({ repository })).rejects.toThrow('did not retain the local keywords')
-  expect((await f.readJson('export-log.json'))[0]).toMatchObject({ status: 'failed', pid: RO })
 })
 
-it('retains the actual RO ID and reports incomplete setup if the server ignores native metadata', async () => {
+it('sets ROHub native keywords from crosswalk-produced Schema.org values', async () => {
   const f = await fixture()
-  f.client.getResearchObject.mockResolvedValue({ title: 'Local title', description: null, research_areas: [] })
-  await expect(f.operation.execute({ repository })).rejects.toThrow('did not retain')
+  f.client.setKeywords = jest.fn().mockResolvedValue({})
+  f.client.getKeywords = jest.fn().mockResolvedValue([{ value: 'Cica' }, { value: 'Sziámi' }])
+  const annotationBody = { '@context': 'https://schema.org', '@graph': [
+    { '@id': './', '@type': 'Dataset', 'https://schema.org/keywords': ['Cica', 'Sziámi'] },
+  ] }
+  await f.operation.execute({ repository, annotationBody })
+  expect(f.client.setKeywords).toHaveBeenCalledWith(RO, ['Cica', 'Sziámi'], 'fresh-token')
+  expect(f.client.getKeywords).toHaveBeenCalledWith(RO, 'fresh-token')
+  const packaged = JSON.parse(await f.zip().file('ro-crate-metadata.json').async('string'))
+  expect(packaged['@graph'][0]['https://schema.org/keywords']).toEqual(['Cica', 'Sziámi'])
+})
+
+it('retains the actual RO ID when native keyword verification fails', async () => {
+  const f = await fixture()
+  f.client.setKeywords = jest.fn().mockResolvedValue({})
+  f.client.getKeywords = jest.fn().mockResolvedValue([])
+  const annotationBody = { '@context': 'https://schema.org', '@graph': [
+    { '@id': './', '@type': 'Dataset', 'https://schema.org/keywords': ['Cica'] },
+  ] }
+  await expect(f.operation.execute({ repository, annotationBody })).rejects.toThrow('did not retain the exported keywords')
   const [entry] = await f.readJson('export-log.json')
-  expect(entry).toMatchObject({ status: 'failed', pid: RO, remoteState: 'configuring' })
+  expect(entry).toMatchObject({ status: 'failed', pid: RO, remoteState: 'verifying-metadata' })
   expect(entry.rohubFileState).toBeUndefined()
   expect(f.client.uploadCrate).toHaveBeenCalledTimes(1)
 })
@@ -227,8 +319,7 @@ it.each(['Task done successfully', undefined, { identifier: JOB }, { ro: RO }])(
   const f = await fixture()
   f.client.getJob.mockResolvedValue({ identifier: JOB, status: 'SUCCESS', output })
   await expect(f.operation.execute({ repository })).resolves.toMatchObject({ importJobId: JOB })
-  expect(f.client.getResearchObject).toHaveBeenCalled()
-  expect(f.client.downloadCrateMetadata).not.toHaveBeenCalled()
+  expect(f.client.addAnnotation).not.toHaveBeenCalled()
   expect((await f.readJson('export-log.json'))[0].status).toBe('success')
 })
 
@@ -296,18 +387,18 @@ it.each([
   [[importedRO({ title: 'Different title' })]],
   [[importedRO({ created_on: '2020-01-01T12:00:00Z' })]],
   [[importedRO({ created_on: 'invalid' })]],
-])('records pending configuration instead of guessing from unsuitable candidates (%#)', async candidates => {
+])('records pending metadata verification instead of guessing from unsuitable candidates (%#)', async candidates => {
   const f = await fixture()
   f.client.listResearchObjects.mockResolvedValueOnce([]).mockResolvedValue(candidates)
-  await expect(f.operation.execute({ repository })).rejects.toThrow('required metadata setup')
+  await expect(f.operation.execute({ repository })).rejects.toThrow('identified for keyword verification')
   expect(f.client.updateResearchObject).not.toHaveBeenCalled()
-  expect((await f.readJson('export-log.json'))[0]).toMatchObject({ status: 'failed', remoteState: 'configuration-pending' })
+  expect((await f.readJson('export-log.json'))[0]).toMatchObject({ status: 'failed', remoteState: 'metadata-pending' })
 })
 
 it('does not select a same-title RO that existed before the upload', async () => {
   const f = await fixture()
   f.client.listResearchObjects.mockReset().mockResolvedValue([importedRO()])
-  await expect(f.operation.execute({ repository })).rejects.toThrow('required metadata setup')
+  await expect(f.operation.execute({ repository })).rejects.toThrow('identified for keyword verification')
   expect(f.client.updateResearchObject).not.toHaveBeenCalled()
 })
 
@@ -322,7 +413,7 @@ it('records the real lookup error if post-import discovery remains unavailable',
   const f = await fixture()
   f.client.listResearchObjects.mockReset().mockResolvedValueOnce([]).mockRejectedValue(new Error('offline'))
   await expect(f.operation.execute({ repository })).rejects.toThrow('ROHub ID lookup failed: offline')
-  expect((await f.readJson('export-log.json'))[0]).toMatchObject({ status: 'failed', remoteState: 'configuration-pending' })
+  expect((await f.readJson('export-log.json'))[0]).toMatchObject({ status: 'failed', remoteState: 'metadata-pending' })
 })
 
 it('retries transient post-import search errors and retains the discovered RO ID', async () => {

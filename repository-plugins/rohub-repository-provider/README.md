@@ -15,6 +15,8 @@ official ROHub Python client:
 - Research Object UUID/URL parsing and authenticated link preview;
 - support for ROHub editing-wizard URLs using the `?ro=<UUID>` query parameter;
 - conservative local-to-remote file entity mapping persisted in `.rockit`;
+- Schema.org pass-through and the selectable `ARP - ROHub` crosswalk, packaged
+  in the RO-Crate metadata imported by ROHub;
 - linked Research Objects listed beneath their configured repository in RocKIT;
 - explicit sign-out and secret removal.
 
@@ -31,7 +33,7 @@ to work.
 
 Run the focused tests with `yarn test` in this directory.
 
-The planned ARP and Schema.org crosswalk work is described in
+The ARP and Schema.org annotation export is described in
 [the crosswalk handoff](README-crosswalks.md).
 
 The repository selector checks provider-managed sign-in before accepting an
@@ -39,21 +41,12 @@ operation. A signed-out/expired session or a failed status check displays an
 inline error and leaves the operations window open for sign-in and retry.
 
 The Export action packages the saved RO-Crate metadata and referenced workspace
-files into a ZIP and submits it to `POST /api/ros/upload/`. Metadata is included
-inside the crate; no static dataset-creation metadata or crosswalk is applied.
-Before upload, a review form prefills the title and description from the crate
-(`dcterms:title` from Citation takes precedence over the root's display name,
-such as `./`)
-and requires a meaningful description and one or more live ROHub research-area
-choices. It also offers access mode and optional comma-separated existing editor
-usernames, validated before upload. The owner remains the signed-in user.
-The reviewed description is included in the archive without changing local
-metadata. The original crate title is retained during import; the requested
-title is set afterward through the native API. After import, a native RO PUT sets the reviewed fields together, and
-a GET verifies that ROHub retained them. The selected access mode applies after
-ZIP import; during import the server uses its default access mode.
-Non-empty local keywords, including linked profile keyword entities, are set
-through the dedicated keywords API after native setup and read back to verify.
+files into a ZIP and submits it to `POST /api/ros/upload/`. The ZIP contains
+the crosswalk-produced JSON-LD metadata, which ROHub imports as annotations.
+ARP crates use the `ARP - ROHub` crosswalk; Schema.org crates
+can use No crosswalk. Create also sets the native ROHub keywords from the mapped
+Schema.org keyword values so they appear in ROHub's keyword panel. Other native
+fields and access mode come from ROHub's ZIP import.
 If local file identifiers differ from archive paths, identifiers and references
 are rewritten in the packaged copy only. The workspace metadata is not changed.
 Empty Dataset folders and an existing RO-Crate preview are included.
@@ -65,28 +58,26 @@ removed after success or failure. RoHub's upload limits still apply.
 
 RocKIT polls `GET /api/jobs/<job-id>/` until the import succeeds, warns, or fails.
 Successful job output need not contain the RO ID. Export completes only after
-the imported RO is identified and its native setup is verified. No entity
-mapping files or crosswalks are used. Export history
+the imported RO is identified and mapped native keywords are verified. Export history
 is keyed by the import job and repository configuration IDs. Server job failures
 are still reported.
 
 For a public landing-page link, RocKIT reads the current user's RO list before
 upload and compares it with the list after import. It accepts only one new RO
-matching the owner, a known source/requested title, and upload-time window (with a one-minute clock
+matching the owner, a known source title, and upload-time window (with a one-minute clock
 margin), and uses its returned `shared_link`. The account snapshot is retried before upload; if unavailable, export stops
 before creating a remote RO. After import, lookup allows up to 45 seconds and
 retries temporary API failures as well as search-index delays. Failure details
 are retained in export history instead of silently dropping the link. If lookup is unavailable or ambiguous,
-RocKIT records `configuration-pending` and reports that the ZIP was imported but
-required native setup could not finish. Check the existing import before retrying
+RocKIT records `metadata-pending` and reports that the ZIP was imported but
+keyword verification could not start. Check the existing import before retrying
 export; do not create duplicates blindly. No import job ID
 is presented as an RO ID. Existing job-only history links also use this fallback.
 A timed-out job may still complete on the server; check it before uploading again.
 
-The ZIP is imported into RoHub as a Research Object, rather than attached as a
-single resource. Imported annotations follow RoHub's importer behavior; native
-RO fields are set explicitly after import. This version does not implement import-job resumption,
-import/download synchronization, external-file import, or crosswalk mapping.
+The ZIP is imported into ROHub as a Research Object, rather than attached as a
+single resource. This version does not implement import-job resumption,
+import/download synchronization, or external-file import.
 
 Update is local -> the existing remote RO. It keeps the RO ID and does not
 write remote metadata or payloads into the local workspace. Remote -> local Sync

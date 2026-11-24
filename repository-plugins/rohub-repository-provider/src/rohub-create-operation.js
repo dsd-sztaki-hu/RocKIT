@@ -1,12 +1,11 @@
 // Copyright (C) 2026 SZTAKI. SPDX-License-Identifier: Apache-2.0
 
 const path = require('node:path')
-const { normalizeApiBaseUrl, rohubPortalUrl } = require('./rohub-client')
+const { RohubApiError, normalizeApiBaseUrl, rohubPortalUrl } = require('./rohub-client')
 const { RohubLinkOperation } = require('./rohub-link-operation')
 const { createRohubZip } = require('./rohub-zip-package')
 const { captureFileState } = require('./rohub-file-state')
-const { readCrateMetadata, keywordsFromApi, sameSet } = require('./rohub-metadata')
-const { prepareRohubExport, verifyRohubExport } = require('./rohub-export-options')
+const { keywordsFromApi, sameSet } = require('./rohub-metadata')
 
 const METADATA_FILE = 'ro-crate-metadata.json'
 
@@ -17,6 +16,7 @@ class RohubCreateOperation extends RohubLinkOperation {
     this.sleep = options.sleep || (ms => new Promise(resolve => setTimeout(resolve, ms)))
     this.pollIntervalMs = options.pollIntervalMs ?? 2000
     this.maxJobPolls = options.maxJobPolls ?? 900
+    this.maxJobLookupErrors = options.maxJobLookupErrors ?? 3
     this.lookupTimeoutMs = options.lookupTimeoutMs ?? 10000
     this.lookupAttempts = options.lookupAttempts ?? 12
     this.lookupDelayMs = options.lookupDelayMs ?? 1500
@@ -30,13 +30,15 @@ class RohubCreateOperation extends RohubLinkOperation {
     if (rootUri.scheme !== 'file') throw new Error('ROHub export requires a local workspace.')
     const metadataUri = this.vscode.Uri.joinPath(rootUri, METADATA_FILE)
     const crate = this.parseCrate(await this.readFile(metadataUri, `Could not read ${METADATA_FILE}.`))
-    progress.report({ message: 'Preparing RO-Crate ZIP for ROHub...' })
+    const annotationBody = this.object(input?.annotationBody)
+    if (!annotationBody) throw new Error('ROHub export requires crosswalk-produced JSON-LD metadata.')
+    progress.report({ message: 'Preparing RO-Crate ZIP for ROHub...', completedSteps: 0, totalSteps: 3 })
     const files = await this.collectFiles(rootUri, crate)
     const preview = this.vscode.Uri.joinPath(rootUri, 'ro-crate-preview.html')
     if (!files.some(file => file.entryPath === 'ro-crate-preview.html') && await this.exists(preview)) {
       files.push({ entryPath: 'ro-crate-preview.html', uri: preview, entityIds: ['ro-crate-preview.html'] })
     }
-    const uploadCrate = JSON.parse(JSON.stringify(crate))
+    const uploadCrate = JSON.parse(JSON.stringify(annotationBody))
     const rewrittenIds = new Map(files.flatMap(file => file.entityIds.map(id => [id, file.entryPath])))
     this.rewritePackagedIds(uploadCrate, rewrittenIds)
     const directories = this.graph(crate).filter(entity => this.hasType(entity, 'Dataset'))
@@ -44,17 +46,8 @@ class RohubCreateOperation extends RohubLinkOperation {
     await this.readExportLog(this.vscode.Uri.joinPath(rootUri, '.rockit', 'export-log.json'))
     const client = this.clientFactory(repository)
     const token = () => this.authentication.accessToken(input)
-    const metadata = await readCrateMetadata(crate)
-    const details = await prepareRohubExport({ vscode: this.vscode, client, token, metadata })
-    if (!details) return { cancelled: true }
-    // Keep the source title during import. ROHub can retain it until native
-    // setup, regardless of the title requested in the export form.
-    // Include the reviewed description, then set/verify native fields after import.
-    const rootId = this.graph(crate).find(v => v['@id']?.replace(/^\.\//, '') === METADATA_FILE)?.about?.['@id'] || './'
-    const packagedRoot = this.graph(uploadCrate).find(v => v['@id'] === rootId)
-    packagedRoot.description = details.description
-    packagedRoot['https://schema.org/description'] = details.description
-    if (Object.hasOwn(packagedRoot, 'http://schema.org/description')) packagedRoot['http://schema.org/description'] = details.description
+    const titles = this.importTitles(crate)
+    if (!titles.length) throw new Error('ROHub export requires a root dataset title for import discovery.')
     let archive
     let entry
     const persist = async (status, errorMessage) => {
@@ -67,7 +60,7 @@ class RohubCreateOperation extends RohubLinkOperation {
     try {
       const fileState = await captureFileState(files)
       archive = await this.createZip({ files, directories, metadata: uploadCrate, metadataPath: metadataUri.fsPath })
-      progress.report({ message: 'Checking existing ROHub Research Objects...' })
+      progress.report({ message: 'Checking existing ROHub Research Objects...', completedSteps: 0, totalSteps: 3 })
       const before = await this.captureResearchObjects(client, token)
       const uploadStartedAt = this.now().getTime()
       progress.report({ message: 'Uploading RO-Crate ZIP to ROHub...', completedSteps: 1, totalSteps: 3 })
@@ -79,17 +72,18 @@ class RohubCreateOperation extends RohubLinkOperation {
         importJobUrl: `${normalizeApiBaseUrl(repository.baseUrl)}jobs/${encodeURIComponent(jobId)}/`,
         repository: this.normalizeBaseUrl(repository.baseUrl), repositoryId: repository.id,
         recordId: `rohub-import:${jobId}`, syncType: 'create', remoteState: 'importing',
-        datasetName: details.title,
+        datasetName: titles[0],
+        ...(this.text(input?.crosswalkId) ? { crosswalkFile: this.text(input.crosswalkId) } : {}),
       }
       await persist('cancelled')
       const job = await this.waitForImport(client, jobId, token, progress)
       entry.remoteState = 'imported'
       if (job.warnings) entry.importWarnings = job.warnings
-      // Native setup needs the actual RO ID, never the import job ID.
+      // Native keyword setup needs the actual RO ID, never the import job ID.
       progress.report({ message: 'Looking for the imported Research Object...', completedSteps: 2, totalSteps: 3 })
       const discovery = {}
       const researchObject = await this.findImportedResearchObject(client, token, before,
-        [metadata.title, ...(metadata.titles || []), this.rootDatasetName(crate), details.title],
+        titles,
         uploadStartedAt, this.now().getTime(), discovery)
       if (researchObject) {
         entry.pid = researchObject.identifier
@@ -97,24 +91,19 @@ class RohubCreateOperation extends RohubLinkOperation {
         entry.datasetName = researchObject.title || entry.datasetName
       }
       if (!entry.pid) {
-        entry.remoteState = 'configuration-pending'
-        throw new Error(`The ZIP import completed, but the Research Object could not be identified for its required metadata setup. ${discovery.reason || ''} The import job is recorded; check ROHub before exporting again`)
+        entry.remoteState = 'metadata-pending'
+        throw new Error(`The ZIP import completed, but the Research Object could not be identified for keyword verification. ${discovery.reason || ''} The import job is recorded; check ROHub before exporting again`)
       }
-      entry.remoteState = 'configuring'
+      entry.remoteState = 'verifying-metadata'
       await persist('cancelled')
-      progress.report({ message: 'Setting ROHub description, research areas and permissions...' })
-      await client.updateResearchObject(entry.pid, details, await token())
-      verifyRohubExport(await client.getResearchObject(entry.pid, await token()), details)
-      const keywords = [...new Set(metadata.keywords || [])]
+      const keywords = this.annotationKeywords(annotationBody)
       if (keywords.length) {
-        progress.report({ message: 'Setting ROHub keywords from the local crate...' })
+        progress.report({ message: 'Setting ROHub keywords...', completedSteps: 2, totalSteps: 3 })
         await client.setKeywords(entry.pid, keywords, await token())
-        if (!sameSet(keywordsFromApi(await client.getKeywords(entry.pid, await token())), keywords)) {
-          throw new Error('The ZIP was imported, but ROHub did not retain the local keywords. Check the existing RO before exporting again.')
-        }
+        const stored = keywordsFromApi(await client.getKeywords(entry.pid, await token()))
+        if (!sameSet(stored, keywords)) throw new Error('ROHub did not retain the exported keywords.')
       }
-      entry.remoteState = 'configured'
-      entry.datasetName = details.title
+      entry.remoteState = 'metadata-imported'
       entry.rohubFileState = fileState
       await persist('success')
       progress.report({ message: 'ROHub ZIP import complete.', completedSteps: 3, totalSteps: 3 })
@@ -123,6 +112,7 @@ class RohubCreateOperation extends RohubLinkOperation {
         uploadedFileCount: files.length, warnings: job.warnings }
     } catch (error) {
       if (entry) {
+        if (error.importStatusUnknown) entry.remoteState = 'import-status-unknown'
         const message = error instanceof Error ? error.message : String(error)
         await persist('failed', message)
         throw new Error(`ROHub ZIP import stopped (${entry.target}): ${message}. Import state is saved in .rockit/export-log.json.`, { cause: error })
@@ -131,6 +121,18 @@ class RohubCreateOperation extends RohubLinkOperation {
     } finally {
       if (archive) await archive.cleanup()
     }
+  }
+
+  importTitles(crate) {
+    const root = this.graph(crate).find(entity => entity['@id'] === './')
+    const values = [root?.title, root?.name].flat().map(value => this.text(value)).filter(Boolean)
+    return [...new Set(values)]
+  }
+
+  annotationKeywords(body) {
+    const root = this.graph(body).find(entity => entity['@id'] === './')
+    const values = [root?.['https://schema.org/keywords'], root?.['http://schema.org/keywords'], root?.keywords].flat(2)
+    return [...new Set(values.map(value => this.text(value)).filter(Boolean))]
   }
 
   async captureResearchObjects(client, token) {
@@ -208,8 +210,24 @@ class RohubCreateOperation extends RohubLinkOperation {
   }
 
   async waitForImport(client, jobId, token, progress) {
+    let lookupErrors = 0
     for (let attempt = 0; attempt < this.maxJobPolls; attempt++) {
-      const job = await client.getJob(jobId, await token())
+      let job
+      try {
+        job = await client.getJob(jobId, await token())
+        lookupErrors = 0
+      } catch (error) {
+        if (error instanceof RohubApiError && error.status < 500) throw error
+        lookupErrors++
+        if (lookupErrors >= this.maxJobLookupErrors) {
+          const unresolved = new Error(`ROHub did not answer ${lookupErrors} consecutive import job checks. The ZIP may still be processing; check job ${jobId} before starting another export. Last lookup error: ${error.message}`, { cause: error })
+          unresolved.importStatusUnknown = true
+          throw unresolved
+        }
+        progress.report({ message: 'ROHub job status is temporarily unavailable; retrying...', completedSteps: 2, totalSteps: 3 })
+        if (attempt + 1 < this.maxJobPolls) await this.sleep(this.pollIntervalMs)
+        continue
+      }
       const status = this.text(job?.status)?.toUpperCase()
       if (status === 'SUCCESS' || status === 'WARNING') return job
       if (status === 'FAILURE' || status === 'REVOKED') {
@@ -276,7 +294,7 @@ class RohubCreateOperation extends RohubLinkOperation {
       if (existing) existing.entityIds.push(id)
       else files.set(entryPath, { entryPath, uri, entityIds: [id] })
     }
-    // Keep the original crate available as a resource while native metadata is static.
+    // Keep the original crate available as a resource after ROHub imports its ZIP.
     if (!files.has(METADATA_FILE)) files.set(METADATA_FILE, {
       entryPath: METADATA_FILE,
       uri: this.vscode.Uri.joinPath(rootUri, METADATA_FILE),

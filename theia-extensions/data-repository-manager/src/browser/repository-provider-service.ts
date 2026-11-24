@@ -28,6 +28,7 @@ import {
   normalizeExportLogEntries,
   serializeExportLogEntries,
 } from './services/export-log'
+import { buildRohubAnnotation } from './services/rohub-crosswalk'
 
 type JsonObject = Record<string, unknown>
 
@@ -153,6 +154,18 @@ export class RepositoryProviderService {
         ...nextOperationInput,
         ...(crosswalkId ? { crosswalkId } : {}),
         repositoryMetadata: prepared.metadata,
+      }
+    }
+    if (repository.providerId === 'rohub' && operation === 'create') {
+      const crate = await this.readCrate(this.workspaceMetadataUri())
+      const crosswalk = crosswalkId
+        ? await this.crosswalkRegistryService.read(crosswalkId)
+        : undefined
+      const prepared = buildRohubAnnotation(crate, crosswalk)
+      operationInput = {
+        ...(operationInput as JsonObject),
+        ...(crosswalkId ? { crosswalkId } : {}),
+        annotationBody: prepared.annotationBody,
       }
     }
 

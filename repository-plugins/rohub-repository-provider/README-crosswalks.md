@@ -1,8 +1,8 @@
 # ROHub crosswalk handoff
 
 Agreed implementation direction from the discussion on 2026-11-23.
-This document describes future work. The ROHub crosswalks and reverse Sync
-described below still need implementation.
+The first forward crosswalk export is implemented. Reverse Sync and selective
+annotation replacement remain future work.
 
 ## Intended result
 
@@ -10,22 +10,25 @@ Export an ARP-profile RO-Crate to ROHub with its supported metadata expressed
 using Schema.org properties. A crate already using Schema.org should preserve
 its properties, values, types, repeated values, and linked entities.
 
-The clarified direction is to use the current crate ZIP import, then submit
-crosswalk-generated JSON-LD through ROHub's annotation API once the imported
-Research Object has been identified. The crosswalk generates an annotation body
-from the source metadata. Verify what ROHub stores and returns before extending
-Update or Sync to arbitrary annotations.
+The crosswalk generates JSON-LD from the source metadata and places it in the
+RO-Crate ZIP before import. ROHub's importer creates the annotations. Earlier
+attempts to POST the same graph after import returned HTTP 500 and 400; the ZIP
+import consistently created the RO and its annotations. Verify what ROHub
+stores and returns before extending Update or Sync to arbitrary annotations.
 
-Create two selectable crosswalks with proposed names and IDs:
+The export offers one semantic crosswalk:
 
 | Name | Proposed ID | Source |
 | --- | --- | --- |
 | ARP - ROHub | arp-rohub | ARP profile metadata |
-| Schema.org - ROHub | schema-org-rohub | Schema.org metadata |
 
-Use the existing crosswalk registry and export-record selection conventions.
-Save the selected crosswalk with the individual export so later operations
-can reuse it.
+Schema.org RO-Crates use **No crosswalk**. Their metadata is passed through to
+the ZIP metadata without semantic conversion. ZIP packaging is a transport
+step rather than a Schema.org-to-ROHub crosswalk.
+
+The `arp-rohub` document is registered through the existing crosswalk registry,
+and the selected ID is saved with the individual export so later operations can
+reuse it.
 
 ## Existing crosswalks and their actual roles
 
@@ -55,30 +58,27 @@ Follow the existing generation workflow for any new generated crosswalks.
 ## First implementation
 
 1. Read the saved crate and the crosswalk selected for this export.
-2. Package and upload the crate through the existing ZIP import flow, preserving
-   its profile metadata and the existing packaged-path adjustments.
-3. Wait for import and resolve the actual remote Research Object ID and resource
-   identities. Retain the existing native metadata setup and verification.
-4. Build a JSON-LD annotation body from the source metadata. Resolve properties
+2. Build JSON-LD metadata from the source crate. Resolve properties
    through the actual JSON-LD context and preserve which entity owns each value.
    Apply approved ARP-to-Schema.org conversions, including structural changes
    where the existing mappings require them. For example, an ARP linked Keyword
    entity's keywordValue can become Schema.org keywords text.
-5. Preserve remaining properties under their original vocabulary IRIs.
+3. Preserve remaining properties under their original vocabulary IRIs.
    An unmatched property should survive export rather than receive a guessed
    Schema.org equivalent.
-6. Translate local subjects and entity references to their appropriate remote
-   identities. Submit the resulting graph through the annotation API.
-7. Read the annotation back and inspect ROHub's generated RO-Crate to verify
-   that the submitted properties and relationships appear on the intended entities.
+4. Package the converted graph and workspace payloads as an RO-Crate ZIP, with
+   the existing packaged-path adjustments, and submit it to ROHub's import API.
+5. Wait for import and resolve the actual remote Research Object ID. Set and
+   verify ROHub's native keyword list from mapped Schema.org keywords.
+6. Inspect the generated RO-Crate during live testing to see how ROHub
+   represents the imported graph.
 
-The annotation body contains metadata statements produced by the crosswalk.
-It can contain multiple entities and values and can be constructed in memory.
-It does not need the full RO-Crate package. The crosswalk rules themselves stay
-in RocKIT's crosswalk document.
+The converted graph contains metadata statements produced by the crosswalk.
+It can contain multiple entities and values. The crosswalk rules themselves
+stay in RocKIT's crosswalk document.
 
-The original idea of replacing the ZIP's metadata with a wholly converted
-Schema.org crate was superseded by this post-import annotation approach.
+The ZIP metadata contains the converted graph while the workspace source crate
+keeps its original profile structure.
 
 The workspace source metadata should retain its original profile structure.
 Use compact property/type names with appropriate context definitions where
@@ -94,12 +94,11 @@ conversion does not automatically establish a valid reverse conversion.
 - `src/rohub-create-operation.js` reads the crate, collects files, creates
   `uploadCrate`, rewrites packaged file IDs, and submits a ZIP import job.
 - `src/rohub-zip-package.js` writes the supplied metadata copy into the ZIP.
-- `src/rohub-metadata.js` expands JSON-LD and reads a projection of supported
-  native fields. It does not convert the entire graph.
-- Native title, description, research areas, and keywords receive explicit
-  setup after import. Coordinate the annotation submission with those calls:
-  test whether equivalent statements are already present from ZIP import or
-  native setup and prevent conflicting or duplicated metadata.
+- Create packages the crosswalk-produced JSON-LD in the ZIP. ROHub imports it
+  as annotations. Create also sets the native keyword list from mapped values so
+  ROHub's keyword panel shows them. ROHub's ZIP import determines other initial
+  native fields and access mode.
+- `src/rohub-metadata.js` expands JSON-LD for Update's native field projection.
 - `src/rohub-update-operation.js` handles supported native metadata and file
   additions, changes, and deletions on the existing Research Object.
 - `src/rohub-metadata-update.js` resolves existing authors and updates supported
@@ -119,7 +118,7 @@ Use a small fixture containing a root scalar, repeated keywords, a linked
 author and affiliation, a cited article/issue/volume chain, and an unmapped
 ARP property. Check the following through the actual import/export cycle:
 
-- The properties, values, types, and relationships survive annotation submission.
+- The properties, values, types, and relationships survive ZIP import.
 - The generated RO-Crate contains the submitted annotations.
 - Local entity IDs can be associated with the corresponding remote entities.
 - Native fields agree with imported annotations where both describe the same
@@ -141,8 +140,8 @@ individual RDF triples. This suggests a path for arbitrary metadata, but the
 full linked-graph round trip has not yet been tested in this task.
 
 An additional annotation-tracking file is not a prerequisite for the first
-annotation export. Inspect the annotation IDs returned by the API and determine
-what must be saved with the export record for retry and recovery.
+ZIP-based crosswalk export. Inspect imported annotation IDs and determine what
+must be saved with the export record for retry and recovery.
 Revisit tracking when implementing selective annotation replacement
 and deletion, especially to preserve metadata added independently in ROHub.
 The crosswalk ID alone identifies conversion rules, not ownership of remote

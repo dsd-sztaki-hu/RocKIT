@@ -1,0 +1,127 @@
+{
+  "id": "arp-rohub",
+  "name": "ARP - ROHub",
+  "displayName": "ARP profile RO-Crate to ROHub Schema.org annotations",
+  "crosswalkFormat": {
+    "name": "RocKIT Repository Metadata Crosswalk",
+    "version": "0.2.0-draft",
+    "status": "draft-for-testing",
+    "description": "Reviewed ARP-to-Schema.org correspondences used to create ROHub JSON-LD annotations. Unmatched properties retain their original vocabulary IRIs."
+  },
+  "provenance": {
+    "reviewedMappings": "Pairings approved in the ARP and Schema.org Dataverse/Zenodo crosswalk review on 2026-11-05.",
+    "rohubTarget": "ROHub JSON-LD annotation body"
+  },
+  "repositories": {
+    "arp": {
+      "description": "ARP profile metadata in an RO-Crate graph."
+    },
+    "rohub": {
+      "description": "Schema.org JSON-LD submitted through the ROHub annotation API."
+    }
+  },
+  "crosswalks": {
+    "arpRoCrateToSchemaOrg": {
+      "source": "arp",
+      "target": "rohub",
+      "unmappedPolicy": "preserve",
+      "mappings": [
+        {
+          "id": "rohub.title",
+          "scope": "root",
+          "sourceProperty": "http://purl.org/dc/terms/title",
+          "targetProperty": "https://schema.org/name",
+          "operation": "copy"
+        },
+        {
+          "id": "rohub.description",
+          "scope": "root",
+          "sourceProperty": "https://dataverse.org/schema/citation/dsDescription",
+          "targetProperty": "https://schema.org/description",
+          "operation": "linkedText",
+          "valueProperty": "https://dataverse.org/schema/citation/dsDescriptionValue"
+        },
+        {
+          "id": "rohub.author",
+          "scope": "root",
+          "sourceProperty": "http://purl.org/dc/terms/creator",
+          "targetProperty": "https://schema.org/author",
+          "operation": "linkedEntities",
+          "entityType": "https://schema.org/Person",
+          "entityMappings": [
+            { "sourceProperty": "https://dataverse.org/schema/citation/authorName", "targetProperty": "https://schema.org/name", "operation": "copy" },
+            { "sourceProperty": "https://dataverse.org/schema/citation/authorAffiliation", "targetProperty": "https://schema.org/affiliation", "operation": "organization" },
+            { "sourceProperty": "http://purl.org/spar/datacite/AgentIdentifier", "targetProperty": "https://schema.org/identifier", "operation": "propertyValue", "schemeProperty": "http://purl.org/spar/datacite/AgentIdentifierScheme" }
+          ]
+        },
+        {
+          "id": "rohub.contactPoint",
+          "scope": "root",
+          "sourceProperty": "https://dataverse.org/schema/citation/datasetContact",
+          "targetProperty": "https://schema.org/contactPoint",
+          "operation": "linkedEntities",
+          "entityType": "https://schema.org/ContactPoint",
+          "entityMappings": [
+            { "sourceProperty": "https://dataverse.org/schema/citation/datasetContactName", "targetProperty": "https://schema.org/name", "operation": "copy" },
+            { "sourceProperty": "https://dataverse.org/schema/citation/datasetContactAffiliation", "targetProperty": "https://schema.org/affiliation", "operation": "organization" },
+            { "sourceProperty": "https://dataverse.org/schema/citation/datasetContactEmail", "targetProperty": "https://schema.org/email", "operation": "copy" }
+          ]
+        },
+        {
+          "id": "rohub.keywords",
+          "scope": "root",
+          "sourceProperty": "https://dataverse.org/schema/citation/keyword",
+          "targetProperty": "https://schema.org/keywords",
+          "operation": "linkedText",
+          "valueProperty": "https://dataverse.org/schema/citation/keywordValue"
+        },
+        {
+          "id": "rohub.language",
+          "scope": "root",
+          "sourceProperty": "http://purl.org/dc/terms/language",
+          "targetProperty": "https://schema.org/language",
+          "operation": "copy"
+        },
+        {
+          "id": "rohub.citation",
+          "scope": "root",
+          "sourceProperty": "https://dataverse.org/schema/citation/relatedMaterial",
+          "targetProperty": "https://schema.org/citation",
+          "operation": "copy"
+        },
+        {
+          "id": "rohub.spatialCoverage",
+          "scope": "root",
+          "sourceProperty": "https://dataverse.org/schema/geospatial/geographicCoverage",
+          "targetProperty": "https://schema.org/spatialCoverage",
+          "operation": "linkedEntities",
+          "entityType": "https://schema.org/Place",
+          "entityMappings": [
+            { "sourceProperty": "https://dataverse.org/schema/geospatial/otherGeographicCoverage", "targetProperty": "https://schema.org/name", "operation": "copy" }
+          ]
+        },
+        {
+          "id": "rohub.3dEquipment",
+          "scope": "root",
+          "sourceProperty": "https://dataverse.org/schema/3dobjects/3dEquipment",
+          "targetProperty": "https://schema.org/instrument",
+          "operation": "copy"
+        },
+        {
+          "id": "rohub.astroFacility",
+          "scope": "root",
+          "sourceProperty": "https://dataverse.org/schema/astrophysics/astroFacility",
+          "targetProperty": "https://schema.org/location",
+          "operation": "copy"
+        },
+        {
+          "id": "rohub.astroInstrument",
+          "scope": "root",
+          "sourceProperty": "https://dataverse.org/schema/astrophysics/astroInstrument",
+          "targetProperty": "https://schema.org/instrument",
+          "operation": "copy"
+        }
+      ]
+    }
+  }
+}

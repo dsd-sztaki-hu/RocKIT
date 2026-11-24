@@ -655,11 +655,10 @@ export class DataRepositoryManagerWidget extends BaseWidget implements StatefulW
           selectedRepo, selectedExportTarget, syncOptions.metadataMode)
         return
       }
-      const selectCrosswalk = operation === 'create' &&
-        !['zenodo', 'rohub'].includes(selectedRepo.providerId)
+      const selectCrosswalk = operation === 'create' && selectedRepo.providerId !== 'zenodo'
       const crosswalkId = selectCrosswalk
         ? await this.selectCrosswalkForUpload(selectedRepo)
-        : selectedRepo.providerId === 'rohub' ? undefined : selectedExportTarget?.crosswalkFile
+        : selectedExportTarget?.crosswalkFile
       if (selectCrosswalk && crosswalkId === undefined) return
       await this.executePluginRepositoryOperation(selectedRepo, operation, {
         repository: selectedRepo,

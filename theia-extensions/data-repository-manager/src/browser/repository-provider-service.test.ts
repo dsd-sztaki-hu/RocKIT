@@ -248,6 +248,44 @@ describe('RepositoryProviderService', () => {
     })
   })
 
+  it('builds the ROHub annotation in the application before invoking the provider', async () => {
+    const registry = new RepositoryProviderRegistry()
+    registry.register({
+      id: 'rohub', displayName: 'ROHub', extensionId: 'SZTAKI-DSD.rohub-repository-provider',
+      protocolVersion: '1.0', operations: { create: 'rockit.rohub.create' },
+    })
+    const executeCommand = jest.fn().mockResolvedValue({ remoteId: 'ro-id' })
+    const crate = { '@context': { title: 'http://purl.org/dc/terms/title' }, '@graph': [
+      { '@id': './', '@type': 'Dataset', title: 'ARP title' },
+    ] }
+    const crosswalk = {
+      id: 'arp-rohub', name: 'ARP - ROHub', crosswalks: { arpRoCrateToSchemaOrg: { mappings: [{
+        id: 'rohub.title', scope: 'root', sourceProperty: 'http://purl.org/dc/terms/title',
+        targetProperty: 'https://schema.org/name', operation: 'copy',
+      }] } },
+    }
+    const service = new RepositoryProviderService(
+      registry,
+      { executeCommand } as unknown as CommandService,
+      { read: jest.fn(async () => crosswalk), list: async () => [] } as unknown as CrosswalkRegistry,
+      {} as RepositoryCrosswalkService,
+      { readFile: async () => ({ value: { toString: () => JSON.stringify(crate) } }) } as unknown as FileService,
+      { tryGetRoots: () => [{ resource: new URI('file:///workspace') }] } as unknown as WorkspaceService,
+    )
+    const repository = {
+      id: 'rohub-connection', title: 'ROHub', baseUrl: 'https://api.rohub.org', providerId: 'rohub',
+    }
+
+    await service.executeForRepository(repository, 'create', { repository, crosswalkId: 'arp-rohub' })
+
+    expect(executeCommand).toHaveBeenCalledWith('rockit.rohub.create', expect.objectContaining({
+      repository, crosswalkId: 'arp-rohub',
+      annotationBody: expect.objectContaining({
+        '@graph': [expect.objectContaining({ 'https://schema.org/name': 'ARP title' })],
+      }),
+    }))
+  })
+
   it('maps imported Zenodo metadata after the provider returns and before opening the workspace', async () => {
     const registry = new RepositoryProviderRegistry()
     registry.register({
