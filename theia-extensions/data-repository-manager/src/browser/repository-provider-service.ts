@@ -29,6 +29,7 @@ import {
   serializeExportLogEntries,
 } from './services/export-log'
 import { buildRohubAnnotation } from './services/rohub-crosswalk'
+import { applyRohubSyncMetadata, localizeRohubCrate } from './services/rohub-sync-crosswalk'
 
 type JsonObject = Record<string, unknown>
 
@@ -181,7 +182,54 @@ export class RepositoryProviderService {
     if (repository.providerId === 'zenodo' && result && operation === 'sync') {
       return this.completeZenodoSync(repository, result as JsonObject, crosswalkId) as TResult
     }
+    if (repository.providerId === 'rohub' && result && operation === 'sync') {
+      return this.completeRohubSync(repository, result as JsonObject, crosswalkId) as TResult
+    }
     return result
+  }
+
+  protected async completeRohubSync(
+    repository: DataRepositoryConfig,
+    result: JsonObject,
+    crosswalkId?: string,
+  ): Promise<JsonObject> {
+    const metadataUri = this.workspaceMetadataUri()
+    const local = await this.readCrate(metadataUri)
+    const remoteCrate = this.requireObject(result.remoteCrate, 'ROHub generated RO-Crate')
+    const native = this.requireObject(result.nativeMetadata, 'ROHub native metadata')
+    const resources = result.resources
+    if (!Array.isArray(resources)) throw new Error('ROHub returned an invalid resource list for Sync.')
+    const mode = result.metadataSource
+    if (!['complete', 'remote-additions', 'local-additions'].includes(String(mode))) {
+      throw new Error('ROHub returned an invalid synchronization mode.')
+    }
+    const logUri = metadataUri.parent.resolve('.rockit/export-log.json')
+    const entries = normalizeExportLogEntries(JSON.parse((await this.fileService.readFile(logUri)).value.toString()))
+    const previous = entries.find(entry =>
+      (result.recordId ? entry.recordId === result.recordId : entry.mappingFile === result.mappingFile) &&
+      (entry.repositoryId ? entry.repositoryId === repository.id : entry.repository === repository.baseUrl.replace(/\/+$/, '')) &&
+      entry.pid === result.remoteId)
+    if (!previous) throw new Error('The selected ROHub export is missing from the local export log.')
+    const crosswalk = crosswalkId ? await this.crosswalkRegistryService.read(crosswalkId) : undefined
+    const localizedRemote = localizeRohubCrate(remoteCrate, resources, String(result.remoteId))
+    const mappedRemote = applyRohubSyncMetadata(localizedRemote, native, resources, 'complete', crosswalk)
+    const synced = mergeRoCratesForSync(local, mappedRemote, mode as RepositorySyncMode)
+    await this.writeCrate(metadataUri, synced)
+    const root = Array.isArray(synced['@graph'])
+      ? synced['@graph'].find(entity => this.requireObject(entity, 'RO-Crate entity')['@id'] === './') as JsonObject | undefined
+      : undefined
+    const updated = appendExportLogEvent(entries, {
+      ...previous,
+      syncType: 'sync', status: 'success', errorMessage: '',
+      lastSuccessfulActionAt: new Date().toISOString(),
+      datasetName: typeof root?.title === 'string' ? root.title : typeof root?.name === 'string' ? root.name : previous.datasetName,
+      rohubFileState: result.rohubFileState,
+    })
+    await this.fileService.writeFile(logUri,
+      BinaryBuffer.fromString(`${JSON.stringify(serializeExportLogEntries(updated), null, 2)}\n`))
+    const { remoteCrate: _remote, nativeMetadata: _native, resources: _resources,
+      rohubFileState: _state, ...summary } = result
+    return summary
   }
 
   protected async completeZenodoImport(

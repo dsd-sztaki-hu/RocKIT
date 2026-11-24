@@ -1035,6 +1035,10 @@ export class DataRepositoryManagerWidget extends BaseWidget implements StatefulW
         await this.roCrateLoader.refresh()
         await this.loadData()
       }
+      if (operation === 'sync') {
+        await this.roCrateLoader.refresh()
+        await this.loadData()
+      }
       const message = nls.localize(
         'rockit/dataRepository/pluginOperationCompleted',
         '{0} completed the {1} operation.',

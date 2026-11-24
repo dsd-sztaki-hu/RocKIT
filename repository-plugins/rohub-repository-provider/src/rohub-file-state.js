@@ -18,4 +18,4 @@ function validFileState(value) {
   return [1, 2].includes(value?.version) && value.files && typeof value.files === 'object' && !Array.isArray(value.files) &&
     Object.values(value.files).every(v => typeof v?.sha256 === 'string' && /^[a-f0-9]{64}$/.test(v.sha256))
 }
-module.exports = { captureFileState, validFileState }
+module.exports = { hashFile, captureFileState, validFileState }

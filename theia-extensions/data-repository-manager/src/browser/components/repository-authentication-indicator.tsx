@@ -22,6 +22,8 @@ export const RepositoryAuthenticationIndicator: React.FC<Props> = ({ repository,
   const enabled = provider?.connection?.authentication === 'provider' &&
     !!provider.operations.authenticationStatus
   const [status, setStatus] = React.useState<Status>('checking')
+  const [authenticating, setAuthenticating] = React.useState(false)
+  const [signInError, setSignInError] = React.useState<string>()
 
   React.useEffect(() => {
     if (!enabled || !providerService) return
@@ -45,6 +47,7 @@ export const RepositoryAuthenticationIndicator: React.FC<Props> = ({ repository,
         expiresAt = result?.expirationDate ? Date.parse(result.expirationDate) : undefined
         const active = result?.authenticated === true &&
           (expiresAt === undefined || (Number.isFinite(expiresAt) && expiresAt > Date.now()))
+        if (active) setSignInError(undefined)
         setStatus(active ? 'signed-in' : 'signed-out')
       } catch {
         if (!disposed) setStatus('unavailable')
@@ -69,15 +72,42 @@ export const RepositoryAuthenticationIndicator: React.FC<Props> = ({ repository,
 
   if (!enabled) return null
   const name = provider?.displayName || repository.title
-  const label = status === 'signed-in'
+  const label = authenticating
+    ? nls.localize('rockit/dataRepository/authSigningIn', 'Signing in to {0}…', name)
+    : signInError
+      ? nls.localize('rockit/dataRepository/authSignInFailed', 'Could not sign in to {0}: {1}', name, signInError)
+      : status === 'signed-in'
     ? nls.localize('rockit/dataRepository/authSignedIn', 'Signed in to {0}. The access token is valid.', name)
     : status === 'signed-out'
-      ? nls.localize('rockit/dataRepository/authSignedOut', 'Signed out of {0}. Edit the repository to sign in again.', name)
+      ? nls.localize('rockit/dataRepository/authSignedOut', 'Signed out of {0}. Click to sign in.', name)
       : status === 'unavailable'
-        ? nls.localize('rockit/dataRepository/authStatusUnavailable', 'Could not check the sign-in status for {0}.', name)
+        ? nls.localize('rockit/dataRepository/authStatusUnavailable', 'Could not check the sign-in status for {0}. Click to sign in.', name)
         : nls.localize('rockit/dataRepository/authStatusChecking', 'Checking the sign-in status for {0}…', name)
-  return <span className={`repository-authentication-indicator repository-authentication-indicator--${status}`}
-    role="img" aria-label={label} title={label} tabIndex={0}>
-    {status === 'signed-in' ? <AccountCircleOutlinedIcon /> : status === 'signed-out' ? <PersonOffOutlinedIcon /> : <HelpOutlineIcon />}
-  </span>
+  const className = `repository-authentication-indicator repository-authentication-indicator--${status}`
+  const icon = status === 'signed-in' ? <AccountCircleOutlinedIcon />
+    : status === 'signed-out' ? <PersonOffOutlinedIcon /> : <HelpOutlineIcon />
+  if (status === 'signed-in' || status === 'checking') {
+    return <span className={className} role="img" aria-label={label} title={label}>{icon}</span>
+  }
+  const signIn = async (event: React.MouseEvent<HTMLButtonElement>) => {
+    event.stopPropagation()
+    if (authenticating || !providerService) return
+    setAuthenticating(true)
+    setSignInError(undefined)
+    try {
+      const result = await providerService.executeForRepository<
+        { repository: DataRepositoryConfig }, RepositoryAuthenticationResult
+      >(repository, 'authenticate', { repository })
+      if (result?.authenticated !== true) throw new Error('Sign-in did not complete.')
+      setStatus('signed-in')
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      if (!/cancelled/i.test(message)) setSignInError(message)
+      setStatus('signed-out')
+    } finally {
+      setAuthenticating(false)
+    }
+  }
+  return <button type="button" className={className} aria-label={label} title={label}
+    disabled={authenticating} onClick={event => void signIn(event)}>{icon}</button>
 }

@@ -1,4 +1,7 @@
 const { createHash } = require('node:crypto')
+const fs = require('node:fs/promises')
+const os = require('node:os')
+const path = require('node:path')
 const { RohubClient } = require('../src/rohub-client')
 const response = data => ({ ok: true, text: async () => JSON.stringify(data) })
 it('deletes a payload resource using its ROHub identifier', async () => {
@@ -52,6 +55,20 @@ it('hashes streamed bytes and does not send an API token to signed storage URLs'
   expect(fetchImpl.mock.calls[0][1].headers).toEqual({})
   await client.resourceHash('/api/resources/file/download/', 'secret')
   expect(fetchImpl.mock.calls[1][1].headers.authorization).toBe('Bearer secret')
+})
+it('streams a resource to disk and keeps the token off signed storage requests', async () => {
+  const folder = await fs.mkdtemp(path.join(os.tmpdir(), 'rohub-client-download-'))
+  try {
+    const fetchImpl = jest.fn().mockImplementation(async () => ({ ok: true, body: (async function* () {
+      yield Buffer.from('first'); yield Buffer.from('second')
+    })() }))
+    const client = new RohubClient({ baseUrl: 'https://api.rohub.org', fetchImpl })
+    const destination = path.join(folder, 'resource.txt')
+    const hash = await client.downloadResource('https://storage.example/file?signature=123', destination, 'secret')
+    expect(await fs.readFile(destination, 'utf8')).toBe('firstsecond')
+    expect(hash).toBe(createHash('sha256').update('firstsecond').digest('hex'))
+    expect(fetchImpl.mock.calls[0][1].headers).toEqual({})
+  } finally { await fs.rm(folder, { recursive: true, force: true }) }
 })
 it('reads all resource pages and rejects an off-origin next link', async () => {
   const fetchImpl = jest.fn().mockResolvedValueOnce(response({ results: [{ identifier: 'a' }], next: '?page=2' }))

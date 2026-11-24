@@ -9,6 +9,7 @@ const { RohubClient } = require('./rohub-client')
 const { RohubLinkOperation } = require('./rohub-link-operation')
 const { RohubCreateOperation } = require('./rohub-create-operation')
 const { RohubUpdateOperation } = require('./rohub-update-operation')
+const { RohubSyncOperation } = require('./rohub-sync-operation')
 const { RohubDeleteOperation } = require('./rohub-delete-operation')
 const { withRepositoryProgress } = require('./repository-progress')
 
@@ -20,6 +21,7 @@ const AUTHENTICATION_STATUS_COMMAND = 'rockit.rohub.authenticationStatus'
 const DISCONNECT_COMMAND = 'rockit.rohub.disconnect'
 const CREATE_COMMAND = 'rockit.rohub.create'
 const UPDATE_COMMAND = 'rockit.rohub.update'
+const SYNC_COMMAND = 'rockit.rohub.sync'
 const DELETE_COMMAND = 'rockit.rohub.delete'
 const LINK_COMMAND = 'rockit.rohub.link'
 const LIST_TARGETS_COMMAND = 'rockit.rohub.listTargets'
@@ -41,6 +43,7 @@ async function activateRohubProvider(vscode, context, overrides = {}) {
 
   const createOperation = new RohubCreateOperation({ vscode, clientFactory, authentication })
   const updateOperation = new RohubUpdateOperation({ vscode, clientFactory, authentication })
+  const syncOperation = new RohubSyncOperation({ vscode, clientFactory, authentication })
   const deleteOperation = new RohubDeleteOperation({ vscode, clientFactory, authentication })
 
   context.subscriptions.push(
@@ -55,6 +58,12 @@ async function activateRohubProvider(vscode, context, overrides = {}) {
         location: vscode.ProgressLocation?.Notification,
         title: 'Updating ROHub Research Object', cancellable: false,
       }, progress => updateOperation.execute(input, progress)),
+    ),
+    vscode.commands.registerCommand(SYNC_COMMAND, input =>
+      withRepositoryProgress(vscode, PROVIDER_ID, input, {
+        location: vscode.ProgressLocation?.Notification,
+        title: 'Synchronizing from ROHub', cancellable: false,
+      }, progress => syncOperation.execute(input, progress)),
     ),
     vscode.commands.registerCommand(CREATE_COMMAND, input =>
       withRepositoryProgress(vscode, PROVIDER_ID, input, {
@@ -104,6 +113,7 @@ async function activateRohubProvider(vscode, context, overrides = {}) {
       disconnect: DISCONNECT_COMMAND,
       create: CREATE_COMMAND,
       update: UPDATE_COMMAND,
+      sync: SYNC_COMMAND,
       delete: DELETE_COMMAND,
       link: LINK_COMMAND,
       listTargets: LIST_TARGETS_COMMAND,
@@ -126,6 +136,7 @@ async function deactivateRohubProvider(vscode) {
 module.exports = {
   CREATE_COMMAND,
   UPDATE_COMMAND,
+  SYNC_COMMAND,
   DELETE_COMMAND,
   AUTHENTICATE_COMMAND,
   AUTHENTICATION_STATUS_COMMAND,

@@ -6,18 +6,18 @@
     "name": "RocKIT Repository Metadata Crosswalk",
     "version": "0.2.0-draft",
     "status": "draft-for-testing",
-    "description": "Reviewed ARP-to-Schema.org correspondences used to create ROHub JSON-LD annotations. Unmatched properties retain their original vocabulary IRIs."
+    "description": "Reviewed ARP-to-Schema.org correspondences used in ROHub ZIP export and supported native-field Sync. Unmatched properties retain their original vocabulary IRIs."
   },
   "provenance": {
     "reviewedMappings": "Pairings approved in the ARP and Schema.org Dataverse/Zenodo crosswalk review on 2026-11-05.",
-    "rohubTarget": "ROHub JSON-LD annotation body"
+    "rohubTarget": "ROHub RO-Crate ZIP metadata"
   },
   "repositories": {
     "arp": {
       "description": "ARP profile metadata in an RO-Crate graph."
     },
     "rohub": {
-      "description": "Schema.org JSON-LD submitted through the ROHub annotation API."
+      "description": "Schema.org JSON-LD imported through the ROHub RO-Crate ZIP API."
     }
   },
   "crosswalks": {

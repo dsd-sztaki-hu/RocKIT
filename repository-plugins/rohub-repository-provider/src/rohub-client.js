@@ -7,6 +7,7 @@
 const { openAsBlob } = require('node:fs')
 const { createHash } = require('node:crypto')
 const { basename } = require('node:path')
+const { open } = require('node:fs/promises')
 
 class RohubApiError extends Error {
   constructor(message, status, url, payload) {
@@ -212,6 +213,37 @@ class RohubClient {
       for await (const chunk of response.body) hash.update(chunk)
       return hash.digest('hex')
     } finally { clearTimeout(timeout) }
+  }
+
+  async downloadResource(downloadUrl, destination, token) {
+    const url = new URL(downloadUrl, this.baseUrl)
+    if (!['https:', 'http:'].includes(url.protocol)) throw new Error('ROHub returned an invalid file download URL.')
+    const controller = new AbortController()
+    const timeout = setTimeout(() => controller.abort(), this.uploadTimeoutMs)
+    const headers = url.origin === new URL(this.baseUrl).origin
+      ? { authorization: `Bearer ${requireText(token, 'An ROHub access token is required.')}` } : {}
+    let file
+    try {
+      const response = await this.fetchImpl(url.href, { headers, redirect: 'follow', signal: controller.signal })
+      if (!response.ok || !response.body) throw new Error(`Could not download ROHub file (${response.status}).`)
+      file = await open(destination, 'wx')
+      const hash = createHash('sha256')
+      for await (const chunk of response.body) {
+        hash.update(chunk)
+        let offset = 0
+        while (offset < chunk.length) {
+          const { bytesWritten } = await file.write(chunk, offset, chunk.length - offset)
+          if (!bytesWritten) throw new Error('ROHub resource download stopped writing unexpectedly.')
+          offset += bytesWritten
+        }
+      }
+      await file.close()
+      file = undefined
+      return hash.digest('hex')
+    } finally {
+      if (file) await file.close()
+      clearTimeout(timeout)
+    }
   }
 
   authorizedJson(path, accessToken, errorPrefix, accept = 'application/json', timeoutMs = this.timeoutMs) {

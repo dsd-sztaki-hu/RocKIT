@@ -15,6 +15,7 @@ import { RepositoryProviderService } from './repository-provider-service'
 import { RepositoryCrosswalkService } from './services/repository-crosswalk-service'
 import { RepositoryOperationProgressService } from './repository-operation-progress'
 import { LoadMaskService } from 'rockit-loadmask/lib/browser/loadmask-service'
+import arpRohubCrosswalk = require('./crosswalks/arp-rohub-crosswalk.json')
 
 jest.mock('@theia/workspace/lib/browser/workspace-service', () => ({
   WorkspaceService: class WorkspaceService {},
@@ -284,6 +285,43 @@ describe('RepositoryProviderService', () => {
         '@graph': [expect.objectContaining({ 'https://schema.org/name': 'ARP title' })],
       }),
     }))
+  })
+
+  it('finishes ROHub Sync by writing mapped metadata and advancing the existing export record', async () => {
+    const registry = new RepositoryProviderRegistry()
+    registry.register({ id: 'rohub', displayName: 'ROHub', extensionId: 'SZTAKI-DSD.rohub-repository-provider',
+      protocolVersion: '1.0', operations: { sync: 'rockit.rohub.sync' } })
+    const repository = { id: 'rohub-connection', title: 'ROHub', baseUrl: 'https://api.rohub.org', providerId: 'rohub' }
+    const crate = { '@context': ['https://w3id.org/ro/crate/1.1/context', { title: 'http://purl.org/dc/terms/title' }],
+      '@graph': [{ '@id': './', '@type': 'Dataset', title: 'Local title' }] }
+    const log = [{ recordId: 'record-a', pid: '11111111-1111-4111-8111-111111111111',
+      target: 'https://w3id.org/ro-id/11111111-1111-4111-8111-111111111111', repository: 'https://api.rohub.org',
+      repositoryId: repository.id, syncType: 'create', status: 'success',
+      lastSuccessfulActionAt: '2026-11-24T00:00:00Z', crosswalkFile: 'arp-rohub' }]
+    const files = new Map([
+      ['file:///workspace/ro-crate-metadata.json', JSON.stringify(crate)],
+      ['file:///workspace/.rockit/export-log.json', JSON.stringify(log)],
+    ])
+    const fileService = { readFile: jest.fn(async (uri: URI) => ({ value: { toString: () => files.get(uri.toString()) } })),
+      writeFile: jest.fn(async (uri: URI, content: { toString: () => string }) => { files.set(uri.toString(), content.toString()) }) }
+    const executeCommand = jest.fn().mockResolvedValue({
+      remoteId: log[0].pid, recordId: 'record-a', landingPage: log[0].target, metadataSource: 'complete',
+      nativeMetadata: { title: 'Remote title', keywords: [], authors: [], researchAreas: [] },
+      remoteCrate: { '@context': crate['@context'], '@graph': [{ '@id': './', '@type': 'Dataset', title: 'Remote crate title' }] },
+      resources: [], rohubFileState: { version: 2, files: {} }, downloadedFileCount: 0,
+    })
+    const service = new RepositoryProviderService(registry,
+      { executeCommand } as unknown as CommandService,
+      { read: async () => arpRohubCrosswalk } as unknown as CrosswalkRegistry,
+      {} as RepositoryCrosswalkService, fileService as unknown as FileService,
+      { tryGetRoots: () => [{ resource: new URI('file:///workspace') }] } as unknown as WorkspaceService)
+
+    await service.executeForRepository(repository, 'sync', { repository, crosswalkId: 'arp-rohub' })
+    expect(JSON.parse(files.get('file:///workspace/ro-crate-metadata.json') || '{}')['@graph'][0].title).toBe('Remote title')
+    expect(JSON.parse(files.get('file:///workspace/.rockit/export-log.json') || '[]')[0]).toMatchObject({
+      recordId: 'record-a', syncType: 'sync', status: 'success',
+      rohubFileState: { version: 2, files: {} },
+    })
   })
 
   it('maps imported Zenodo metadata after the provider returns and before opening the workspace', async () => {

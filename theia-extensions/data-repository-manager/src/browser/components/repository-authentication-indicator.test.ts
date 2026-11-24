@@ -10,7 +10,7 @@ import { RepositoryAuthenticationIndicator } from './repository-authentication-i
 
 const repository = { id: 'a', title: 'My ROHub', baseUrl: 'https://www.rohub.org', providerId: 'rohub' }
 const provider = { displayName: 'ROHub', connection: { authentication: 'provider' },
-  operations: { authenticationStatus: 'rockit.rohub.authenticationStatus' } }
+  operations: { authenticationStatus: 'rockit.rohub.authenticationStatus', authenticate: 'rockit.rohub.authenticate' } }
 let root: Root
 let container: HTMLDivElement
 
@@ -30,7 +30,7 @@ const render = async (executeForRepository: jest.Mock, registeredProvider: unkno
   await act(async () => root.render(React.createElement(RepositoryAuthenticationIndicator, {
     repository, providerService: service as any,
   })))
-  return container.querySelector('[role="img"]') as HTMLElement
+  return container.querySelector('.repository-authentication-indicator') as HTMLElement
 }
 
 it('shows a green check and explanatory tooltip for a usable access token', async () => {
@@ -40,13 +40,25 @@ it('shows a green check and explanatory tooltip for a usable access token', asyn
   expect(indicator.className).toContain('--signed-in')
   expect(indicator.title).toBe('Signed in to ROHub. The access token is valid.')
   expect(indicator.getAttribute('aria-label')).toBe(indicator.title)
+  expect(indicator.hasAttribute('tabindex')).toBe(false)
   expect(execute).toHaveBeenCalledWith(repository, 'authenticationStatus', { repository })
 })
 
 it('shows a red cross and sign-in instructions for a logged-out account', async () => {
   const indicator = await render(jest.fn().mockResolvedValue({ authenticated: false }))
   expect(indicator.className).toContain('--signed-out')
-  expect(indicator.title).toContain('Edit the repository to sign in again.')
+  expect(indicator.title).toContain('Click to sign in.')
+  expect(indicator.tagName).toBe('BUTTON')
+})
+
+it('opens provider sign-in directly without saving the repository', async () => {
+  const execute = jest.fn()
+    .mockResolvedValueOnce({ authenticated: false })
+    .mockResolvedValueOnce({ authenticated: true })
+  const indicator = await render(execute)
+  await act(async () => indicator.dispatchEvent(new MouseEvent('click', { bubbles: true })))
+  expect(execute).toHaveBeenNthCalledWith(2, repository, 'authenticate', { repository })
+  expect(container.querySelector('.repository-authentication-indicator')?.className).toContain('--signed-in')
 })
 
 it.each([true, false])('rechecks at token expiration and respects the refreshed session (%s)', async authenticated => {
@@ -56,7 +68,7 @@ it.each([true, false])('rechecks at token expiration and respects the refreshed 
   await render(execute)
   await act(async () => jest.advanceTimersByTime(1000))
   expect(execute).toHaveBeenCalledTimes(2)
-  expect(container.querySelector('[role="img"]')?.className)
+  expect(container.querySelector('.repository-authentication-indicator')?.className)
     .toContain(authenticated ? '--signed-in' : '--signed-out')
 })
 
@@ -72,7 +84,7 @@ it('distinguishes a failed status check from a logged-out account and retries on
   expect(indicator.className).toContain('--unavailable')
   expect(indicator.title).toContain('Could not check')
   await act(async () => window.dispatchEvent(new Event('focus')))
-  expect(indicator.className).toContain('--signed-in')
+  expect(container.querySelector('.repository-authentication-indicator')?.className).toContain('--signed-in')
 })
 
 it('does not request token status for API-key repositories', async () => {
@@ -89,7 +101,7 @@ it('shows each configured account’s own status', async () => {
       key: id, repository: { ...repository, id }, providerService: service as any,
     })),
   )))
-  const indicators = container.querySelectorAll('[role="img"]')
+  const indicators = container.querySelectorAll('.repository-authentication-indicator')
   expect(indicators[0].className).toContain('--signed-in')
   expect(indicators[1].className).toContain('--signed-out')
 })

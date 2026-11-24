@@ -76,12 +76,24 @@ is presented as an RO ID. Existing job-only history links also use this fallback
 A timed-out job may still complete on the server; check it before uploading again.
 
 The ZIP is imported into ROHub as a Research Object, rather than attached as a
-single resource. This version does not implement import-job resumption,
-import/download synchronization, or external-file import.
+single resource. This version does not implement import-job resumption or
+external-file import.
 
 Update is local -> the existing remote RO. It keeps the RO ID and does not
-write remote metadata or payloads into the local workspace. Remote -> local Sync
-is not implemented. Update requires a confirmed RO UUID, not an import-job ID.
+write remote metadata or payloads into the local workspace. Update requires a
+confirmed RO UUID, not an import-job ID. Sync reads the linked RO's native title,
+description, research areas, authors, keywords, licence, and internal resources.
+It downloads internal resource bytes and passes ROHub's generated crate and
+native metadata to the application. The application localizes remote entity IDs,
+projects supported native fields into the generated crate using the selected
+crosswalk, then applies the same three-mode crate merge used by Zenodo and
+Dataverse. Complete uses the projected remote graph; Remote additions keeps
+shared local entities and existing file bytes; Local additions keeps shared
+remote entities and local-only entities. Complete Sync removes absent file
+entities from crate metadata while retaining their workspace bytes for recovery.
+ROHub generates its crate rather than serving the original uploaded metadata
+file, so a live round-trip check is needed for annotations that ROHub may not
+retain. External URL resources are not downloaded.
 
 Delete uses the existing remote-deletion confirmation, then calls
 `DELETE /api/ros/<ro-id>/` with the selected repository account. RocKIT waits for

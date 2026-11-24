@@ -1,8 +1,8 @@
 # ROHub crosswalk handoff
 
 Agreed implementation direction from the discussion on 2026-11-23.
-The first forward crosswalk export is implemented. Reverse Sync and selective
-annotation replacement remain future work.
+Forward export and reverse projection of ROHub's supported native fields are
+implemented. Selective annotation replacement remains future work.
 
 ## Intended result
 
@@ -106,7 +106,11 @@ conversion does not automatically establish a valid reverse conversion.
   warning. Unmappable licences are skipped silently.
 - File baselines use SHA-256 in the individual export record's
   `rohubFileState`. Other providers use MD5. Keep this distinction.
-- Remote-to-local Sync and arbitrary annotation updates are future work.
+- `src/rohub-sync-operation.js` reads the generated crate and native metadata,
+  then downloads internal resources. The application localizes ROHub IDs, maps
+  supported native fields into the remote crate using
+  `services/rohub-sync-crosswalk.ts`, and applies the shared three-mode crate
+  merge. Arbitrary annotation round trips still need live verification.
 
 ## Verification that must guide the next stage
 
@@ -123,7 +127,8 @@ ARP property. Check the following through the actual import/export cycle:
 - Local entity IDs can be associated with the corresponding remote entities.
 - Native fields agree with imported annotations where both describe the same
   information.
-- Supported reverse conversions rebuild equivalent ARP metadata.
+- Supported native fields rebuild equivalent ARP metadata; other annotation
+  fields need separate round-trip testing.
 
 The original uploaded metadata, if separately retrievable, could restore the
 exported state. It would not by itself include later edits made in ROHub.
@@ -133,7 +138,7 @@ Do not promise an identical JSON round trip. Flattening linked ARP entities
 can discard their original IDs or extra attributes. Preserve information where
 possible and make any unavoidable loss explicit.
 
-## Later annotation updates and Sync
+## Later annotation updates and richer Sync
 
 ROHub's documented SDK supports annotation bodies in JSON-LD or Turtle and
 individual RDF triples. This suggests a path for arbitrary metadata, but the
@@ -147,8 +152,8 @@ and deletion, especially to preserve metadata added independently in ROHub.
 The crosswalk ID alone identifies conversion rules, not ownership of remote
 annotations.
 
-The user currently prioritizes a working annotation export and the existing
-basic updates. Expand reverse Sync after checking what ROHub actually returns.
+Native-field Sync is implemented. Expand it to arbitrary annotation changes
+after checking what ROHub returns from an edited Research Object.
 
 ## Checks
 

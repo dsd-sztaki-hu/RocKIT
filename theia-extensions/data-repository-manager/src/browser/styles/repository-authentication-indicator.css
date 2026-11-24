@@ -5,11 +5,40 @@
     flex-shrink: 0;
     margin-inline-start: 6px;
     color: var(--theia-descriptionForeground);
-    cursor: help;
+    cursor: default;
+    border: 0;
+    background: none;
+    padding: 0;
+    line-height: 1;
+    user-select: none;
+}
+
+button.repository-authentication-indicator:focus {
+    outline: none;
+    box-shadow: none;
+}
+
+button.repository-authentication-indicator:focus-visible {
+    outline: 1px solid var(--theia-focusBorder);
+    outline-offset: 2px;
 }
 
 .repository-authentication-indicator svg {
     font-size: 17px;
+}
+
+button.repository-authentication-indicator {
+    margin-inline-start: 3px;
+    padding: 3px;
+    border-radius: 4px;
+}
+
+button.repository-authentication-indicator:not(:disabled) {
+    cursor: pointer;
+}
+
+button.repository-authentication-indicator:not(:disabled):hover {
+    background-color: var(--theia-list-hoverBackground, rgba(127, 127, 127, 0.18));
 }
 
 .repository-authentication-indicator--signed-in {
