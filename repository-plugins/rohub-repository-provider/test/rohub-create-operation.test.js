@@ -69,7 +69,8 @@ async function fixture() {
     randomId: () => 'mapping', sleep: jest.fn().mockResolvedValue(undefined), maxJobPolls: 2, now: () => new Date('2026-11-18T12:00:00Z') })
   const execute = operation.execute.bind(operation)
   operation.execute = async (input, progress) => execute({
-    ...input, annotationBody: input.annotationBody || JSON.parse(await fs.readFile(path.join(root, 'ro-crate-metadata.json'), 'utf8')),
+    accessMode: 'PRIVATE', researchAreas: ['Engineering'], ...input,
+    annotationBody: input.annotationBody || JSON.parse(await fs.readFile(path.join(root, 'ro-crate-metadata.json'), 'utf8')),
   }, progress)
   const readJson = async name => JSON.parse(await fs.readFile(path.join(root, '.rockit', name), 'utf8'))
   return { operation, client, authentication, vscode, readFile, readJson,
@@ -128,6 +129,32 @@ it('packages the prepared crosswalk graph and records its identifier', async () 
   })
 })
 
+it('sets the native ROHub description from the mapped Schema.org annotation', async () => {
+  const f = await fixture()
+  f.vscode.commands.executeCommand.mockResolvedValue({ title: 'Local title', description: 'Mapped description',
+    researchAreas: ['Engineering'], accessMode: 'PRIVATE' })
+  f.client.getResearchObject.mockReset()
+    .mockResolvedValueOnce({ title: 'Local title', description: null, research_areas: ['Engineering'], access_mode: 'PRIVATE' })
+    .mockResolvedValue({ title: 'Local title', description: 'Mapped description', research_areas: ['Engineering'], access_mode: 'PRIVATE' })
+  const annotationBody = { '@context': 'https://schema.org', '@graph': [
+    { '@id': './', '@type': 'Dataset', 'https://schema.org/name': 'Local title',
+      'https://schema.org/description': 'Mapped description' },
+  ] }
+  await f.operation.execute({ repository, crosswalkId: 'arp-rohub', annotationBody })
+  expect(f.vscode.commands.executeCommand).toHaveBeenCalledWith(
+    'rockit.repositories.promptRequiredMetadata',
+    expect.objectContaining({ fields: expect.arrayContaining([
+      expect.objectContaining({ id: 'description', defaultValue: 'Mapped description' }),
+    ]) }),
+  )
+  expect(f.vscode.commands.executeCommand.mock.calls[0][1].fields).not.toEqual(
+    expect.arrayContaining([expect.objectContaining({ id: 'researchAreas' })]),
+  )
+  expect(f.client.updateResearchObject).toHaveBeenCalledWith(RO, {
+    title: 'Local title', description: 'Mapped description', research_areas: ['Engineering'], access_mode: 'PRIVATE',
+  }, 'fresh-token')
+})
+
 it('waits for server processing rather than reporting success at upload acceptance', async () => {
   const f = await fixture()
   f.client.getJob.mockResolvedValueOnce({ status: 'PENDING' })
@@ -169,12 +196,12 @@ it('records an unknown import state after repeated gateway timeouts', async () =
   })
 })
 
-it('exports without a native metadata review form', async () => {
+it('cancels before upload when the native metadata review form is cancelled', async () => {
   const f = await fixture()
   const original = await fs.readFile(path.join(root, 'ro-crate-metadata.json'), 'utf8')
   f.vscode.commands.executeCommand.mockResolvedValue(undefined)
-  await expect(f.operation.execute({ repository })).resolves.toMatchObject({ remoteId: RO })
-  expect(f.client.uploadCrate).toHaveBeenCalledTimes(1)
+  await expect(f.operation.execute({ repository })).resolves.toEqual({ cancelled: true })
+  expect(f.client.uploadCrate).not.toHaveBeenCalled()
   expect(f.client.updateResearchObject).not.toHaveBeenCalled()
   expect(await fs.readFile(path.join(root, 'ro-crate-metadata.json'), 'utf8')).toBe(original)
 })
@@ -207,14 +234,14 @@ it('identifies the imported RO by the original crate title', async () => {
   const original = await fs.readFile(path.join(root, 'ro-crate-metadata.json'), 'utf8')
   f.vscode.commands.executeCommand.mockResolvedValue({ title: 'Requested RO title', description: 'Reviewed description',
     researchAreas: ['Engineering'], accessMode: 'PRIVATE' })
-  // The importer still reports the original title; the form title is applied
-  // by the later native PUT, which must not be a prerequisite for discovery.
+  // Discovery still uses the original crate title; the reviewed native title
+  // must not be a prerequisite for finding the newly imported object.
   f.client.getResearchObject.mockResolvedValue({ title: 'Requested RO title', description: 'Reviewed description',
     research_areas: ['Engineering'], access_mode: 'PRIVATE' })
   const result = await f.operation.execute({ repository })
   expect(result).toMatchObject({ remoteId: RO, landingPage: `https://w3id.org/ro-id/${RO}` })
   expect(f.client.updateResearchObject).not.toHaveBeenCalled()
-  expect((await f.readJson('export-log.json'))[0]).toMatchObject({ pid: RO, datasetName: 'Local title', status: 'success' })
+  expect((await f.readJson('export-log.json'))[0]).toMatchObject({ pid: RO, datasetName: 'Requested RO title', status: 'success' })
   const packaged = JSON.parse(await f.zip().file('ro-crate-metadata.json').async('string'))
   expect(packaged['@graph'][0].name).toBe('Local title')
   expect(await fs.readFile(path.join(root, 'ro-crate-metadata.json'), 'utf8')).toBe(original)

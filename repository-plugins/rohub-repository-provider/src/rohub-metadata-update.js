@@ -98,6 +98,13 @@ class RohubMetadataUpdate {
     return this.plan
   }
   async resolveAuthor(author, current) {
+    if (author.type === 'Organization') {
+      this.plan.skippedAuthors.push({
+        name: author.name,
+        reason: 'ROHub native authors support people only; the organisation remains in the RO-Crate annotation',
+      })
+      return undefined
+    }
     const matches = current.filter(v => personMatches(author, v))
     if (matches.length === 1) return { source: author, user: matches[0] }
     const candidates = new Map(matches.map(user => [user.identifier, user]))

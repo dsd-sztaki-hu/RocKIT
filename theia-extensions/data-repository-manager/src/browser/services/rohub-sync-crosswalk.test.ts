@@ -1,5 +1,4 @@
-import { applyRohubSyncMetadata, localizeRohubCrate } from './rohub-sync-crosswalk'
-import { mergeRoCratesForSync } from './ro-crate-sync-merge'
+import { applyRohubSyncMetadata } from './rohub-sync-crosswalk'
 import arpRohubCrosswalk = require('../crosswalks/arp-rohub-crosswalk.json')
 
 const crate = () => ({
@@ -32,11 +31,14 @@ it('maps supported ROHub fields into existing ARP entities and preserves unrelat
   const original = crate()
   const result = applyRohubSyncMetadata(original, native, resources, 'complete', arpRohubCrosswalk)
   const graph = result['@graph'] as Array<Record<string, unknown>>
-  expect(graph[0]).toMatchObject({ title: 'Remote title', keyword: { '@id': '#keyword-1' },
+  expect(graph[0]).toMatchObject({ title: 'Remote title', keyword: { '@id': '#rohub-sync-keyword-1' },
     author: { '@id': '#author-1' }, 'https://dataverse.org/schema/citation/unmapped': 'keep me' })
-  expect(graph[1]).toMatchObject({ name: 'new keyword', keywordValue: 'new keyword',
+  expect(graph[1]['@reverse']).toBeUndefined()
+  expect(graph.find(entity => entity['@id'] === '#rohub-sync-keyword-1')).toMatchObject({
+    name: 'new keyword', keywordValue: 'new keyword',
     '@reverse': { keyword: { '@id': './' } } })
-  expect(graph[2]).toMatchObject({ authorName: 'Ada', 'https://schema.org/email': 'ada@example.org' })
+  expect(graph[2]).toMatchObject({ authorName: 'Ada' })
+  expect(graph[2]['https://schema.org/email']).toBeUndefined()
   expect(graph[3].dsDescriptionValue).toBe('Remote description')
   expect(graph[4]).toMatchObject({ name: 'Remote file', description: 'Remote file description' })
   expect(original['@graph'][0].title).toBe('Local title')
@@ -68,40 +70,75 @@ it('removes keyword links in complete mode when ROHub has no keywords', () => {
   expect(graph[1]['@reverse']).toBeUndefined()
 })
 
-it('localizes generated ROHub root and resource IDs before merging crates', () => {
-  const rootId = 'https://w3id.org/ro-id/11111111-1111-4111-8111-111111111111'
-  const fileId = `${rootId}/resources/resource-a`
-  const remote = { '@context': 'https://w3id.org/ro/crate/1.1/context', '@graph': [
-    { '@id': `${rootId}/ro-crate-metadata.json`, '@type': 'CreativeWork', about: { '@id': rootId } },
-    { '@id': rootId, '@type': 'Dataset', hasPart: { '@id': fileId } },
-    { '@id': fileId, '@type': 'File', name: 'Result' },
-  ] }
-  const result = localizeRohubCrate(remote, [{ path: 'data/result.txt', identifier: 'resource-a' }],
-    '11111111-1111-4111-8111-111111111111')
-  expect(result['@graph']).toEqual([
-    expect.objectContaining({ '@id': 'ro-crate-metadata.json', about: { '@id': './' } }),
-    expect.objectContaining({ '@id': './', hasPart: { '@id': 'data/result.txt' } }),
-    expect.objectContaining({ '@id': 'data/result.txt' }),
-  ])
-  expect(remote['@graph'][1]['@id']).toBe(rootId)
+it('matches Schema.org keyword values to ARP terms without duplicating entities', () => {
+  const local = crate()
+  const keyword = local['@graph'][1] as Record<string, unknown>
+  keyword.name = 'kacsa'
+  keyword.keywordValue = 'kacsa'
+
+  const result = applyRohubSyncMetadata(local, {
+    ...native, keywords: ['cica', 'kacsa', 'kacsa'],
+  }, [], 'complete', arpRohubCrosswalk)
+  const graph = result['@graph'] as Array<Record<string, unknown>>
+  const references = graph[0].keyword as Array<Record<string, unknown>>
+  const linked = references.map(reference => graph.find(entity => entity['@id'] === reference['@id'])!)
+
+  expect(references).toHaveLength(2)
+  expect(linked.map(entity => entity.keywordValue)).toEqual(['cica', 'kacsa'])
+  expect(linked.find(entity => entity.keywordValue === 'kacsa')?.['@id']).toBe('#keyword-1')
 })
 
-it('uses the shared sync modes after projecting native metadata onto the remote crate', () => {
-  const local = { '@context': { '@vocab': 'https://schema.org/' }, '@graph': [
-    { '@id': './', '@type': 'Dataset', name: 'Local title', description: 'Local description' },
-    { '@id': '#local-only', '@type': 'CreativeWork', name: 'Local only' },
-  ] }
-  const remote = localizeRohubCrate({ '@context': local['@context'], '@graph': [
-    { '@id': './', '@type': 'Dataset', name: 'Uploaded remote title', description: 'Remote annotation' },
-    { '@id': '#remote-only', '@type': 'CreativeWork', name: 'Remote only' },
-  ] }, [], '11111111-1111-4111-8111-111111111111')
-  const projected = applyRohubSyncMetadata(remote, { title: 'Native title' }, [], 'complete')
-  const graph = (mode: 'complete' | 'remote-additions' | 'local-additions') =>
-    mergeRoCratesForSync(local, projected, mode)['@graph'] as Array<Record<string, unknown>>
-  expect(graph('complete')[0]).toMatchObject({ name: 'Native title', description: 'Remote annotation' })
-  expect(graph('complete').some(entity => entity['@id'] === '#local-only')).toBe(false)
-  expect(graph('remote-additions')[0]).toMatchObject({ name: 'Local title', description: 'Local description' })
-  expect(graph('remote-additions').some(entity => entity['@id'] === '#remote-only')).toBe(true)
-  expect(graph('local-additions')[0]).toMatchObject({ name: 'Native title', description: 'Remote annotation' })
-  expect(graph('local-additions').some(entity => entity['@id'] === '#local-only')).toBe(true)
+it('does not reverse-sync ROHub authors or introduce unmapped ARP properties', () => {
+  const local = crate()
+  const author = local['@graph'][2] as Record<string, unknown>
+  author['@id'] = '#stable-author'
+  author.authorName = 'Old display name'
+  author['http://purl.org/spar/datacite/AgentIdentifier'] = 'https://orcid.org/0000-0001-2345-6789'
+  ;(local['@graph'][0] as Record<string, unknown>).author = { '@id': '#stable-author' }
+
+  const result = applyRohubSyncMetadata(local, {
+    ...native,
+    researchAreas: ['Physics'],
+    license: 'https://example.org/license',
+    authors: [{
+      name: 'New display name',
+      orcid: '0000-0001-2345-6789',
+      email: 'remote@example.org',
+      affiliation: 'SZTAKI',
+    }],
+  }, [], 'complete', arpRohubCrosswalk)
+  const graph = result['@graph'] as Array<Record<string, unknown>>
+  const root = graph[0]
+  const syncedAuthor = graph.find(entity => entity['@id'] === '#stable-author')
+
+  expect(root.author).toEqual({ '@id': '#stable-author' })
+  expect(root['http://purl.org/dc/terms/subject']).toBeUndefined()
+  expect(root['https://schema.org/license']).toBeUndefined()
+  expect(syncedAuthor).toMatchObject({
+    '@id': '#stable-author',
+    '@type': 'Person',
+    authorName: 'Old display name',
+  })
+  expect(syncedAuthor?.['https://dataverse.org/schema/citation/authorAffiliation']).toBeUndefined()
+  expect(syncedAuthor?.['https://schema.org/email']).toBeUndefined()
+})
+
+it('creates keyword entities without creating reverse-mapped authors', () => {
+  const local = crate()
+  const root = local['@graph'][0] as Record<string, unknown>
+  delete root.author
+  delete root.keyword
+  local['@graph'] = local['@graph'].filter(entity =>
+    entity['@id'] !== '#author-1' && entity['@id'] !== '#keyword-1')
+
+  const result = applyRohubSyncMetadata(local, native, resources, 'complete', arpRohubCrosswalk)
+  const graph = result['@graph'] as Array<Record<string, unknown>>
+  const syncedRoot = graph.find(entity => entity['@id'] === './')!
+  const keywordRef = syncedRoot.keyword as Record<string, unknown>
+
+  expect(syncedRoot.author).toBeUndefined()
+  expect(graph.some(entity => entity['@type'] === 'author')).toBe(false)
+  expect(graph.find(entity => entity['@id'] === keywordRef['@id'])).toMatchObject({
+    '@type': 'keyword', keywordValue: 'new keyword',
+  })
 })

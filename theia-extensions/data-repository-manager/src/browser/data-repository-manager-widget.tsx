@@ -44,7 +44,10 @@ import { DataverseCollectionBrowserDialog } from './components/dataverse-collect
 import { NativeDataverseDatasetMetadataDialog } from './components/native-dataverse-dataset-metadata-dialog'
 import { RepositorySyncOptionsDialog } from './components/repository-sync-options-dialog'
 import { RepositoryRequiredMetadataDialog } from './components/repository-required-metadata-dialog'
-import { RepositoryOperation } from './repository-provider-registry'
+import {
+  RepositoryMetadataPromptField,
+  RepositoryOperation,
+} from './repository-provider-registry'
 import { RepositoryProviderService } from './repository-provider-service'
 import { CrosswalkRegistry } from 'crosswalk-manager/lib/browser/crosswalk-registry'
 import type { CrosswalkRegistryEntry } from 'crosswalk-manager/lib/browser/crosswalk-manager-types'
@@ -656,15 +659,20 @@ export class DataRepositoryManagerWidget extends BaseWidget implements StatefulW
         return
       }
       const selectCrosswalk = operation === 'create' && selectedRepo.providerId !== 'zenodo'
-      const crosswalkId = selectCrosswalk
-        ? await this.selectCrosswalkForUpload(selectedRepo)
-        : selectedExportTarget?.crosswalkFile
-      if (selectCrosswalk && crosswalkId === undefined) return
+      const uploadOptions: {
+        crosswalkId?: string | null
+        providerOptions?: Record<string, string | string[]>
+      } | undefined = selectCrosswalk
+        ? await this.selectUploadOptionsForCreate(selectedRepo)
+        : { crosswalkId: selectedExportTarget?.crosswalkFile }
+      if (selectCrosswalk && !uploadOptions) return
+      const crosswalkId = uploadOptions?.crosswalkId
       await this.executePluginRepositoryOperation(selectedRepo, operation, {
         repository: selectedRepo,
         exportTarget: selectedExportTarget,
         syncMode: repositorySelection.syncMode,
         ...(crosswalkId ? { crosswalkId } : {}),
+        ...uploadOptions?.providerOptions,
       })
       return
     }
@@ -774,8 +782,60 @@ export class DataRepositoryManagerWidget extends BaseWidget implements StatefulW
   protected async selectCrosswalkForUpload(
     repository: DataRepositoryConfig,
   ): Promise<string | null | undefined> {
+    const result = await this.openUploadOptions(repository)
+    return result?.crosswalkId
+  }
+
+  protected async selectUploadOptionsForCreate(
+    repository: DataRepositoryConfig,
+  ): Promise<{
+    crosswalkId: string | null
+    providerOptions: Record<string, string | string[]>
+  } | undefined> {
+    let providerFields: RepositoryMetadataPromptField[] = []
+    if (this.providerService.supports(repository, 'createOptions')) {
+      const result = await this.providerService.executeForRepository<
+        { repository: DataRepositoryConfig },
+        { fields?: RepositoryMetadataPromptField[] }
+      >(repository, 'createOptions', { repository })
+      if (!result || !Array.isArray(result.fields)) {
+        throw new Error('The repository provider returned invalid create options.')
+      }
+      providerFields = result.fields
+    }
+    return this.openUploadOptions(repository, providerFields)
+  }
+
+  protected async openUploadOptions(
+    repository: DataRepositoryConfig,
+    providerFields: RepositoryMetadataPromptField[] = [],
+  ): Promise<{
+    crosswalkId: string | null
+    providerOptions: Record<string, string | string[]>
+  } | undefined> {
     const crosswalks = await this.compatibleCrosswalks(repository.providerId)
     const noCrosswalkValue = '__rockit_no_crosswalk__'
+    const fields: RepositoryMetadataPromptField[] = [{
+      id: 'crosswalkId',
+      label: nls.localize('rockit/dataRepository/crosswalk', 'Metadata Crosswalk'),
+      type: 'select',
+      defaultValue: crosswalks.length === 1 ? crosswalks[0].id : noCrosswalkValue,
+      helpText: nls.localize(
+        'rockit/dataRepository/crosswalkHelp',
+        'A metadata crosswalk translates RO-Crate metadata into the fields expected by the repository. The selected crosswalk is saved with this export and reused for later updates and synchronization.',
+      ),
+      options: [
+        {
+          value: noCrosswalkValue,
+          label: nls.localize('rockit/dataRepository/noCrosswalk', 'No crosswalk'),
+        },
+        ...crosswalks.map((crosswalk) => ({
+          value: crosswalk.id,
+          label: crosswalk.name,
+        })),
+      ],
+    }]
+    fields.push(...providerFields)
     const result = await new RepositoryRequiredMetadataDialog({
       kind: 'form',
       title: nls.localize('rockit/dataRepository/uploadOptions', 'Upload Options'),
@@ -784,30 +844,16 @@ export class DataRepositoryManagerWidget extends BaseWidget implements StatefulW
         'Select the metadata crosswalk to use for this upload. The selection will be reused for later updates and synchronization.',
       ),
       acceptLabel: nls.localize('rockit/dataRepository/continue', 'Continue'),
-      fields: [{
-        id: 'crosswalkId',
-        label: nls.localize('rockit/dataRepository/crosswalk', 'Metadata Crosswalk'),
-        type: 'select',
-        defaultValue: crosswalks.length === 1 ? crosswalks[0].id : noCrosswalkValue,
-        helpText: nls.localize(
-          'rockit/dataRepository/crosswalkHelp',
-          'A metadata crosswalk translates RO-Crate metadata into the fields expected by the repository. The selected crosswalk is saved with this export and reused for later updates and synchronization.',
-        ),
-        options: [
-          {
-            value: noCrosswalkValue,
-            label: nls.localize('rockit/dataRepository/noCrosswalk', 'No crosswalk'),
-          },
-          ...crosswalks.map((crosswalk) => ({
-            value: crosswalk.id,
-            label: crosswalk.name,
-          })),
-        ],
-      }],
+      fields,
     }).open()
     if (!result) return undefined
-    return result.crosswalkId === noCrosswalkValue ? null
-      : typeof result.crosswalkId === 'string' ? result.crosswalkId : undefined
+    const crosswalkId = result.crosswalkId === noCrosswalkValue ? null
+      : typeof result.crosswalkId === 'string' ? result.crosswalkId : null
+    const { crosswalkId: _ignored, ...providerOptions } = result
+    return {
+      crosswalkId,
+      providerOptions,
+    }
   }
 
   protected mergeExportTargets(
@@ -1003,7 +1049,7 @@ export class DataRepositoryManagerWidget extends BaseWidget implements StatefulW
             'Refreshing local RO-Crate...',
           ),
         )
-        await this.roCrateLoader.refresh()
+        await this.providerService.withUserInput(() => this.roCrateLoader.refresh())
         await this.loadData()
       }
       return result
@@ -1032,10 +1078,6 @@ export class DataRepositoryManagerWidget extends BaseWidget implements StatefulW
         return
       }
       if (operation === 'import' && !operationResult?.openedWorkspace) {
-        await this.roCrateLoader.refresh()
-        await this.loadData()
-      }
-      if (operation === 'sync') {
         await this.roCrateLoader.refresh()
         await this.loadData()
       }

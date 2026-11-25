@@ -28,7 +28,7 @@ const orcid = value => {
 }
 const list = payload => Array.isArray(payload) ? payload : Array.isArray(payload?.results) ? payload.results : undefined
 
-async function readCrateMetadata(crate, { documentLoader } = {}) {
+async function readCrateMetadata(crate, { documentLoader, includeAuthors = true } = {}) {
   if (!crate?.['@context'] || !Array.isArray(crate['@graph'])) throw new Error('ROHub metadata mapping requires a valid RO-Crate @context and @graph.')
   const marker = 'urn:rockit:metadata-source'
   const document = JSON.parse(JSON.stringify(crate))
@@ -66,22 +66,24 @@ async function readCrateMetadata(crate, { documentLoader } = {}) {
     // one keyword. Joining both turns a named term into "Cica Cica".
     return strings(node, ['https://dataverse.org/schema/citation/keywordValue'])[0] || strings(node, P.name)[0] || ''
   }
+  const uniqueKeywords = source => [...new Map(source.map(keywordText).filter(Boolean)
+    .map(value => [value.normalize('NFKC').toLowerCase(), value])).values()]
   const descriptiveText = node => [...new Set(values(node, P.description).map(v => literal(v, [
     ...schema('text'), ...schema('value'), 'https://dataverse.org/schema/citation/dsDescriptionValue', ...P.name,
   ])).filter(Boolean))].join('\n\n')
-  const people = values(root, P.author).map(value => {
+  const people = includeAuthors ? values(root, P.author).map(value => {
     const node = resolve(value)
-    if ((node['@type'] || []).some(v => [...schema('Organization'), 'http://xmlns.com/foaf/0.1/Organization'].includes(v))) {
-      throw new Error('ROHub’s author operation supports people, not organisation authors.')
-    }
+    const organization = (node['@type'] || [])
+      .some(v => [...schema('Organization'), 'http://xmlns.com/foaf/0.1/Organization'].includes(v))
     const name = strings(node, P.name)[0] || [...strings(node, schema('givenName')), ...strings(node, schema('familyName'))].join(' ')
     if (!name) throw new Error('A root-dataset author has no mapped name. Add the person’s name before updating ROHub.')
     const emailValue = values(node, P.email).map(v => v['@value'] || v['@id']).find(Boolean)
     const email = emailValue ? String(emailValue).replace(/^mailto:/, '').trim() : undefined
     const identity = [node['@id'], ...values(node, P.identifier).flatMap(v => [v['@value'], v['@id'], literal(v, schema('value'))])].map(orcid).find(Boolean)
-    return { name, ...(email ? { email } : {}), ...(identity ? { orcid: identity } : {}),
+    return { name, ...(organization ? { type: 'Organization' } : { type: 'Person' }),
+      ...(email ? { email } : {}), ...(identity ? { orcid: identity } : {}),
       ...(strings(node, P.affiliation)[0] ? { affiliation: strings(node, P.affiliation)[0] } : {}) }
-  })
+  }) : []
   const licenses = values(root, P.license).map(v => values(resolve(v), schema('url')).map(x => x['@id'] || x['@value']).find(Boolean) || v['@id'] || literal(v)).filter(Boolean)
   if (licenses.length > 1) throw new Error('ROHub supports one native licence. Select one licence in the root dataset before updating.')
   const files = new Map([...sources].map(([sourceId, node]) => [sourceId, {
@@ -98,8 +100,8 @@ async function readCrateMetadata(crate, { documentLoader } = {}) {
     ])).filter(Boolean),
     ...(has(root, P.title) ? { title } : {}),
     ...(has(root, P.description) ? { description: descriptiveText(root) } : {}),
-    ...(has(root, P.author) ? { authors: people } : {}),
-    ...(has(root, P.keywords) ? { keywords: values(root, P.keywords).map(keywordText).filter(Boolean) } : {}),
+    ...(includeAuthors && has(root, P.author) ? { authors: people } : {}),
+    ...(has(root, P.keywords) ? { keywords: uniqueKeywords(values(root, P.keywords)) } : {}),
     ...(has(root, P.license) ? { license: licenses[0] || null } : {}),
     ...(has(root, P.areas) ? { researchAreas: strings(root, P.areas) } : {}), files,
   }

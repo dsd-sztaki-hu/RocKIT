@@ -91,6 +91,7 @@ jest.mock('./services/native-dataverse-import-service', () => ({
 }))
 
 import { DataRepositoryManagerWidget } from './data-repository-manager-widget'
+import { RepositoryRequiredMetadataDialog } from './components/repository-required-metadata-dialog'
 import type { DataRepositoryConfig } from './types'
 
 const repository: DataRepositoryConfig = {
@@ -118,7 +119,15 @@ const createWidget = () => {
   const providerService = {
     listProviders: jest.fn(() => providers),
     getProviderForRepository: jest.fn(),
+    supports: jest.fn(() => false),
     executeForRepository: jest.fn(),
+    withOperationProgress: jest.fn(async (
+      _repository: DataRepositoryConfig,
+      _operation: string,
+      task: () => Promise<unknown>,
+    ) => task()),
+    updateOperationProgress: jest.fn(),
+    withUserInput: jest.fn(async (task: () => Promise<unknown>) => task()),
   }
   const crosswalks = [{
     id: 'arp-dataverse',
@@ -177,13 +186,43 @@ describe('DataRepositoryManagerWidget', () => {
     const { widget } = createWidget()
     const rohub = { ...repository, providerId: 'rohub' }
     widget.hasUnsavedRoCrateChanges = jest.fn(() => false)
-    widget.selectCrosswalkForUpload = jest.fn().mockResolvedValue('arp-rohub')
+    widget.selectUploadOptionsForCreate = jest.fn().mockResolvedValue({
+      crosswalkId: 'arp-rohub', providerOptions: {
+        accessMode: 'PRIVATE', researchAreas: ['Engineering'],
+      },
+    })
     widget.executePluginRepositoryOperation = jest.fn().mockResolvedValue(undefined)
     await widget.handleExportToRemote({ repository: rohub, action: 'export' })
-    expect(widget.selectCrosswalkForUpload).toHaveBeenCalledWith(rohub)
+    expect(widget.selectUploadOptionsForCreate).toHaveBeenCalledWith(rohub)
     expect(widget.executePluginRepositoryOperation).toHaveBeenCalledWith(rohub, 'create', {
       repository: rohub, exportTarget: undefined, syncMode: undefined, crosswalkId: 'arp-rohub',
+      accessMode: 'PRIVATE', researchAreas: ['Engineering'],
     })
+  })
+
+  it('places ROHub visibility below the crosswalk in the upload options', async () => {
+    const { widget, providerService } = createWidget()
+    providerService.supports.mockReturnValue(true)
+    providerService.executeForRepository.mockResolvedValue({ fields: [
+      { id: 'accessMode', label: 'Visibility', type: 'select', required: true, defaultValue: 'PUBLIC',
+        options: [{ value: 'PUBLIC', label: 'Public' }, { value: 'OPEN', label: 'Open' }] },
+      { id: 'researchAreas', label: 'Research areas', type: 'multiselect', required: true,
+        options: [{ value: 'Engineering', label: 'Engineering' }] },
+    ] })
+    const open = jest.spyOn(RepositoryRequiredMetadataDialog.prototype, 'open').mockResolvedValue({
+      crosswalkId: 'arp-dataverse', accessMode: 'OPEN', researchAreas: ['Engineering'],
+    })
+
+    await expect(widget.selectUploadOptionsForCreate({ ...repository, providerId: 'rohub' })).resolves.toEqual({
+      crosswalkId: 'arp-dataverse', providerOptions: {
+        accessMode: 'OPEN', researchAreas: ['Engineering'],
+      },
+    })
+    const prompt = (open.mock.instances[0] as unknown as { prompt: { fields: Array<{ id: string }> } }).prompt
+    expect(prompt.fields.map(field => field.id)).toEqual(['crosswalkId', 'accessMode', 'researchAreas'])
+    expect(providerService.executeForRepository).toHaveBeenCalledWith(
+      expect.objectContaining({ providerId: 'rohub' }), 'createOptions', expect.any(Object),
+    )
   })
 
   it('keeps separate RoHub import records when merging export history without mapping files', () => {
@@ -277,6 +316,56 @@ describe('DataRepositoryManagerWidget', () => {
     const { widget } = createWidget()
 
     expect(widget.externalTargetUrl(target)).toBe(expected)
+  })
+
+  it('releases repository progress while sync refresh requests user input', async () => {
+    const { widget, providerService } = createWidget()
+    const events: string[] = []
+    providerService.withOperationProgress = jest.fn(async (
+      _repository: DataRepositoryConfig,
+      _operation: string,
+      task: () => Promise<unknown>,
+    ) => {
+      events.push('progress started')
+      try {
+        return await task()
+      } finally {
+        events.push('progress stopped')
+      }
+    })
+    providerService.updateOperationProgress = jest.fn()
+    providerService.withUserInput = jest.fn(async (task: () => Promise<unknown>) => {
+      events.push('progress suspended')
+      try {
+        return await task()
+      } finally {
+        events.push('progress resumed')
+      }
+    })
+    widget.waitForLoadMaskPaint = jest.fn().mockResolvedValue(undefined)
+    widget.roCrateLoader = {
+      refresh: jest.fn(async () => {
+        events.push('refresh')
+      }),
+    }
+    widget.loadData = jest.fn(async () => {
+      events.push('repository data reloaded')
+    })
+
+    await widget.runRepositoryOperation(repository, 'sync', async () => {
+      events.push('sync')
+      return { cancelled: false }
+    })
+
+    expect(events).toEqual([
+      'progress started',
+      'sync',
+      'progress suspended',
+      'refresh',
+      'progress resumed',
+      'repository data reloaded',
+      'progress stopped',
+    ])
   })
 
   it.each(['create', 'update'] as const)(

@@ -1,5 +1,6 @@
 const {
   CREATE_COMMAND,
+  CREATE_OPTIONS_COMMAND,
   UPDATE_COMMAND,
   SYNC_COMMAND,
   DELETE_COMMAND,
@@ -50,6 +51,9 @@ describe('ROHub provider', () => {
       accessToken: jest.fn().mockResolvedValue('access-token'),
     }
     const whoAmI = jest.fn().mockResolvedValue({ username: 'ada' })
+    const listResearchAreas = jest.fn().mockResolvedValue([
+      { name: 'Physics' }, { name: 'Biology' }, { name: 'Physics' },
+    ])
     const context = {
       extension: { id: 'SZTAKI-DSD.rohub-repository-provider' },
       subscriptions: [],
@@ -57,7 +61,7 @@ describe('ROHub provider', () => {
 
     await activateRohubProvider(vscode, context, {
       authenticationService,
-      clientFactory: () => ({ whoAmI }),
+      clientFactory: () => ({ whoAmI, listResearchAreas }),
     })
 
     expect(executions).toEqual([[
@@ -68,6 +72,7 @@ describe('ROHub provider', () => {
           authenticate: AUTHENTICATE_COMMAND,
           authenticationStatus: AUTHENTICATION_STATUS_COMMAND,
           disconnect: DISCONNECT_COMMAND,
+          createOptions: CREATE_OPTIONS_COMMAND,
           create: CREATE_COMMAND,
           update: UPDATE_COMMAND,
           sync: SYNC_COMMAND,
@@ -88,5 +93,14 @@ describe('ROHub provider', () => {
       expirationDate: '2026-11-03T12:00:00.000Z',
     })
     expect(whoAmI).toHaveBeenCalledWith('access-token')
+
+    await expect(commands.get(CREATE_OPTIONS_COMMAND)(input)).resolves.toEqual({ fields: [
+      expect.objectContaining({ id: 'accessMode', type: 'select', defaultValue: 'PUBLIC' }),
+      expect.objectContaining({ id: 'researchAreas', type: 'multiselect', options: [
+        { value: 'Biology', label: 'Biology' },
+        { value: 'Physics', label: 'Physics' },
+      ] }),
+    ] })
+    expect(listResearchAreas).toHaveBeenCalledWith('access-token')
   })
 })

@@ -8,70 +8,23 @@ type Native = {
   description?: string
   researchAreas?: string[]
   keywords?: string[]
-  authors?: Array<{ name: string; email?: string; orcid?: string; affiliation?: string }>
+  /** Provider author data is intentionally ignored; ROHub author sync is export-only. */
+  authors?: unknown[]
   license?: string | null
 }
 type Resource = { path: string; identifier?: string; sharedLink?: string; title?: string; description?: string }
-type ReverseRule = { id: string; sourceProperty: string; valueProperty?: string;
-  entityMappings?: Array<{ sourceProperty: string; targetProperty: string; schemeProperty?: string }> }
+type ReverseRule = { id: string; sourceProperty: string; valueProperty?: string }
 type CrosswalkWithRules = CrosswalkDocument & { crosswalks?: { arpRoCrateToSchemaOrg?: { mappings?: ReverseRule[] } } }
 
 const isObject = (value: unknown): value is JsonObject => !!value && typeof value === 'object' && !Array.isArray(value)
 const values = (value: unknown): unknown[] => value === undefined || value === null ? [] : Array.isArray(value) ? value : [value]
 const text = (value: unknown): string => typeof value === 'string' ? value.trim() : ''
+const normalizeKeyword = (value: unknown): string => text(value).normalize('NFKC').toLocaleLowerCase()
 const clone = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T
 const schema = (name: string): string => `https://schema.org/${name}`
 const dc = (name: string): string => `http://purl.org/dc/terms/${name}`
 const hasType = (entity: JsonObject, type: string): boolean =>
   values(entity['@type']).some(value => typeof value === 'string' && value.split(/[/#:]/).pop() === type)
-
-/** Replaces ROHub's root and resource URLs with workspace RO-Crate IDs. */
-export function localizeRohubCrate(remoteCrate: JsonObject, resources: Resource[], remoteId: string): JsonObject {
-  const crate = clone(remoteCrate)
-  const graph = values(crate['@graph']).filter(isObject)
-  if (!graph.length) throw new Error('ROHub returned an empty RO-Crate graph.')
-  const descriptor = graph.find(entity => text(entity['@id']).split('/').pop() === 'ro-crate-metadata.json')
-  const about = isObject(descriptor?.about) ? text(descriptor.about['@id']) : ''
-  const remoteRoot = graph.find(entity => entity['@id'] === './') ||
-    graph.find(entity => entity['@id'] === about && hasType(entity, 'Dataset')) ||
-    graph.find(entity => hasType(entity, 'Dataset') &&
-      text(entity['@id']).replace(/\/$/, '').endsWith(`/ro-id/${remoteId}`))
-  if (!remoteRoot || typeof remoteRoot['@id'] !== 'string') {
-    throw new Error('Could not identify the root dataset in ROHub’s generated RO-Crate.')
-  }
-  const ids = new Map<string, string>([[remoteRoot['@id'], './']])
-  const rootBase = remoteRoot['@id'].replace(/\/$/, '')
-  for (const generated of ['ro-crate-metadata.json', 'ro-crate-preview.html']) ids.set(`${rootBase}/${generated}`, generated)
-  for (const resource of resources) {
-    const localPath = resource.path.replace(/^\.\//, '')
-    if (resource.sharedLink) ids.set(resource.sharedLink, localPath)
-    if (resource.identifier) ids.set(`${rootBase}/resources/${resource.identifier}`, localPath)
-  }
-  for (const entity of graph.filter(candidate => hasType(candidate, 'File'))) {
-    const id = text(entity['@id'])
-    if (!id || ids.has(id)) continue
-    const candidates = resources.filter(resource =>
-      id === resource.path || id === `./${resource.path}` ||
-      Boolean(resource.identifier && id.endsWith(`/resources/${resource.identifier}`)))
-    if (candidates.length === 1) ids.set(id, candidates[0].path.replace(/^\.\//, ''))
-    if (candidates.length > 1) throw new Error(`ROHub returned an ambiguous file ID: ${id}`)
-  }
-  const rewrite = (value: unknown): void => {
-    if (Array.isArray(value)) value.forEach(rewrite)
-    else if (isObject(value)) for (const [key, child] of Object.entries(value)) {
-      if (key === '@id' && typeof child === 'string' && ids.has(child)) value[key] = ids.get(child)
-      else rewrite(child)
-    }
-  }
-  rewrite(crate)
-  const seen = new Set<string>()
-  for (const entity of graph) {
-    const id = text(entity['@id'])
-    if (id && seen.has(id)) throw new Error(`ROHub generated duplicate entities for ${id} after path mapping.`)
-    if (id) seen.add(id)
-  }
-  return crate
-}
 
 function definitions(context: unknown): JsonObject {
   const result: JsonObject = {}
@@ -144,11 +97,25 @@ function linkedText(root: JsonObject, graph: JsonObject[], context: unknown,
   const old = read(root, linkIri, context).filter(isObject)
   const oldEntities = old.map(ref => byId.get(ref['@id']) || ref).filter(isObject)
   const localTexts = oldEntities.flatMap(entity => read(entity, valueIri, context)).map(text).filter(Boolean)
-  const selected = mergeValues(localTexts, remoteTexts, mode).map(text).filter(Boolean)
+  const comparisonKey = prefix === 'keyword' ? normalizeKeyword : text
+  const selected = [...new Map(mergeValues(localTexts, remoteTexts, mode).map(text).filter(Boolean)
+    .map(value => [comparisonKey(value), value])).values()]
   const used = new Set<JsonObject>()
-  const references = selected.map(value => {
-    let entity = oldEntities.find(candidate => !used.has(candidate) && read(candidate, valueIri, context).some(item => text(item) === value))
-    entity ||= oldEntities.find(candidate => !used.has(candidate))
+  // Reserve semantic matches before creating new entities. Otherwise an
+  // earlier new remote term can consume and rewrite the local entity whose
+  // value appears later in the remote list.
+  const matches = selected.map(value => {
+    const entity = oldEntities.find(candidate => !used.has(candidate) &&
+      read(candidate, valueIri, context).some(item => comparisonKey(item) === comparisonKey(value)))
+    if (entity) used.add(entity)
+    return entity
+  })
+  const references = selected.map((value, index) => {
+    let entity = matches[index]
+    if (!entity && prefix !== 'keyword') {
+      entity = oldEntities.find(candidate => !used.has(candidate))
+      if (entity) used.add(entity)
+    }
     if (!entity) {
       entity = { '@id': nextId(graph, prefix), '@type': prefix === 'keyword' ? 'keyword' : 'dsDescription' }
       graph.push(entity)
@@ -191,10 +158,6 @@ export function applyRohubSyncMetadata(
   const titleIri = arpProfile ? rule('rohub.title').sourceProperty : schema('name')
   const descriptionRule = arpProfile ? rule('rohub.description') : undefined
   const keywordsRule = arpProfile ? rule('rohub.keywords') : undefined
-  const authorRule = arpProfile ? rule('rohub.author') : undefined
-  const authorNameIri = authorRule?.entityMappings?.find(mapping => mapping.targetProperty === schema('name'))?.sourceProperty
-  const authorAffiliationIri = authorRule?.entityMappings?.find(mapping => mapping.targetProperty === schema('affiliation'))?.sourceProperty
-  const authorIdentifier = authorRule?.entityMappings?.find(mapping => mapping.targetProperty === schema('identifier'))
 
   if (typeof native.title === 'string') setScalar(root, titleIri, native.title, context, mode)
   if (typeof native.description === 'string') {
@@ -208,50 +171,13 @@ export function applyRohubSyncMetadata(
       keywords, mode, 'keyword')
     else set(root, schema('keywords'), keywords, context, mode)
   }
-  if (Array.isArray(native.researchAreas)) set(root, dc('subject'), native.researchAreas.map(text).filter(Boolean), context, mode)
-  if (native.license !== undefined) setScalar(root, schema('license'), native.license ? { '@id': native.license } : null, context, mode)
-
-  if (Array.isArray(native.authors)) {
-    const linkIri = authorRule?.sourceProperty || schema('author')
-    const nameIri = authorNameIri || schema('name')
-    const byId = new Map(graph.map(entity => [entity['@id'], entity]))
-    const old = read(root, linkIri, context).filter(isObject).map(ref => byId.get(ref['@id']) || ref).filter(isObject)
-    const remote = native.authors.filter(author => text(author.name))
-    const selected: NonNullable<Native['authors']> = mode === 'complete' ? remote : mode === 'remote-additions'
-      ? [...old.map(entity => ({ name: text(read(entity, nameIri, context)[0]) })), ...remote]
-      : [...remote, ...old.map(entity => ({ name: text(read(entity, nameIri, context)[0]) }))]
-    const unique = new Map<string, (typeof selected)[number]>()
-    for (const author of selected.filter(author => author.name)) {
-      if (!unique.has(author.name.toLowerCase())) unique.set(author.name.toLowerCase(), author)
-    }
-    const used = new Set<JsonObject>()
-    const references = [...unique.values()].map(author => {
-      let entity = old.find(candidate => !used.has(candidate) &&
-        text(read(candidate, nameIri, context)[0]).toLowerCase() === author.name.toLowerCase())
-      if (!entity) { entity = { '@id': nextId(graph, 'author'), '@type': arpProfile ? 'author' : 'Person' }; graph.push(entity) }
-      used.add(entity)
-      const previous = text(read(entity, nameIri, context)[0])
-      if (!text(read(entity, schema('name'), context)[0]) ||
-        text(read(entity, schema('name'), context)[0]) === previous) {
-        setScalar(entity, schema('name'), author.name, context, 'complete')
-      }
-      set(entity, nameIri, [author.name], context, 'complete')
-      reverseLink(entity, linkIri, context, true)
-      if (author.affiliation) set(entity, authorAffiliationIri || schema('affiliation'),
-        [author.affiliation], context, 'complete')
-      if (author.email) set(entity, schema('email'), [author.email], context, 'complete')
-      if (author.orcid) {
-        if (authorIdentifier) {
-          set(entity, authorIdentifier.sourceProperty, [author.orcid], context, 'complete')
-          if (authorIdentifier.schemeProperty) set(entity, authorIdentifier.schemeProperty, ['ORCID'], context, 'complete')
-        } else set(entity, schema('identifier'), [author.orcid], context, 'complete')
-      }
-      return { '@id': entity['@id'] }
-    })
-    if (mode === 'complete') for (const entity of old.filter(candidate => !used.has(candidate))) {
-      reverseLink(entity, linkIri, context, false)
-    }
-    set(root, linkIri, references, context, 'complete')
+  // With an ARP crosswalk, repository values without an explicit reverse rule
+  // must not introduce foreign predicates into profile entities.
+  if (!arpProfile && Array.isArray(native.researchAreas)) {
+    set(root, dc('subject'), native.researchAreas.map(text).filter(Boolean), context, mode)
+  }
+  if (!arpProfile && native.license !== undefined) {
+    setScalar(root, schema('license'), native.license ? { '@id': native.license } : null, context, mode)
   }
 
   const byPath = new Map(resources.map(resource => [resource.path.replace(/^\.\//, ''), resource]))

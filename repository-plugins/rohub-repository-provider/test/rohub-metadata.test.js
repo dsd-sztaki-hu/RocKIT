@@ -23,6 +23,17 @@ it('uses keyword terms without concatenating display names and retains literal/n
   expect(result.keywords).toEqual(['Cica', 'Sziámi', 'Actual term', 'Name-only keyword', 'Literal keyword'])
 })
 
+it('deduplicates mapped Schema.org keyword values against ARP keyword terms', async () => {
+  const result = await readCrateMetadata({ '@context': {
+    '@vocab': 'https://schema.org/', arpKeyword: 'https://dataverse.org/schema/citation/keyword',
+    keywordValue: 'https://dataverse.org/schema/citation/keywordValue',
+  }, '@graph': [
+    { '@id': './', keywords: ['cica', 'kacsa'], arpKeyword: { '@id': '#kacsa' } },
+    { '@id': '#kacsa', keywordValue: 'kacsa' },
+  ] })
+  expect(result.keywords).toEqual(['cica', 'kacsa'])
+})
+
 it('prefers the Citation title over the root entity label without changing person/file names', async () => {
   const result = await readCrateMetadata({ '@context': {
     '@vocab': 'https://schema.org/', title: 'http://purl.org/dc/terms/title',
@@ -65,7 +76,14 @@ it('resolves profile aliases and linked author/description/keyword entities usin
     { '@id': '#word', keywordValue: 'Science' },
   ] })
   expect(result).toMatchObject({ title: 'Profile title', description: 'Useful description from the profile',
-    authors: [{ name: 'Zoltán', orcid: 'https://orcid.org/0000-0001-2345-678X' }], keywords: ['Science'] })
+    authors: [{ name: 'Zoltán', type: 'Person', orcid: 'https://orcid.org/0000-0001-2345-678X' }], keywords: ['Science'] })
+})
+it('projects Schema.org organisation authors for application-side reverse mapping', async () => {
+  const result = await readCrateMetadata({ '@context': { '@vocab': 'https://schema.org/' }, '@graph': [
+    { '@id': './', name: 'Title', author: { '@id': '#lab' } },
+    { '@id': '#lab', '@type': 'Organization', name: 'Research Lab' },
+  ] })
+  expect(result.authors).toEqual([{ name: 'Research Lab', type: 'Organization' }])
 })
 it('distinguishes explicit empty fields from absent fields without interpreting system creator as an author', async () => {
   const result = await readCrateMetadata({ '@context': { '@vocab': 'https://schema.org/' }, '@graph': [

@@ -22,9 +22,15 @@ async function fixture(resources) {
     } } }
   const client = {
     getResearchObject: jest.fn().mockResolvedValue({ title: 'Remote title', description: 'Remote description', research_areas: ['Physics'] }),
-    downloadCrateMetadata: jest.fn().mockResolvedValue({ '@context': 'https://schema.org', '@graph': [{ '@id': './', '@type': 'Dataset' }] }),
-    getAuthors: jest.fn().mockResolvedValue({ results: [{ identifier: 'person-a', display_name: 'Ada' }] }),
     getKeywords: jest.fn().mockResolvedValue({ results: [{ value: 'remote keyword' }] }),
+    downloadCrateMetadata: jest.fn().mockResolvedValue({
+      '@context': { '@vocab': 'https://schema.org/' },
+      '@graph': [
+        { '@id': './', '@type': 'Dataset', name: 'Remote title', description: 'Remote description',
+          author: { '@id': '#ada' }, keywords: ['remote keyword'] },
+        { '@id': '#ada', '@type': 'Person', name: 'Ada' },
+      ],
+    }),
     getLicense: jest.fn().mockResolvedValue({ url: 'https://example.org/license' }),
     listResources: jest.fn().mockResolvedValue(resources),
     downloadResource: jest.fn(async (_url, destination) => {
@@ -48,11 +54,13 @@ it('downloads remote files and returns native metadata for application-side reve
   const result = await f.operation.execute({ repository, exportTarget: { recordId: 'record-a', pid: RO }, syncMode: 'complete' }, progress)
   expect(await fs.readFile(path.join(root, 'data', 'result.txt'), 'utf8')).toBe('remote bytes')
   expect(result).toMatchObject({ remoteId: RO, downloadedFileCount: 1,
-    nativeMetadata: { title: 'Remote title', authors: [expect.objectContaining({ name: 'Ada' })], keywords: ['remote keyword'] },
+    nativeMetadata: { title: 'Remote title', keywords: ['remote keyword'] },
     rohubFileState: { files: { 'data/result.txt': { sha256: 'a'.repeat(64) } } } })
+  expect(result.nativeMetadata).not.toHaveProperty('authors')
   expect(progress.report).toHaveBeenCalledWith(expect.objectContaining({ completedSteps: 3, totalSteps: 3 }))
   expect(f.client.downloadResource).toHaveBeenCalledTimes(1)
-  expect(result.remoteCrate['@graph'][0]['@id']).toBe('./')
+  expect(f.client.downloadCrateMetadata).toHaveBeenCalledWith(RO, 'token')
+  expect(result).not.toHaveProperty('remoteCrate')
 })
 
 it('keeps existing local bytes in remote-additions mode', async () => {

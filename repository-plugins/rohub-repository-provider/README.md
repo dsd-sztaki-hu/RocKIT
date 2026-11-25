@@ -33,9 +33,6 @@ to work.
 
 Run the focused tests with `yarn test` in this directory.
 
-The ARP and Schema.org annotation export is described in
-[the crosswalk handoff](README-crosswalks.md).
-
 The repository selector checks provider-managed sign-in before accepting an
 operation. A signed-out/expired session or a failed status check displays an
 inline error and leaves the operations window open for sign-in and retry.
@@ -43,10 +40,12 @@ inline error and leaves the operations window open for sign-in and retry.
 The Export action packages the saved RO-Crate metadata and referenced workspace
 files into a ZIP and submits it to `POST /api/ros/upload/`. The ZIP contains
 the crosswalk-produced JSON-LD metadata, which ROHub imports as annotations.
-ARP crates use the `ARP - ROHub` crosswalk; Schema.org crates
-can use No crosswalk. Create also sets the native ROHub keywords from the mapped
-Schema.org keyword values so they appear in ROHub's keyword panel. Other native
-fields and access mode come from ROHub's ZIP import.
+ARP crates use the `ARP - ROHub` crosswalk; Schema.org crates can use No
+crosswalk. Before upload, the export form prefills the mapped title and
+description and requires a valid ROHub research area. The user also selects the
+new Research Object's visibility (`Public`, `Private`, or `Open`) before upload.
+RocKIT applies the reviewed title, description, research areas, access mode and optional editors after the
+ZIP import, and sets native keywords from the mapped Schema.org values.
 If local file identifiers differ from archive paths, identifiers and references
 are rewritten in the packaged copy only. The workspace metadata is not changed.
 Empty Dataset folders and an existing RO-Crate preview are included.
@@ -82,12 +81,12 @@ external-file import.
 Update is local -> the existing remote RO. It keeps the RO ID and does not
 write remote metadata or payloads into the local workspace. Update requires a
 confirmed RO UUID, not an import-job ID. Sync reads the linked RO's native title,
-description, research areas, authors, keywords, licence, and internal resources.
-It downloads internal resource bytes and passes ROHub's generated crate and
-native metadata to the application. The application localizes remote entity IDs,
-projects supported native fields into the generated crate using the selected
-crosswalk, then applies the same three-mode crate merge used by Zenodo and
-Dataverse. Complete uses the projected remote graph; Remote additions keeps
+description, research areas, keywords, licence, and internal resources. Author
+mapping is intentionally export-only: Sync never creates, removes, or modifies
+local author entities. It downloads internal resource bytes and projects only
+supported values onto the existing local graph; ROHub's generated graph is
+never merged into the local crate. Complete applies the supported remote values;
+Remote additions keeps
 shared local entities and existing file bytes; Local additions keeps shared
 remote entities and local-only entities. Complete Sync removes absent file
 entities from crate metadata while retaining their workspace bytes for recovery.

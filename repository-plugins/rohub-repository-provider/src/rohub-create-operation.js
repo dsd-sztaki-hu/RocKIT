@@ -5,7 +5,8 @@ const { RohubApiError, normalizeApiBaseUrl, rohubPortalUrl } = require('./rohub-
 const { RohubLinkOperation } = require('./rohub-link-operation')
 const { createRohubZip } = require('./rohub-zip-package')
 const { captureFileState } = require('./rohub-file-state')
-const { keywordsFromApi, sameSet } = require('./rohub-metadata')
+const { meaningful, keywordsFromApi, sameSet } = require('./rohub-metadata')
+const { prepareRohubExport, verifyRohubExport } = require('./rohub-export-options')
 
 const METADATA_FILE = 'ro-crate-metadata.json'
 
@@ -32,6 +33,15 @@ class RohubCreateOperation extends RohubLinkOperation {
     const crate = this.parseCrate(await this.readFile(metadataUri, `Could not read ${METADATA_FILE}.`))
     const annotationBody = this.object(input?.annotationBody)
     if (!annotationBody) throw new Error('ROHub export requires crosswalk-produced JSON-LD metadata.')
+    const annotationMetadata = this.annotationCore(annotationBody)
+    const client = this.clientFactory(repository)
+    const token = () => this.authentication.accessToken(input)
+    const nativeDetails = await prepareRohubExport({
+      vscode: this.vscode, client, token, metadata: annotationMetadata,
+      accessMode: input?.accessMode,
+      researchAreas: input?.researchAreas,
+    })
+    if (!nativeDetails) return { cancelled: true }
     progress.report({ message: 'Preparing RO-Crate ZIP for ROHub...', completedSteps: 0, totalSteps: 3 })
     const files = await this.collectFiles(rootUri, crate)
     const preview = this.vscode.Uri.joinPath(rootUri, 'ro-crate-preview.html')
@@ -44,8 +54,6 @@ class RohubCreateOperation extends RohubLinkOperation {
     const directories = this.graph(crate).filter(entity => this.hasType(entity, 'Dataset'))
       .map(entity => this.relativePath(entity['@id'])).filter(Boolean)
     await this.readExportLog(this.vscode.Uri.joinPath(rootUri, '.rockit', 'export-log.json'))
-    const client = this.clientFactory(repository)
-    const token = () => this.authentication.accessToken(input)
     const titles = this.importTitles(crate)
     if (!titles.length) throw new Error('ROHub export requires a root dataset title for import discovery.')
     let archive
@@ -96,6 +104,22 @@ class RohubCreateOperation extends RohubLinkOperation {
       }
       entry.remoteState = 'verifying-metadata'
       await persist('cancelled')
+      const storedCore = await client.getResearchObject(entry.pid, await token())
+      const editors = (storedCore.editors || []).map(value => typeof value === 'string' ? value : value.username)
+      const detailsChanged = storedCore.title !== nativeDetails.title ||
+        storedCore.description !== nativeDetails.description ||
+        !sameSet(storedCore.research_areas || [], nativeDetails.research_areas) ||
+        storedCore.access_mode !== nativeDetails.access_mode ||
+        (nativeDetails.editors && !sameSet(editors, nativeDetails.editors))
+      if (detailsChanged) {
+        progress.report({ message: 'Setting ROHub details...', completedSteps: 2, totalSteps: 3 })
+        await client.updateResearchObject(entry.pid, nativeDetails, await token())
+      }
+      const verifiedCore = detailsChanged
+        ? await client.getResearchObject(entry.pid, await token())
+        : storedCore
+      verifyRohubExport(verifiedCore, nativeDetails)
+      entry.datasetName = nativeDetails.title
       const keywords = this.annotationKeywords(annotationBody)
       if (keywords.length) {
         progress.report({ message: 'Setting ROHub keywords...', completedSteps: 2, totalSteps: 3 })
@@ -133,6 +157,16 @@ class RohubCreateOperation extends RohubLinkOperation {
     const root = this.graph(body).find(entity => entity['@id'] === './')
     const values = [root?.['https://schema.org/keywords'], root?.['http://schema.org/keywords'], root?.keywords].flat(2)
     return [...new Set(values.map(value => this.text(value)).filter(Boolean))]
+  }
+
+  annotationCore(body) {
+    const root = this.graph(body).find(entity => entity['@id'] === './')
+    const first = keys => keys.flatMap(key => [root?.[key]].flat()).map(value => this.text(value)).find(meaningful)
+    return {
+      title: first(['https://schema.org/name', 'http://schema.org/name', 'name',
+        'http://purl.org/dc/terms/title', 'title']),
+      description: first(['https://schema.org/description', 'http://schema.org/description', 'description']),
+    }
   }
 
   async captureResearchObjects(client, token) {

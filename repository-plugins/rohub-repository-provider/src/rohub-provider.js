@@ -20,6 +20,7 @@ const AUTHENTICATE_COMMAND = 'rockit.rohub.authenticate'
 const AUTHENTICATION_STATUS_COMMAND = 'rockit.rohub.authenticationStatus'
 const DISCONNECT_COMMAND = 'rockit.rohub.disconnect'
 const CREATE_COMMAND = 'rockit.rohub.create'
+const CREATE_OPTIONS_COMMAND = 'rockit.rohub.createOptions'
 const UPDATE_COMMAND = 'rockit.rohub.update'
 const SYNC_COMMAND = 'rockit.rohub.sync'
 const DELETE_COMMAND = 'rockit.rohub.delete'
@@ -72,6 +73,27 @@ async function activateRohubProvider(vscode, context, overrides = {}) {
         cancellable: false,
       }, progress => createOperation.execute(input, progress)),
     ),
+    vscode.commands.registerCommand(CREATE_OPTIONS_COMMAND, async input => {
+      const repository = input?.repository
+      if (!repository) throw new Error('ROHub create options require a repository.')
+      const token = await authentication.accessToken(input)
+      const areas = await clientFactory(repository).listResearchAreas(token)
+      const names = [...new Set(areas.map(area => area?.name).filter(Boolean))].sort()
+      if (!names.length) throw new Error('ROHub returned no research areas.')
+      return { fields: [
+        {
+          id: 'accessMode', label: 'Visibility', type: 'select', required: true, defaultValue: 'PUBLIC',
+          description: 'Choose the ROHub access mode for the new Research Object.',
+          options: ['PUBLIC', 'PRIVATE', 'OPEN'].map(value => ({
+            value, label: value.charAt(0) + value.slice(1).toLowerCase(),
+          })),
+        },
+        {
+          id: 'researchAreas', label: 'Research areas', type: 'multiselect', required: true,
+          searchable: true, options: names.map(name => ({ value: name, label: name })),
+        },
+      ] }
+    }),
     vscode.commands.registerCommand(AUTHENTICATE_COMMAND, input =>
       authentication.authenticate(input),
     ),
@@ -111,6 +133,7 @@ async function activateRohubProvider(vscode, context, overrides = {}) {
       authenticate: AUTHENTICATE_COMMAND,
       authenticationStatus: AUTHENTICATION_STATUS_COMMAND,
       disconnect: DISCONNECT_COMMAND,
+      createOptions: CREATE_OPTIONS_COMMAND,
       create: CREATE_COMMAND,
       update: UPDATE_COMMAND,
       sync: SYNC_COMMAND,
@@ -135,6 +158,7 @@ async function deactivateRohubProvider(vscode) {
 
 module.exports = {
   CREATE_COMMAND,
+  CREATE_OPTIONS_COMMAND,
   UPDATE_COMMAND,
   SYNC_COMMAND,
   DELETE_COMMAND,

@@ -71,6 +71,7 @@ export type RepositoryOperation =
   | 'disconnect'
   | 'detect'
   | 'import'
+  | 'createOptions'
   | 'create'
   | 'update'
   | 'sync'
@@ -236,6 +237,7 @@ export class RepositoryProviderRegistry {
       'disconnect',
       'detect',
       'import',
+      'createOptions',
       'create',
       'update',
       'sync',

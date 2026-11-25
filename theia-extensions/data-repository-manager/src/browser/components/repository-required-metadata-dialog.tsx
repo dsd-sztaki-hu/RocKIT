@@ -122,7 +122,7 @@ export class RepositoryRequiredMetadataDialog extends AbstractDialog<
                   this.setValue(field.id, event.target.value)}
               />}
       </label>
-      {field.description ? <p className='native-dv-metadata__description'>
+      {field.description ? <p className='native-dv-metadata__description native-dv-metadata__field-description'>
         {field.description}
       </p> : undefined}
     </React.Fragment>

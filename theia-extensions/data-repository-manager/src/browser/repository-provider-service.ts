@@ -29,7 +29,7 @@ import {
   serializeExportLogEntries,
 } from './services/export-log'
 import { buildRohubAnnotation } from './services/rohub-crosswalk'
-import { applyRohubSyncMetadata, localizeRohubCrate } from './services/rohub-sync-crosswalk'
+import { applyRohubSyncMetadata } from './services/rohub-sync-crosswalk'
 
 type JsonObject = Record<string, unknown>
 
@@ -195,7 +195,6 @@ export class RepositoryProviderService {
   ): Promise<JsonObject> {
     const metadataUri = this.workspaceMetadataUri()
     const local = await this.readCrate(metadataUri)
-    const remoteCrate = this.requireObject(result.remoteCrate, 'ROHub generated RO-Crate')
     const native = this.requireObject(result.nativeMetadata, 'ROHub native metadata')
     const resources = result.resources
     if (!Array.isArray(resources)) throw new Error('ROHub returned an invalid resource list for Sync.')
@@ -211,9 +210,17 @@ export class RepositoryProviderService {
       entry.pid === result.remoteId)
     if (!previous) throw new Error('The selected ROHub export is missing from the local export log.')
     const crosswalk = crosswalkId ? await this.crosswalkRegistryService.read(crosswalkId) : undefined
-    const localizedRemote = localizeRohubCrate(remoteCrate, resources, String(result.remoteId))
-    const mappedRemote = applyRohubSyncMetadata(localizedRemote, native, resources, 'complete', crosswalk)
-    const synced = mergeRoCratesForSync(local, mappedRemote, mode as RepositorySyncMode)
+    // ROHub generates a repository-native graph with its own IDs, types and
+    // predicates. It is not a round-trip representation of the uploaded crate.
+    // Project only supported native values onto the existing local graph so
+    // local entity identity and profile structure remain authoritative.
+    const synced = applyRohubSyncMetadata(
+      local,
+      native,
+      resources,
+      mode as RepositorySyncMode,
+      crosswalk,
+    )
     await this.writeCrate(metadataUri, synced)
     const root = Array.isArray(synced['@graph'])
       ? synced['@graph'].find(entity => this.requireObject(entity, 'RO-Crate entity')['@id'] === './') as JsonObject | undefined

@@ -292,8 +292,16 @@ describe('RepositoryProviderService', () => {
     registry.register({ id: 'rohub', displayName: 'ROHub', extensionId: 'SZTAKI-DSD.rohub-repository-provider',
       protocolVersion: '1.0', operations: { sync: 'rockit.rohub.sync' } })
     const repository = { id: 'rohub-connection', title: 'ROHub', baseUrl: 'https://api.rohub.org', providerId: 'rohub' }
-    const crate = { '@context': ['https://w3id.org/ro/crate/1.1/context', { title: 'http://purl.org/dc/terms/title' }],
-      '@graph': [{ '@id': './', '@type': 'Dataset', title: 'Local title' }] }
+    const crate = { '@context': ['https://w3id.org/ro/crate/1.1/context', {
+      title: 'http://purl.org/dc/terms/title',
+      author: 'http://purl.org/dc/terms/creator',
+      authorName: 'https://dataverse.org/schema/citation/authorName',
+      agentIdentifier: 'http://purl.org/spar/datacite/AgentIdentifier',
+    }], '@graph': [
+      { '@id': './', '@type': 'Dataset', title: 'Local title', author: { '@id': '#author-1' } },
+      { '@id': '#author-1', '@type': 'Person', authorName: 'Old name',
+        agentIdentifier: 'https://orcid.org/0000-0001-2345-6789', localOnly: 'preserve me' },
+    ] }
     const log = [{ recordId: 'record-a', pid: '11111111-1111-4111-8111-111111111111',
       target: 'https://w3id.org/ro-id/11111111-1111-4111-8111-111111111111', repository: 'https://api.rohub.org',
       repositoryId: repository.id, syncType: 'create', status: 'success',
@@ -306,8 +314,15 @@ describe('RepositoryProviderService', () => {
       writeFile: jest.fn(async (uri: URI, content: { toString: () => string }) => { files.set(uri.toString(), content.toString()) }) }
     const executeCommand = jest.fn().mockResolvedValue({
       remoteId: log[0].pid, recordId: 'record-a', landingPage: log[0].target, metadataSource: 'complete',
-      nativeMetadata: { title: 'Remote title', keywords: [], authors: [], researchAreas: [] },
-      remoteCrate: { '@context': crate['@context'], '@graph': [{ '@id': './', '@type': 'Dataset', title: 'Remote crate title' }] },
+      nativeMetadata: { title: 'Remote title', keywords: [], researchAreas: ['Physics'],
+        authors: [{ name: 'New name', orcid: '0000-0001-2345-6789', email: 'remote@example.org' }] },
+      remoteCrate: { '@context': 'https://w3id.org/ro/crate/1.2/context', '@graph': [
+        { '@id': 'https://w3id.org/ro-id/example',
+          '@type': ['Dataset', 'http://purl.org/wf4ever/ro#ResearchObject'], title: 'Generated title' },
+        { '@id': 'http://w3id.org/ro-id/rohub/model#global-person',
+          '@type': ['http://purl.org/dc/terms/creator', 'https://schema.org/Person'],
+          'https://dataverse.org/schema/citation/authorName': 'Generated person' },
+      ] },
       resources: [], rohubFileState: { version: 2, files: {} }, downloadedFileCount: 0,
     })
     const service = new RepositoryProviderService(registry,
@@ -317,7 +332,18 @@ describe('RepositoryProviderService', () => {
       { tryGetRoots: () => [{ resource: new URI('file:///workspace') }] } as unknown as WorkspaceService)
 
     await service.executeForRepository(repository, 'sync', { repository, crosswalkId: 'arp-rohub' })
-    expect(JSON.parse(files.get('file:///workspace/ro-crate-metadata.json') || '{}')['@graph'][0].title).toBe('Remote title')
+    const syncedCrate = JSON.parse(files.get('file:///workspace/ro-crate-metadata.json') || '{}')
+    expect(syncedCrate['@graph'][0]).toMatchObject({
+      '@id': './', '@type': 'Dataset', title: 'Remote title', author: { '@id': '#author-1' },
+    })
+    expect(syncedCrate['@graph'][0]['http://purl.org/dc/terms/subject']).toBeUndefined()
+    expect(syncedCrate['@graph'][1]).toMatchObject({
+      '@id': '#author-1', '@type': 'Person', authorName: 'Old name', localOnly: 'preserve me',
+    })
+    expect(syncedCrate['@graph'][1]['https://schema.org/email']).toBeUndefined()
+    expect(syncedCrate['@graph']).toHaveLength(2)
+    expect(JSON.stringify(syncedCrate)).not.toContain('rohub/model#global-person')
+    expect(JSON.stringify(syncedCrate)).not.toContain('wf4ever')
     expect(JSON.parse(files.get('file:///workspace/.rockit/export-log.json') || '[]')[0]).toMatchObject({
       recordId: 'record-a', syncType: 'sync', status: 'success',
       rohubFileState: { version: 2, files: {} },

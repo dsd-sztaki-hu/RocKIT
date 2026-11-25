@@ -2,7 +2,7 @@
 const fs = require('node:fs/promises')
 const path = require('node:path')
 const { RohubCreateOperation } = require('./rohub-create-operation')
-const { authorsFromApi, keywordsFromApi } = require('./rohub-metadata')
+const { readCrateMetadata, meaningful, keywordsFromApi } = require('./rohub-metadata')
 const { hashFile } = require('./rohub-file-state')
 
 const GENERATED = new Set(['ro-crate-metadata.json', 'ro-crate-preview.html'])
@@ -31,9 +31,13 @@ class RohubSyncOperation extends RohubCreateOperation {
     const token = () => this.authentication.accessToken(input)
     progress.report({ message: 'Reading ROHub metadata...', completedSteps: 0, totalSteps: 3 })
     const ro = await client.getResearchObject(id, await token())
-    const remoteCrate = this.parseCrate(await client.downloadCrateMetadata(id, await token()), 'ROHub returned invalid RO-Crate metadata.')
-    const authors = authorsFromApi(await client.getAuthors(id, await token()))
     const keywords = keywordsFromApi(await client.getKeywords(id, await token()))
+    // The ZIP-imported Schema.org graph can contain authors (including
+    // organisations), descriptions and keywords that ROHub's narrower native
+    // endpoints do not expose. Project those supported values instead of
+    // returning or merging the repository-generated graph itself.
+    const generated = await readCrateMetadata(
+      await client.downloadCrateMetadata(id, await token()), { includeAuthors: false })
     const license = await client.getLicense(id, await token())
     const resources = await client.listResources(id, await token())
     const paths = new Set()
@@ -94,9 +98,11 @@ class RohubSyncOperation extends RohubCreateOperation {
       }
       progress.report({ message: 'ROHub resources downloaded; updating local metadata...', completedSteps: 3, totalSteps: 3 })
       return { providerId: 'rohub', remoteId: id, landingPage: entry.target,
-        recordId: entry.recordId, mappingFile: entry.mappingFile, remoteCrate,
-        nativeMetadata: { title: ro.title, description: ro.description,
-          researchAreas: ro.research_areas || [], authors, keywords,
+        recordId: entry.recordId, mappingFile: entry.mappingFile,
+        nativeMetadata: { title: ro.title,
+          description: meaningful(ro.description) ? ro.description : generated.description,
+          researchAreas: ro.research_areas || [],
+          keywords: generated.keywords !== undefined ? generated.keywords : keywords,
           license: license?.url || license?.identifier || null },
         resources: files.map(({ path, identifier, sharedLink, title, description }) =>
           ({ path, identifier, sharedLink, title, description })),

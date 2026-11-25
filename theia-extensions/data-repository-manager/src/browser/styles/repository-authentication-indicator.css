@@ -28,7 +28,6 @@ button.repository-authentication-indicator:focus-visible {
 }
 
 button.repository-authentication-indicator {
-    margin-inline-start: 3px;
     padding: 3px;
     border-radius: 4px;
 }
