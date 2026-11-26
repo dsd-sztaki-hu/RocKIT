@@ -60,7 +60,7 @@ class ZenodoSyncOperation extends ZenodoCreateOperation {
     await this.appendSyncLog(rootUri, { ...logEntry, status: 'cancelled' })
 
     try {
-      progress.report({ message: 'Loading Zenodo deposition...' })
+      progress.report({ messageKey: 'loadingZenodoDeposition', message: 'Loading Zenodo deposition...' })
       const deposition = await client.getDeposition(exportTarget.pid)
       const depositionId = this.depositionId(deposition) || String(exportTarget.pid)
       const metadata = await this.syncMetadata(client, deposition, depositionId)
@@ -122,7 +122,7 @@ class ZenodoSyncOperation extends ZenodoCreateOperation {
       }
 
       for (const item of plan) {
-        progress.report({ message: `Downloading ${item.localPath}...` })
+        progress.report({ messageKey: 'downloadingItem', message: 'Downloading {0}...', messageArgs: [item.localPath] })
         await this.ensureParentFolders(rootUri, item.localPath)
         await this.vscode.workspace.fs.writeFile(
           item.targetUri,
@@ -138,11 +138,11 @@ class ZenodoSyncOperation extends ZenodoCreateOperation {
         )
       }
 
-      progress.report({ message: `Merging ${METADATA_FILE}...` })
+      progress.report({ messageKey: 'mergingItem', message: 'Merging {0}...', messageArgs: [METADATA_FILE] })
       const localizedRemote = this.rewriteIds(remoteCrate, this.invertMapping(mapping))
       const localizedLocal = this.rewriteIds(localCrate, relocatedIds)
       await this.writeJson(mappingUri, this.compactMapping(mapping))
-      progress.report({ message: 'Zenodo download complete; applying metadata in RocKIT...' })
+      progress.report({ messageKey: 'zenodoDownloadComplete', message: 'Zenodo download complete; applying metadata in RocKIT...' })
 
       return {
         providerId: 'zenodo',

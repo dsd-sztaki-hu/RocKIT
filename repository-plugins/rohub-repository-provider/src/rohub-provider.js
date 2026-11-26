@@ -82,14 +82,25 @@ async function activateRohubProvider(vscode, context, overrides = {}) {
       if (!names.length) throw new Error('ROHub returned no research areas.')
       return { fields: [
         {
-          id: 'accessMode', label: 'Visibility', type: 'select', required: true, defaultValue: 'PUBLIC',
-          description: 'Choose the ROHub access mode for the new Research Object.',
+          id: 'accessMode',
+          label: { key: 'rockit/dataRepository/visibility', defaultValue: 'Visibility' },
+          type: 'select', required: true, defaultValue: 'PUBLIC',
+          description: {
+            key: 'rockit/dataRepository/rohubVisibilityHelp',
+            defaultValue: 'Choose the ROHub access mode for the new Research Object.',
+          },
           options: ['PUBLIC', 'PRIVATE', 'OPEN'].map(value => ({
-            value, label: value.charAt(0) + value.slice(1).toLowerCase(),
+            value,
+            label: {
+              key: `rockit/dataRepository/visibility${value.charAt(0) + value.slice(1).toLowerCase()}`,
+              defaultValue: value.charAt(0) + value.slice(1).toLowerCase(),
+            },
           })),
         },
         {
-          id: 'researchAreas', label: 'Research areas', type: 'multiselect', required: true,
+          id: 'researchAreas',
+          label: { key: 'rockit/dataRepository/researchAreas', defaultValue: 'Research areas' },
+          type: 'multiselect', required: true,
           searchable: true, options: names.map(name => ({ value: name, label: name })),
         },
       ] }
@@ -144,8 +155,11 @@ async function activateRohubProvider(vscode, context, overrides = {}) {
     },
     connection: {
       authentication: 'provider',
-      authenticationLabel: 'ROHub account',
-      authenticationDescription: 'Sign in with your ROHub email or username. RocKIT stores the resulting Keycloak tokens securely.',
+      authenticationLabel: { key: 'rockit/dataRepository/rohubAccount', defaultValue: 'ROHub account' },
+      authenticationDescription: {
+        key: 'rockit/dataRepository/rohubAuthenticationDescription',
+        defaultValue: 'Sign in with your ROHub email or username. RocKIT stores the resulting Keycloak tokens securely.',
+      },
     },
   })
 }

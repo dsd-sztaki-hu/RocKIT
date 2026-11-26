@@ -25,14 +25,14 @@ class DataverseImportOperation extends DataverseCreateOperation {
     if (!parentUri) return { providerId: 'dataverse', cancelled: true }
 
     const client = this.clientFactory(repository)
-    progress.report({ message: 'Loading Dataverse dataset metadata...' })
+    progress.report({ messageKey: 'loadingDataverseMetadata', message: 'Loading Dataverse dataset metadata...' })
     const version = await this.loadDatasetVersion(client, persistentId)
     const datasetVersionData = this.object(version.payload?.data)
     if (!datasetVersionData) {
       throw new Error('The Dataverse dataset response did not contain dataset data.')
     }
 
-    progress.report({ message: 'Downloading Dataverse dataset archive...' })
+    progress.report({ messageKey: 'downloadingDataverseArchive', message: 'Downloading Dataverse dataset archive...' })
     const archive = await client.downloadDatasetZip(persistentId)
     this.requireSuccess(archive, 'Dataverse dataset ZIP download')
     if (!(archive.bytes instanceof Uint8Array)) {

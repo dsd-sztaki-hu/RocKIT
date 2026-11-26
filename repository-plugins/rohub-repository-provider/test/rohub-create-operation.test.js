@@ -176,8 +176,8 @@ it('retries a temporary 504 while the ZIP import job is pending', async () => {
   expect(f.client.getJob).toHaveBeenCalledTimes(3)
   expect(progress.report).toHaveBeenCalledWith(expect.objectContaining({ message: expect.stringContaining('temporarily unavailable') }))
   expect(progress.report.mock.calls.map(([update]) => update)).toEqual(expect.arrayContaining([
-    expect.objectContaining({ message: expect.stringContaining('ZIP import (pending)'), completedSteps: 2, totalSteps: 3 }),
-    expect.objectContaining({ message: expect.stringContaining('temporarily unavailable'), completedSteps: 2, totalSteps: 3 }),
+    expect.objectContaining({ messageKey: 'waitingRohubImport', messageArgs: ['pending'], completedSteps: 2, totalSteps: 3 }),
+    expect.objectContaining({ messageKey: 'rohubJobRetry', completedSteps: 2, totalSteps: 3 }),
   ]))
   expect(progress.report.mock.calls.every(([update]) =>
     Number.isFinite(update.completedSteps) && update.totalSteps === 3)).toBe(true)

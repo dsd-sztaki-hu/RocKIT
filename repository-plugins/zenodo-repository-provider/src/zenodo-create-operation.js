@@ -27,7 +27,7 @@ class ZenodoCreateOperation {
     }
 
     const rootUri = this.workspaceRoot()
-    progress.report({ message: 'Reading and validating RO-Crate metadata...' })
+    progress.report({ messageKey: 'readingAndValidatingMetadata', message: 'Reading and validating RO-Crate metadata...' })
     const crateBytes = await this.readFile(
       this.vscode.Uri.joinPath(rootUri, METADATA_FILE),
       `The workspace does not contain ${METADATA_FILE}.`,
@@ -38,7 +38,7 @@ class ZenodoCreateOperation {
     const upload = await this.uploadPackage.prepare(rootUri, crate)
     const uploadFiles = upload.files
 
-    progress.report({ message: 'Creating Zenodo draft deposition...' })
+    progress.report({ messageKey: 'creatingZenodoDraft', message: 'Creating Zenodo draft deposition...' })
     const deposition = await client.createDeposition()
     const depositionId = this.depositionId(deposition)
     const bucketUrl = this.link(deposition, 'bucket')
@@ -50,19 +50,19 @@ class ZenodoCreateOperation {
 
     const mapping = {}
     for (const file of uploadFiles) {
-      progress.report({ message: `Uploading ${file.filename}...` })
+      progress.report({ messageKey: 'uploadingItem', message: 'Uploading {0}...', messageArgs: [file.filename] })
       const response = await client.uploadFile(bucketUrl, file.filename, file.content)
       mapping[file.localFileId || file.entityId] = this.uploadedFileId(response) ?? ''
     }
 
-    progress.report({ message: 'Uploading Zenodo metadata...' })
+    progress.report({ messageKey: 'uploadingZenodoMetadata', message: 'Uploading Zenodo metadata...' })
     await client.updateDepositionMetadata(
       depositionId,
       metadata,
       this.link(deposition, 'self'),
     )
 
-    progress.report({ message: 'Writing local export state...' })
+    progress.report({ messageKey: 'writingLocalExportState', message: 'Writing local export state...' })
     const target =
       this.link(deposition, 'html') ||
       this.link(deposition, 'latest_draft_html') ||
@@ -79,7 +79,7 @@ class ZenodoCreateOperation {
       crosswalkId: input?.crosswalkId,
     })
 
-    progress.report({ message: 'Zenodo export complete.' })
+    progress.report({ messageKey: 'zenodoExportComplete', message: 'Zenodo export complete.' })
     return {
       providerId: 'zenodo',
       remoteId: depositionId,

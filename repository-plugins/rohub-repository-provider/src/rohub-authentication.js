@@ -46,20 +46,22 @@ class RohubAuthenticationService {
       PROMPT_CREDENTIALS_COMMAND,
       {
         kind: 'credentials',
-        title: 'Sign in to ROHub',
-        description:
-          'Enter the credentials for your ROHub account. Your password is used only for this sign-in request and is not stored by RocKIT.',
-        acceptLabel: 'Sign in',
+        title: { key: 'rockit/dataRepository/signInToRohub', defaultValue: 'Sign in to ROHub' },
+        description: {
+          key: 'rockit/dataRepository/rohubCredentialsDescription',
+          defaultValue: 'Enter the credentials for your ROHub account. Your password is used only for this sign-in request and is not stored by RocKIT.',
+        },
+        acceptLabel: { key: 'rockit/dataRepository/signIn', defaultValue: 'Sign in' },
         fields: [
           {
             id: 'username',
-            label: 'Email or username',
+            label: { key: 'rockit/dataRepository/emailOrUsername', defaultValue: 'Email or username' },
             type: 'text',
             required: true,
           },
           {
             id: 'password',
-            label: 'Password',
+            label: { key: 'rockit/dataRepository/password', defaultValue: 'Password' },
             type: 'password',
             required: true,
           },

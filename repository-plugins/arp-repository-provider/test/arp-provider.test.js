@@ -86,10 +86,13 @@ describe('ARP provider command boundary', () => {
       },
       importInput: {
         kind: 'url',
-        title: 'Import ARP Dataset',
-        description: 'Enter an ARP dataset persistent ID or dataset URL to import.',
+        title: { key: 'rockit/dataRepository/importArpDataset', defaultValue: 'Import ARP Dataset' },
+        description: {
+          key: 'rockit/dataRepository/importArpDatasetDescription',
+          defaultValue: 'Enter an ARP dataset persistent ID or dataset URL to import.',
+        },
         placeholder: 'https://repo.researchdata.hu/dataset.xhtml?persistentId=hdl:...',
-        fieldLabel: 'Dataset PID or URL',
+        fieldLabel: { key: 'rockit/dataRepository/datasetPidOrUrl', defaultValue: 'Dataset PID or URL' },
       },
       connection: { authentication: 'apiKey', requiresApiKey: true },
     }])

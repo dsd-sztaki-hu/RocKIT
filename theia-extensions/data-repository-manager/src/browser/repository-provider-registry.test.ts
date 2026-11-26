@@ -5,10 +5,12 @@
 // ******************************************************************************************
 
 import {
+  localizeRepositoryText,
   RepositoryProviderRegistration,
   RepositoryProviderRegistry,
   ROCKIT_REPOSITORY_PROVIDER_PROTOCOL_VERSION,
 } from './repository-provider-registry'
+import { nls } from '@theia/core/lib/common/nls'
 
 const testProvider = (): RepositoryProviderRegistration => ({
   id: 'test-repository',
@@ -21,6 +23,21 @@ const testProvider = (): RepositoryProviderRegistration => ({
 })
 
 describe('RepositoryProviderRegistry', () => {
+  it('resolves provider localization keys through RocKIT NLS with arguments', () => {
+    const localize = jest.spyOn(nls, 'localize').mockImplementation(
+      (key, fallback, ...args) => `${key}|${fallback}|${args.join(',')}`,
+    )
+    try {
+      expect(localizeRepositoryText({
+        key: 'rockit/dataRepository/example',
+        defaultValue: 'Uploading {0}...',
+        args: ['file.txt'],
+      })).toBe('rockit/dataRepository/example|Uploading {0}...|file.txt')
+    } finally {
+      localize.mockRestore()
+    }
+  })
+
   it('registers and lists a provider without exposing mutable internal state', () => {
     const registry = new RepositoryProviderRegistry()
     const provider = testProvider()

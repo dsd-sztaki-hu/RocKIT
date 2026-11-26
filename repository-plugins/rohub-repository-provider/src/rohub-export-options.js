@@ -12,15 +12,26 @@ async function prepareRohubExport({ vscode, client, token, metadata, accessMode,
     throw new Error('Select at least one valid ROHub research area. Export has not started.')
   }
   const values = await vscode.commands.executeCommand('rockit.repositories.promptRequiredMetadata', {
-    kind: 'form', title: 'Export to ROHub', acceptLabel: 'Export',
-    description: 'Review the Research Object details before uploading. These fields configure ROHub; your local RO-Crate stays unchanged. The signed-in account remains the owner.',
+    kind: 'form',
+    title: { key: 'rockit/dataRepository/exportToRohub', defaultValue: 'Export to ROHub' },
+    acceptLabel: { key: 'rockit/dataRepository/export', defaultValue: 'Export' },
+    description: {
+      key: 'rockit/dataRepository/rohubExportDescription',
+      defaultValue: 'Review the Research Object details before uploading. These fields configure ROHub; your local RO-Crate stays unchanged. The signed-in account remains the owner.',
+    },
     fields: [
-      { id: 'title', label: 'Title', type: 'text', required: true, defaultValue: metadata.title || '' },
-      { id: 'description', label: 'Description', type: 'textarea', required: true,
+      { id: 'title', label: { key: 'rockit/dataRepository/metadataTitle', defaultValue: 'Title' }, type: 'text', required: true, defaultValue: metadata.title || '' },
+      { id: 'description', label: { key: 'rockit/dataRepository/description', defaultValue: 'Description' }, type: 'textarea', required: true,
         defaultValue: meaningful(metadata.description) ? metadata.description : '',
-        description: 'Enter a meaningful description. ROHub requires this separately from the annotations imported from your crate.' },
-      { id: 'editors', label: 'Editors (optional)', type: 'text',
-        description: 'Enter existing ROHub usernames, separated by commas. Editors can modify this Research Object. Leave empty to keep the imported permissions.' },
+        description: {
+          key: 'rockit/dataRepository/rohubDescriptionHelp',
+          defaultValue: 'Enter a meaningful description. ROHub requires this separately from the annotations imported from your crate.',
+        } },
+      { id: 'editors', label: { key: 'rockit/dataRepository/rohubEditors', defaultValue: 'Editors (optional)' }, type: 'text',
+        description: {
+          key: 'rockit/dataRepository/rohubEditorsHelp',
+          defaultValue: 'Enter existing ROHub usernames, separated by commas. Editors can modify this Research Object. Leave empty to keep the imported permissions.',
+        } },
     ],
   })
   if (!values) return undefined

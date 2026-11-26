@@ -124,7 +124,7 @@ class RohubMetadataUpdate {
   async apply(progress) {
     let count = 0
     const p = this.plan
-    if (p.coreChanged) { progress.report({ message: 'Updating ROHub title, description and research areas...' }); await this.client.updateResearchObject(this.id, p.core, await this.token()); count++ }
+    if (p.coreChanged) { progress.report({ messageKey: 'updatingRohubCore', message: 'Updating ROHub title, description and research areas...' }); await this.client.updateResearchObject(this.id, p.core, await this.token()); count++ }
     if (p.coreChanged) {
       const stored = await this.client.getResearchObject(this.id, await this.token())
       if (stored.title !== p.core.title || stored.description !== p.core.description || !sameSet(stored.research_areas || [], p.core.research_areas)) {
@@ -132,18 +132,18 @@ class RohubMetadataUpdate {
       }
     }
     if (p.authorsChanged) {
-      progress.report({ message: 'Updating ROHub authors...' })
+      progress.report({ messageKey: 'updatingRohubAuthors', message: 'Updating ROHub authors...' })
       const ids = p.people.map(v => v.user.identifier)
       if (new Set(ids).size !== ids.length) throw new Error('Multiple local authors resolve to the same ROHub person.')
       await this.client.setAuthors(this.id, ids, await this.token()); count++
     }
-    if (p.keywordsChanged) { progress.report({ message: 'Updating ROHub keywords...' }); await this.client.setKeywords(this.id, p.keywords, await this.token()); count++ }
-    if (p.licenseChanged) { progress.report({ message: 'Updating ROHub licence...' }); await this.client.setLicense(this.id, p.license?.identifier, await this.token()); count++ }
+    if (p.keywordsChanged) { progress.report({ messageKey: 'updatingRohubKeywords', message: 'Updating ROHub keywords...' }); await this.client.setKeywords(this.id, p.keywords, await this.token()); count++ }
+    if (p.licenseChanged) { progress.report({ messageKey: 'updatingRohubLicence', message: 'Updating ROHub licence...' }); await this.client.setLicense(this.id, p.license?.identifier, await this.token()); count++ }
     return count
   }
   async verify(progress, changed) {
     const p = this.plan
-    progress.report({ message: 'Verifying ROHub metadata and generated RO-Crate...' })
+    progress.report({ messageKey: 'verifyingRohubMetadata', message: 'Verifying ROHub metadata and generated RO-Crate...' })
     let mismatch
     for (let attempt = 0; attempt < 3; attempt++) {
       mismatch = []

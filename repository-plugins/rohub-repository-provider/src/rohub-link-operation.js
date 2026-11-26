@@ -47,7 +47,7 @@ class RohubLinkOperation {
       this.vscode.Uri.joinPath(rootUri, METADATA_FILE),
       `The workspace does not contain ${METADATA_FILE}.`,
     ))
-    progress.report({ message: `Loading ROHub Research Object ${identifier}...` })
+    progress.report({ messageKey: 'loadingRohubObject', message: 'Loading ROHub Research Object {0}...', messageArgs: [identifier] })
     const accessToken = await this.authentication.accessToken(input)
     const client = this.clientFactory(repository)
     const researchObject = this.object(await client.getResearchObject(identifier, accessToken))
@@ -66,7 +66,7 @@ class RohubLinkOperation {
       }
     }
 
-    progress.report({ message: 'Downloading ROHub RO-Crate metadata...' })
+    progress.report({ messageKey: 'downloadingRohubMetadata', message: 'Downloading ROHub RO-Crate metadata...' })
     const remoteCrate = this.parseCrate(
       await client.downloadCrateMetadata(identifier, accessToken),
       'ROHub returned invalid RO-Crate metadata.',

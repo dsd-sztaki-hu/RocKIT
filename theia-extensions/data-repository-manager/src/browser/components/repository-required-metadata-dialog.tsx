@@ -12,6 +12,7 @@ import { createRoot, Root } from 'react-dom/client'
 import {
   RepositoryMetadataPromptField,
   RepositoryRequiredMetadataPrompt,
+  localizeRepositoryText,
 } from '../repository-provider-registry'
 import '../styles/native-dataverse-dataset-metadata-dialog.css'
 
@@ -22,7 +23,7 @@ export class RepositoryRequiredMetadataDialog extends AbstractDialog<
   protected readonly values: Record<string, string | string[]>
 
   constructor(protected readonly prompt: RepositoryRequiredMetadataPrompt) {
-    super({ title: prompt.title })
+    super({ title: localizeRepositoryText(prompt.title) ?? '' })
     this.validatePrompt(prompt)
     this.values = Object.fromEntries(
       prompt.fields.map(field => [field.id, field.type === 'multiselect' ? field.defaultValues ?? [] : field.defaultValue ?? '']),
@@ -34,7 +35,7 @@ export class RepositoryRequiredMetadataDialog extends AbstractDialog<
     this.contentNode.style.overflowY = 'auto'
     this.appendCloseButton()
     this.appendAcceptButton(
-      prompt.acceptLabel ?? nls.localize('rockit/dataRepository/continue', 'Continue'),
+      localizeRepositoryText(prompt.acceptLabel) ?? nls.localize('rockit/dataRepository/continue', 'Continue'),
     )
   }
 
@@ -67,7 +68,7 @@ export class RepositoryRequiredMetadataDialog extends AbstractDialog<
     this.reactRoot.render(
       <div className='native-dv-metadata'>
         {this.prompt.description ? <p className='native-dv-metadata__description'>
-          {this.prompt.description}
+          {localizeRepositoryText(this.prompt.description)}
         </p> : undefined}
         <div className='native-dv-metadata__form'>
           {this.prompt.fields.filter(field => this.isFieldVisible(field)).map(field =>
@@ -82,10 +83,10 @@ export class RepositoryRequiredMetadataDialog extends AbstractDialog<
     return <React.Fragment key={field.id}>
       <label className='native-dv-metadata__field'>
         <span className='native-dv-metadata__label'>
-          {field.label}{field.helpText ? <span
+          {localizeRepositoryText(field.label)}{field.helpText ? <span
             className='native-dv-metadata__help'
-            title={field.helpText}
-            aria-label={field.helpText}
+            title={localizeRepositoryText(field.helpText)}
+            aria-label={localizeRepositoryText(field.helpText)}
             tabIndex={0}
           >?</span> : undefined}{field.required
             ? <span className='native-dv-metadata__required'> *</span>
@@ -96,7 +97,10 @@ export class RepositoryRequiredMetadataDialog extends AbstractDialog<
               mode={field.type === 'multiselect' ? 'multiple' : undefined}
               className='native-dv-metadata__select'
               value={this.values[field.id] || undefined}
-              options={field.options}
+              options={field.options?.map(option => ({
+                ...option,
+                label: localizeRepositoryText(option.label) ?? '',
+              }))}
               showSearch={field.searchable}
               optionFilterProp='label'
               popupClassName='native-dv-metadata__select-dropdown'
@@ -123,7 +127,7 @@ export class RepositoryRequiredMetadataDialog extends AbstractDialog<
               />}
       </label>
       {field.description ? <p className='native-dv-metadata__description native-dv-metadata__field-description'>
-        {field.description}
+        {localizeRepositoryText(field.description)}
       </p> : undefined}
     </React.Fragment>
   }
@@ -135,19 +139,19 @@ export class RepositoryRequiredMetadataDialog extends AbstractDialog<
   }
 
   protected validatePrompt(prompt: RepositoryRequiredMetadataPrompt): void {
-    if (!prompt.title?.trim() || !Array.isArray(prompt.fields) || !prompt.fields.length) {
+    if (!localizeRepositoryText(prompt.title)?.trim() || !Array.isArray(prompt.fields) || !prompt.fields.length) {
       throw new Error('The repository metadata form descriptor is invalid.')
     }
     const ids = new Set<string>()
     for (const field of prompt.fields) {
       if (!/^[a-zA-Z][a-zA-Z0-9_.-]*$/.test(field.id) || ids.has(field.id) ||
-          !field.label?.trim() || !['text', 'date', 'textarea', 'select', 'multiselect'].includes(field.type) ||
+          !localizeRepositoryText(field.label)?.trim() || !['text', 'date', 'textarea', 'select', 'multiselect'].includes(field.type) ||
           (field.defaultValue !== undefined && typeof field.defaultValue !== 'string') ||
-          (field.helpText !== undefined && typeof field.helpText !== 'string') ||
+          (field.helpText !== undefined && !localizeRepositoryText(field.helpText)?.trim()) ||
           (field.defaultValues !== undefined && (!Array.isArray(field.defaultValues) || !field.defaultValues.every(value => typeof value === 'string'))) ||
           (['select', 'multiselect'].includes(field.type) && (!Array.isArray(field.options) ||
             !field.options.every(option => typeof option?.value === 'string' &&
-              typeof option?.label === 'string'))) ||
+              !!localizeRepositoryText(option?.label)?.trim()))) ||
           (field.visibleWhen !== undefined &&
             (!Array.isArray(field.visibleWhen.values) ||
               !field.visibleWhen.values.every(value => typeof value === 'string')))) {

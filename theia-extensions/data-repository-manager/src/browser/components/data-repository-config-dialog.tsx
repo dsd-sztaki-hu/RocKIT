@@ -22,7 +22,8 @@ import { DataRepositorySuccessDialog } from './data-repository-success-dialog';
 import {
     RepositoryAuthenticationResult,
     RepositoryDetectionResult,
-    RepositoryProviderRegistration
+    RepositoryProviderRegistration,
+    localizeRepositoryText
 } from '../repository-provider-registry';
 import { RepositoryProviderService } from '../repository-provider-service';
 import '../styles/data-repository-config-dialog.css';
@@ -572,13 +573,13 @@ export class DataRepositoryConfigDialog extends AbstractDialog<DataRepositoryCon
                         {authentication === 'provider' && selectedProvider && <div>
                             <label className="data-repo-config__label">
                                 <VpnKeyIcon style={{ fontSize: '16px', opacity: 0.7 }}/>{' '}
-                                {selectedProvider.connection?.authenticationLabel ||
+                                {localizeRepositoryText(selectedProvider.connection?.authenticationLabel) ||
                                     nls.localize('rockit/dataRepository/accountAuthentication', 'Repository Account')}
                             </label>
                             <div className="data-repo-config__provider-authentication">
                                 <div className="data-repo-config__provider-authentication-details">
                                     <div className="data-repo-config__field-hint">
-                                        {selectedProvider.connection?.authenticationDescription || nls.localize(
+                                        {localizeRepositoryText(selectedProvider.connection?.authenticationDescription) || nls.localize(
                                             'rockit/dataRepository/providerAuthenticationHint',
                                             'Sign-in and credential renewal are managed securely by the repository provider.'
                                         )}
@@ -587,11 +588,13 @@ export class DataRepositoryConfigDialog extends AbstractDialog<DataRepositoryCon
                                         className={`data-repo-config__authentication-status data-repo-config__authentication-status--${this.authenticationResult.authenticated ? 'connected' : 'disconnected'}`}
                                     >
                                         {this.authenticationResult.authenticated
-                                            ? nls.localize(
-                                                'rockit/dataRepository/signedInAs',
-                                                'Signed in{0}',
-                                                this.authenticationResult.accountLabel ? ` as ${this.authenticationResult.accountLabel}` : ''
-                                            )
+                                            ? this.authenticationResult.accountLabel
+                                                ? nls.localize(
+                                                    'rockit/dataRepository/signedInAccount',
+                                                    'Signed in as {0}',
+                                                    this.authenticationResult.accountLabel
+                                                )
+                                                : nls.localize('rockit/dataRepository/signedIn', 'Signed in')
                                             : nls.localize('rockit/dataRepository/notSignedIn', 'Not signed in')}
                                     </div>}
                                     {this.authenticationResult?.authenticated && <div

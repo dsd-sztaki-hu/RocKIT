@@ -43,7 +43,7 @@ class ArpLinkOperation {
       this.vscode.Uri.joinPath(rootUri, METADATA_FILE),
       `The workspace does not contain ${METADATA_FILE}.`,
     ))
-    progress.report({ message: `Loading ARP dataset ${pid}...` })
+    progress.report({ messageKey: 'loadingDataset', message: 'Loading {0} dataset {1}...', messageArgs: ['ARP', pid] })
     const response = await this.clientFactory(repository).getRoCrate(pid)
     if (!response?.ok || this.object(response.payload)?.status === 'ERROR') {
       const message = this.text(this.object(response?.payload)?.message)
@@ -69,7 +69,7 @@ class ArpLinkOperation {
       }
     }
 
-    progress.report({ message: 'Generating ARP entity mapping...' })
+    progress.report({ messageKey: 'generatingArpMapping', message: 'Generating ARP entity mapping...' })
     const mapping = this.buildEntityIdMapping(localCrate, remoteCrate)
     const mappingFileName =
       (await this.findExistingMappingFile(rootUri, repository.baseUrl, pid)) ||

@@ -30,7 +30,7 @@ class ZenodoUpdateOperation extends ZenodoCreateOperation {
     }
 
     const rootUri = this.workspaceRoot()
-    progress.report({ message: 'Reading RO-Crate and loading Zenodo draft...' })
+    progress.report({ messageKey: 'loadingZenodoDraft', message: 'Reading RO-Crate and loading Zenodo draft...' })
     const crateBytes = await this.readFile(
       this.vscode.Uri.joinPath(rootUri, 'ro-crate-metadata.json'),
       'The workspace does not contain ro-crate-metadata.json.',
@@ -63,22 +63,22 @@ class ZenodoUpdateOperation extends ZenodoCreateOperation {
       mapping[local.entityId] = remote.id || remote.filename
     }
     for (const remote of plan.removed) {
-      progress.report({ message: `Removing ${remote.filename}...` })
+      progress.report({ messageKey: 'removingItem', message: 'Removing {0}...', messageArgs: [remote.filename] })
       await client.deleteFile(depositionId, remote.id)
     }
     for (const { local, remote } of plan.replaced) {
-      progress.report({ message: `Replacing ${local.filename}...` })
+      progress.report({ messageKey: 'replacingItem', message: 'Replacing {0}...', messageArgs: [local.filename] })
       await client.deleteFile(depositionId, remote.id)
       const response = await client.uploadFile(bucketUrl, local.filename, local.content)
       mapping[local.entityId] = this.uploadedFileId(response) ?? ''
     }
     for (const local of plan.added) {
-      progress.report({ message: `Uploading ${local.filename}...` })
+      progress.report({ messageKey: 'uploadingItem', message: 'Uploading {0}...', messageArgs: [local.filename] })
       const response = await client.uploadFile(bucketUrl, local.filename, local.content)
       mapping[local.entityId] = this.uploadedFileId(response) ?? ''
     }
 
-    progress.report({ message: 'Updating Zenodo metadata...' })
+    progress.report({ messageKey: 'updatingZenodoMetadata', message: 'Updating Zenodo metadata...' })
     await client.updateDepositionMetadata(
       depositionId,
       metadata,
@@ -100,7 +100,7 @@ class ZenodoUpdateOperation extends ZenodoCreateOperation {
       crate,
       crosswalkId: input?.crosswalkId,
     })
-    progress.report({ message: 'Zenodo update complete.' })
+    progress.report({ messageKey: 'zenodoUpdateComplete', message: 'Zenodo update complete.' })
 
     return {
       providerId: 'zenodo',

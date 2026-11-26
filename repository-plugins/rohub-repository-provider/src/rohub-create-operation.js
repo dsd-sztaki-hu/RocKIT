@@ -42,7 +42,7 @@ class RohubCreateOperation extends RohubLinkOperation {
       researchAreas: input?.researchAreas,
     })
     if (!nativeDetails) return { cancelled: true }
-    progress.report({ message: 'Preparing RO-Crate ZIP for ROHub...', completedSteps: 0, totalSteps: 3 })
+    progress.report({ messageKey: 'preparingRohubZip', message: 'Preparing RO-Crate ZIP for ROHub...', completedSteps: 0, totalSteps: 3 })
     const files = await this.collectFiles(rootUri, crate)
     const preview = this.vscode.Uri.joinPath(rootUri, 'ro-crate-preview.html')
     if (!files.some(file => file.entryPath === 'ro-crate-preview.html') && await this.exists(preview)) {
@@ -68,10 +68,10 @@ class RohubCreateOperation extends RohubLinkOperation {
     try {
       const fileState = await captureFileState(files)
       archive = await this.createZip({ files, directories, metadata: uploadCrate, metadataPath: metadataUri.fsPath })
-      progress.report({ message: 'Checking existing ROHub Research Objects...', completedSteps: 0, totalSteps: 3 })
+      progress.report({ messageKey: 'checkingRohubObjects', message: 'Checking existing ROHub Research Objects...', completedSteps: 0, totalSteps: 3 })
       const before = await this.captureResearchObjects(client, token)
       const uploadStartedAt = this.now().getTime()
-      progress.report({ message: 'Uploading RO-Crate ZIP to ROHub...', completedSteps: 1, totalSteps: 3 })
+      progress.report({ messageKey: 'uploadingRohubZip', message: 'Uploading RO-Crate ZIP to ROHub...', completedSteps: 1, totalSteps: 3 })
       const upload = await client.uploadCrate(archive.zipPath, await token())
       const jobId = this.requireIdentifier(upload, 'ZIP import job')
       entry = {
@@ -88,7 +88,7 @@ class RohubCreateOperation extends RohubLinkOperation {
       entry.remoteState = 'imported'
       if (job.warnings) entry.importWarnings = job.warnings
       // Native keyword setup needs the actual RO ID, never the import job ID.
-      progress.report({ message: 'Looking for the imported Research Object...', completedSteps: 2, totalSteps: 3 })
+      progress.report({ messageKey: 'findingImportedObject', message: 'Looking for the imported Research Object...', completedSteps: 2, totalSteps: 3 })
       const discovery = {}
       const researchObject = await this.findImportedResearchObject(client, token, before,
         titles,
@@ -112,7 +112,7 @@ class RohubCreateOperation extends RohubLinkOperation {
         storedCore.access_mode !== nativeDetails.access_mode ||
         (nativeDetails.editors && !sameSet(editors, nativeDetails.editors))
       if (detailsChanged) {
-        progress.report({ message: 'Setting ROHub details...', completedSteps: 2, totalSteps: 3 })
+        progress.report({ messageKey: 'settingRohubDetails', message: 'Setting ROHub details...', completedSteps: 2, totalSteps: 3 })
         await client.updateResearchObject(entry.pid, nativeDetails, await token())
       }
       const verifiedCore = detailsChanged
@@ -122,7 +122,7 @@ class RohubCreateOperation extends RohubLinkOperation {
       entry.datasetName = nativeDetails.title
       const keywords = this.annotationKeywords(annotationBody)
       if (keywords.length) {
-        progress.report({ message: 'Setting ROHub keywords...', completedSteps: 2, totalSteps: 3 })
+        progress.report({ messageKey: 'settingRohubKeywords', message: 'Setting ROHub keywords...', completedSteps: 2, totalSteps: 3 })
         await client.setKeywords(entry.pid, keywords, await token())
         const stored = keywordsFromApi(await client.getKeywords(entry.pid, await token()))
         if (!sameSet(stored, keywords)) throw new Error('ROHub did not retain the exported keywords.')
@@ -130,7 +130,7 @@ class RohubCreateOperation extends RohubLinkOperation {
       entry.remoteState = 'metadata-imported'
       entry.rohubFileState = fileState
       await persist('success')
-      progress.report({ message: 'ROHub ZIP import complete.', completedSteps: 3, totalSteps: 3 })
+      progress.report({ messageKey: 'rohubImportComplete', message: 'ROHub ZIP import complete.', completedSteps: 3, totalSteps: 3 })
       return { providerId: 'rohub', importJobId: jobId, jobUrl: entry.importJobUrl,
         remoteId: entry.pid, landingPage: entry.target,
         uploadedFileCount: files.length, warnings: job.warnings }
@@ -258,7 +258,7 @@ class RohubCreateOperation extends RohubLinkOperation {
           unresolved.importStatusUnknown = true
           throw unresolved
         }
-        progress.report({ message: 'ROHub job status is temporarily unavailable; retrying...', completedSteps: 2, totalSteps: 3 })
+        progress.report({ messageKey: 'rohubJobRetry', message: 'ROHub job status is temporarily unavailable; retrying...', completedSteps: 2, totalSteps: 3 })
         if (attempt + 1 < this.maxJobPolls) await this.sleep(this.pollIntervalMs)
         continue
       }
@@ -270,7 +270,7 @@ class RohubCreateOperation extends RohubLinkOperation {
       if (!['PENDING', 'STARTED', 'RETRY', 'PROGRESS', 'RECEIVED', 'RUNNING'].includes(status)) {
         throw new Error(`ROHub returned an unrecognized import job status: ${status || '(missing)'}.`)
       }
-      progress.report({ message: `Waiting for ROHub ZIP import (${status.toLowerCase()})...`, completedSteps: 2, totalSteps: 3 })
+      progress.report({ messageKey: 'waitingRohubImport', message: 'Waiting for ROHub ZIP import ({0})...', messageArgs: [status.toLowerCase()], completedSteps: 2, totalSteps: 3 })
       if (attempt + 1 < this.maxJobPolls) await this.sleep(this.pollIntervalMs)
     }
     throw new Error(`ROHub import job ${jobId} is still running. Check its status before starting another export.`)

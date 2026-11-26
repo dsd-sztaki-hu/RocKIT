@@ -43,7 +43,7 @@ class ZenodoLinkOperation extends ZenodoCreateOperation {
         `The workspace does not contain ${METADATA_FILE}.`,
       ),
     )
-    progress.report({ message: `Loading Zenodo deposition ${depositionId}...` })
+    progress.report({ messageKey: 'loadingZenodoDepositionId', message: 'Loading Zenodo deposition {0}...', messageArgs: [depositionId] })
     const client = this.clientFactory(repository)
     const deposition = await client.getDeposition(depositionId)
     const remoteFiles = this.normalizeRemoteFiles(
@@ -64,7 +64,7 @@ class ZenodoLinkOperation extends ZenodoCreateOperation {
       }
     }
 
-    progress.report({ message: 'Generating Zenodo entity mapping...' })
+    progress.report({ messageKey: 'generatingZenodoMapping', message: 'Generating Zenodo entity mapping...' })
     const mapping = this.buildMapping(crate, remoteFiles)
     const mappingFileName =
       (await this.findExistingMappingFile(rootUri, repository.baseUrl, depositionId)) ||

@@ -16,7 +16,7 @@ class ArpUpdateOperation extends ArpCreateOperation {
       if (!repository?.baseUrl || typeof pid !== 'string' || !pid.trim()) {
         throw new Error('ARP remote update inspection requires a repository and PID.')
       }
-      progress.report({ message: 'Loading remote ARP RO-Crate...' })
+      progress.report({ messageKey: 'loadingRemoteArpCrate', message: 'Loading remote ARP RO-Crate...' })
       const response = await this.clientFactory(repository).getRoCrate(pid)
       this.requireSuccess(response, 'ARP RO-Crate lookup')
       const remoteCrate = this.findCrate(response.payload)
@@ -50,7 +50,7 @@ class ArpUpdateOperation extends ArpCreateOperation {
 
     for (const file of addedFiles) {
       this.requireFilePlan(file, false)
-      progress.report({ message: `Uploading ${file.entryPath}...`, completedSteps, totalSteps })
+      progress.report({ messageKey: 'uploadingItem', message: 'Uploading {0}...', messageArgs: [file.entryPath], completedSteps, totalSteps })
       const content = await this.readSource(file.sourceUri)
       const response = await client.uploadFile(pid, file.entryPath, content)
       const result = this.fileResult(
@@ -63,7 +63,7 @@ class ArpUpdateOperation extends ArpCreateOperation {
 
     for (const file of changedFiles) {
       this.requireFilePlan(file, true)
-      progress.report({ message: `Replacing ${file.entryPath}...`, completedSteps, totalSteps })
+      progress.report({ messageKey: 'replacingItem', message: 'Replacing {0}...', messageArgs: [file.entryPath], completedSteps, totalSteps })
       const content = await this.readSource(file.sourceUri)
       const response = await client.replaceFile(
         file.remoteFileId, file.entryPath, file.description, content)
@@ -80,7 +80,7 @@ class ArpUpdateOperation extends ArpCreateOperation {
           (typeof file.remoteFileId !== 'string' && typeof file.remoteFileId !== 'number')) {
         throw new Error('ARP update contains an invalid removed-file entry.')
       }
-      progress.report({ message: `Removing ${file.remoteId}...`, completedSteps, totalSteps })
+      progress.report({ messageKey: 'removingItem', message: 'Removing {0}...', messageArgs: [file.remoteId], completedSteps, totalSteps })
       const response = await client.deleteFile(file.remoteFileId)
       this.requireSuccess(response, `Dataverse deletion of '${file.remoteId}'`)
       this.removeMappingEntries(mapping, file.remoteId)
@@ -89,7 +89,7 @@ class ArpUpdateOperation extends ArpCreateOperation {
       completedSteps += 1
     }
 
-    progress.report({ message: 'Synchronizing RO-Crate metadata...', completedSteps, totalSteps })
+    progress.report({ messageKey: 'synchronizingCrateMetadata', message: 'Synchronizing RO-Crate metadata...', completedSteps, totalSteps })
     const metadataUpdateCrate = this.rewriteIds(uploadCrate, mapping)
     const update = await client.updateRoCrate(pid, metadataUpdateCrate)
     this.requireSuccess(update, 'ARP RO-Crate metadata update')
@@ -98,7 +98,7 @@ class ArpUpdateOperation extends ArpCreateOperation {
       throw new Error('ARP updated the metadata but did not return the stored RO-Crate @graph.')
     }
 
-    progress.report({ message: 'Synchronization complete.', completedSteps: totalSteps, totalSteps })
+    progress.report({ messageKey: 'synchronizationComplete', message: 'Synchronization complete.', completedSteps: totalSteps, totalSteps })
     return {
       providerId: 'arp', pid, processedRemoteCrate, uploadCrate,
       uploadIdMapping: mapping, fileResults, removedRemoteIds,

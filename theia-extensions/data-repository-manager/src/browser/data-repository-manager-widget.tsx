@@ -47,6 +47,7 @@ import { RepositoryRequiredMetadataDialog } from './components/repository-requir
 import {
   RepositoryMetadataPromptField,
   RepositoryOperation,
+  localizeRepositoryText,
 } from './repository-provider-registry'
 import { RepositoryProviderService } from './repository-provider-service'
 import { CrosswalkRegistry } from 'crosswalk-manager/lib/browser/crosswalk-registry'
@@ -243,13 +244,13 @@ export class DataRepositoryManagerWidget extends BaseWidget implements StatefulW
     const provider = this.providerService.getProviderForRepository(selectedRepo)
     const importInput = provider?.importInput
     const importDialog = new ArpRoCrateImportDialog({
-      title: importInput?.title ?? nls.localize(
+      title: localizeRepositoryText(importInput?.title) ?? nls.localize(
         'rockit/dataRepository/importRepositoryRecord', 'Import Repository Record'),
-      description: importInput?.description ?? nls.localize(
+      description: localizeRepositoryText(importInput?.description) ?? nls.localize(
         'rockit/dataRepository/importRepositoryRecordDescription',
         'Enter the URL of the remote repository record to import.'),
       placeholder: importInput?.placeholder,
-      fieldLabel: importInput?.fieldLabel ?? nls.localize(
+      fieldLabel: localizeRepositoryText(importInput?.fieldLabel) ?? nls.localize(
         'rockit/dataRepository/recordUrl', 'Record URL'),
     })
     const importDialogInput = await importDialog.open()

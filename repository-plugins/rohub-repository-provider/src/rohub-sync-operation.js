@@ -29,7 +29,7 @@ class RohubSyncOperation extends RohubCreateOperation {
 
     const client = this.clientFactory(repository)
     const token = () => this.authentication.accessToken(input)
-    progress.report({ message: 'Reading ROHub metadata...', completedSteps: 0, totalSteps: 3 })
+    progress.report({ messageKey: 'readingRohubMetadata', message: 'Reading ROHub metadata...', completedSteps: 0, totalSteps: 3 })
     const ro = await client.getResearchObject(id, await token())
     const keywords = keywordsFromApi(await client.getKeywords(id, await token()))
     // The ZIP-imported Schema.org graph can contain authors (including
@@ -62,7 +62,7 @@ class RohubSyncOperation extends RohubCreateOperation {
     let downloaded = 0, replaced = 0, kept = 0
     const changed = []
     try {
-      progress.report({ message: 'Downloading ROHub resources...', completedSteps: 1, totalSteps: 3 })
+      progress.report({ messageKey: 'downloadingRohubResources', message: 'Downloading ROHub resources...', completedSteps: 1, totalSteps: 3 })
       for (let index = 0; index < files.length; index++) {
         const file = files[index]
         const localPath = path.resolve(root.fsPath, ...file.path.split('/'))
@@ -81,7 +81,7 @@ class RohubSyncOperation extends RohubCreateOperation {
           kept++
         } else file.existed = exists
       }
-      progress.report({ message: 'Applying downloaded resources...', completedSteps: 2, totalSteps: 3 })
+      progress.report({ messageKey: 'applyingDownloadedResources', message: 'Applying downloaded resources...', completedSteps: 2, totalSteps: 3 })
       for (let index = 0; index < files.length; index++) {
         const file = files[index]
         if (!file.stagedPath) continue
@@ -96,7 +96,7 @@ class RohubSyncOperation extends RohubCreateOperation {
         if (file.existed) replaced++
         else downloaded++
       }
-      progress.report({ message: 'ROHub resources downloaded; updating local metadata...', completedSteps: 3, totalSteps: 3 })
+      progress.report({ messageKey: 'rohubResourcesDownloaded', message: 'ROHub resources downloaded; updating local metadata...', completedSteps: 3, totalSteps: 3 })
       return { providerId: 'rohub', remoteId: id, landingPage: entry.target,
         recordId: entry.recordId, mappingFile: entry.mappingFile,
         nativeMetadata: { title: ro.title,

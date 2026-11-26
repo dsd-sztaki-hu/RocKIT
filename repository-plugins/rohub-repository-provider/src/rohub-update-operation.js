@@ -19,7 +19,7 @@ class RohubUpdateOperation extends RohubCreateOperation {
       this.extractIdentifier(this.text(e.pid) || '') === id)
     if (!entry) throw new Error('The selected ROHub export no longer exists in this workspace. Refresh the repository list.')
     const local = this.parseCrate(await this.readFile(this.vscode.Uri.joinPath(root, 'ro-crate-metadata.json'), 'Could not read RO-Crate metadata.'))
-    progress.report({ message: 'Reading the local RO-Crate metadata...' })
+    progress.report({ messageKey: 'readingLocalMetadata', message: 'Reading the local RO-Crate metadata...' })
     const desired = await readCrateMetadata(local)
     const files = (await this.collectFiles(root, local)).filter(f => !GENERATED_FILES.has(f.entryPath))
     const current = await captureFileState(files)
@@ -45,7 +45,7 @@ class RohubUpdateOperation extends RohubCreateOperation {
       .map(([filePath, resource]) => ({ filePath, resource }))
     const changes = []
     for (const file of files) {
-      progress.report({ message: `Comparing ${file.entryPath}...` })
+      progress.report({ messageKey: 'comparingItem', message: 'Comparing {0}...', messageArgs: [file.entryPath] })
       const resource = remote.get(file.entryPath)
       const fields = {}
       for (const source of file.entityIds) for (const [key, value] of Object.entries(desired.files.get(source) || {})) {
@@ -105,7 +105,7 @@ class RohubUpdateOperation extends RohubCreateOperation {
         const { file, resource, contentChanged, changed, fields } = change
         let identifier = resource?.identifier
         if (contentChanged) {
-          progress.report({ message: `Uploading ${file.entryPath}...` })
+          progress.report({ messageKey: 'uploadingItem', message: 'Uploading {0}...', messageArgs: [file.entryPath] })
           const folder = resource ? undefined : await ensureFolder(path.posix.dirname(file.entryPath))
           const result = await client.uploadResource(id, identifier, file.uri.fsPath,
             resource ? changed : { ro: id, type: resourceType, folder, ...fields }, await token())
@@ -113,11 +113,11 @@ class RohubUpdateOperation extends RohubCreateOperation {
           if (!identifier) throw new Error(`ROHub did not return an ID for ${file.entryPath}.`)
           uploaded++
         } else if (Object.keys(changed).length) {
-          progress.report({ message: `Updating metadata for ${file.entryPath}...` })
+          progress.report({ messageKey: 'updatingFileMetadata', message: 'Updating metadata for {0}...', messageArgs: [file.entryPath] })
           await client.updateResource(identifier, changed, await token())
           metadataCount++
         } else continue
-        progress.report({ message: `Verifying ${file.entryPath}...` })
+        progress.report({ messageKey: 'verifyingItem', message: 'Verifying {0}...', messageArgs: [file.entryPath] })
         const stored = await client.getResource(identifier, await token())
         for (const [key, value] of Object.entries(fields)) {
           if ((key === 'title' ? stored.title ?? stored.name ?? '' : stored[key] ?? '') !== value) throw new Error(`ROHub did not retain the ${key} for ${file.entryPath}.`)
@@ -129,7 +129,7 @@ class RohubUpdateOperation extends RohubCreateOperation {
         fileWrites++
       }
       for (const { filePath, resource } of removed) {
-        progress.report({ message: `Removing ${filePath} from ROHub...` })
+        progress.report({ messageKey: 'removingFromRohub', message: 'Removing {0} from ROHub...', messageArgs: [filePath] })
         await client.deleteResource(resource.identifier, await token())
         deleted++
         fileWrites++
@@ -143,7 +143,7 @@ class RohubUpdateOperation extends RohubCreateOperation {
       }
       for (let attempt = 0; attempt < 3; attempt++) {
         if (fileWrites || attempt) {
-          progress.report({ message: 'Verifying file metadata in the generated RO-Crate...' })
+          progress.report({ messageKey: 'verifyingGeneratedFileMetadata', message: 'Verifying file metadata in the generated RO-Crate...' })
           generated = await readCrateMetadata(await client.downloadCrateMetadata(id, await token()))
         }
         let mismatch
@@ -170,9 +170,16 @@ class RohubUpdateOperation extends RohubCreateOperation {
         await this.sleep(500 * (attempt + 1))
       }
       await persist('success')
-      progress.report({ message: uploaded || metadataCount || deleted
-        ? `ROHub Update verified: ${uploaded} file upload(s), ${deleted} file removal(s), ${metadataCount} metadata operation(s).`
-        : 'No supported metadata or file changes found. No uploads were made.' })
+      progress.report(uploaded || metadataCount || deleted
+        ? {
+            messageKey: 'rohubUpdateVerified',
+            message: 'ROHub Update verified: {0} file upload(s), {1} file removal(s), {2} metadata operation(s).',
+            messageArgs: [uploaded, deleted, metadataCount],
+          }
+        : {
+            messageKey: 'noSupportedChanges',
+            message: 'No supported metadata or file changes found. No uploads were made.',
+          })
       const skippedAuthors = plan.skippedAuthors || []
       const warnings = []
       if (skippedAuthors.length) {

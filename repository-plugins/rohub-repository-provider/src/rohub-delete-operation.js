@@ -23,7 +23,7 @@ class RohubDeleteOperation extends RohubLinkOperation {
     }
     const client = this.clientFactory(repository)
     const token = () => this.authentication.accessToken(input)
-    progress.report({ message: `Deleting ROHub Research Object ${id}...` })
+    progress.report({ messageKey: 'deletingRohubObject', message: 'Deleting ROHub Research Object {0}...', messageArgs: [id] })
     const result = await client.deleteResearchObject(id, await token())
     const jobId = this.text(result?.identifier)
     if (!jobId) throw new Error('ROHub did not return a deletion job ID. The local link was kept; check the remote Research Object before retrying.')
@@ -31,7 +31,7 @@ class RohubDeleteOperation extends RohubLinkOperation {
       const job = await client.getJob(jobId, await token())
       const status = this.text(job?.status)?.toUpperCase()
       if (status === 'SUCCESS') {
-        progress.report({ message: 'ROHub Research Object deleted.' })
+        progress.report({ messageKey: 'rohubObjectDeleted', message: 'ROHub Research Object deleted.' })
         // The caller removes export history/mappings only after this succeeds.
         return { providerId: 'rohub', remoteId: id, deleted: true, deletionJobId: jobId }
       }
@@ -41,7 +41,7 @@ class RohubDeleteOperation extends RohubLinkOperation {
       if (!['PENDING', 'STARTED', 'RETRY', 'PROGRESS', 'RECEIVED', 'RUNNING'].includes(status)) {
         throw new Error(`ROHub returned an unrecognized deletion job status: ${status || '(missing)'}. The local link was kept.`)
       }
-      progress.report({ message: `Waiting for ROHub deletion (${status.toLowerCase()})...` })
+      progress.report({ messageKey: 'waitingRohubDeletion', message: 'Waiting for ROHub deletion ({0})...', messageArgs: [status.toLowerCase()] })
       if (attempt + 1 < this.maxJobPolls) await this.sleep(this.pollIntervalMs)
     }
     throw new Error(`ROHub deletion job ${jobId} is still running. The local link was kept; check ROHub before retrying.`)
