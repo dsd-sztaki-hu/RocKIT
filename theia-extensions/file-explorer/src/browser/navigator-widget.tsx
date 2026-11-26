@@ -108,6 +108,9 @@ export class FileNavigatorWidget extends AbstractNavigatorTreeWidget {
   protected workspaceFilesWatchRoot?: string
   protected workspaceFilesWatchRootUri?: URI
   protected pendingOrphanRefresh?: number
+  protected dataSourceWatchDisposables: Disposable[] = []
+  protected dataSourceFilesChangeDisposable?: Disposable
+  protected pendingDataSourceRefresh?: number
 
   constructor(
     @inject(TreeProps) props: TreeProps,
@@ -162,6 +165,9 @@ export class FileNavigatorWidget extends AbstractNavigatorTreeWidget {
         void this.refreshOrphanHighlights()
         void this.model.refresh()
       }),
+      this.dataSourceService.onDidChange(() => {
+        this.ensureDataSourceFileWatches()
+      }),
     ])
     this.toDispose.push({
       dispose: () => this.detachFilterKeydownInterceptor(),
@@ -173,10 +179,58 @@ export class FileNavigatorWidget extends AbstractNavigatorTreeWidget {
     this.toDispose.push({
       dispose: () => this.disposeWorkspaceFileWatch(),
     })
+    this.toDispose.push({
+      dispose: () => this.disposeDataSourceFileWatches(),
+    })
     this.roCratePathIndex = buildRoCrateEntityPathIndex(this.appStateService.roCrate)
     this.ensureWorkspaceFileWatch()
+    void this.dataSourceService.ready.then(() => this.ensureDataSourceFileWatches())
     void this.refreshOrphanHighlights()
     this.updateSearchVisibilityClass()
+  }
+
+  protected ensureDataSourceFileWatches(): void {
+    this.disposeDataSourceFileWatches()
+    const sourceRoots = [...this.dataSourceService.getAll()]
+    if (sourceRoots.length === 0) {
+      return
+    }
+
+    this.dataSourceWatchDisposables = sourceRoots.map(root => this.fileService.watch(root))
+    this.dataSourceFilesChangeDisposable = this.fileService.onDidFilesChange(event => {
+      const changedRoots = sourceRoots.filter(root =>
+        event.changes.some(change => root.isEqualOrParent(change.resource)),
+      )
+      if (changedRoots.length === 0) {
+        return
+      }
+      if (this.pendingDataSourceRefresh) {
+        clearTimeout(this.pendingDataSourceRefresh)
+      }
+      this.pendingDataSourceRefresh = window.setTimeout(() => {
+        this.pendingDataSourceRefresh = undefined
+        for (const root of changedRoots) {
+          for (const node of this.model.getNodesByUri(root)) {
+            if (CompositeTreeNode.is(node)) {
+              void this.model.refresh(node)
+            }
+          }
+        }
+      }, 200)
+    })
+  }
+
+  protected disposeDataSourceFileWatches(): void {
+    for (const disposable of this.dataSourceWatchDisposables) {
+      disposable.dispose()
+    }
+    this.dataSourceWatchDisposables = []
+    this.dataSourceFilesChangeDisposable?.dispose()
+    this.dataSourceFilesChangeDisposable = undefined
+    if (this.pendingDataSourceRefresh) {
+      clearTimeout(this.pendingDataSourceRefresh)
+      this.pendingDataSourceRefresh = undefined
+    }
   }
 
   protected ensureWorkspaceFileWatch(): void {
