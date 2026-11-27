@@ -1,0 +1,304 @@
+const assert = require('node:assert/strict')
+const fs = require('node:fs')
+const os = require('node:os')
+const path = require('node:path')
+const test = require('node:test')
+const { AcpAgentAdapter } = require('../lib/node/acp-agent-adapter')
+const {
+  JsonRpcChildProcess,
+  resolveJsonRpcLaunch,
+  killAllJsonRpcProcessesForExit,
+} = require('../lib/node/json-rpc-child-process')
+const { ROCKIT_AGENT_CONTEXT_PROMPT } = require('../lib/node/native-agent-chat-model')
+
+const MOCK_AGENT = path.join(__dirname, 'fixtures', 'mock-acp-agent.js')
+
+function makeRecord(cwd, overrides = {}) {
+  const session = {
+    id: 'rockit-session',
+    provider: 'codex',
+    cwd,
+    status: 'running',
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+    messages: [],
+  }
+  const record = { session }
+  return Object.assign(record, overrides)
+}
+
+function mockLaunch(mode, logPath, overrides = {}) {
+  return Object.assign(
+    {
+      command: process.execPath,
+      args: [MOCK_AGENT, mode, logPath],
+      label: 'mock ACP agent',
+    },
+    overrides,
+  )
+}
+
+function readLog(logPath) {
+  try {
+    return fs
+      .readFileSync(logPath, 'utf8')
+      .trim()
+      .split('\n')
+      .filter(Boolean)
+      .map((line) => JSON.parse(line))
+  } catch {
+    return []
+  }
+}
+
+function received(logPath, method) {
+  return readLog(logPath)
+    .map((entry) => entry.message)
+    .filter((message) => message.method === method)
+}
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms))
+}
+
+async function waitFor(predicate, label, timeoutMs = 5000) {
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    if (predicate()) {
+      return true
+    }
+    await sleep(25)
+  }
+  assert.ok(predicate(), `timed out waiting for ${label}`)
+  return false
+}
+
+function isDead(pid) {
+  try {
+    process.kill(pid, 0)
+    return false
+  } catch {
+    return true
+  }
+}
+
+async function shutdown(adapter, logPath) {
+  adapter.dispose()
+  const pids = [...new Set(readLog(logPath).map((entry) => entry.pid))]
+  await waitFor(() => pids.every(isDead), 'mock agent processes to exit')
+}
+
+async function withTempLog(run) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rockit-acp-test-'))
+  const logPath = path.join(dir, 'mock-agent-log.jsonl')
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'rockit acp fixture '))
+  try {
+    return await run(logPath, cwd)
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+    fs.rmSync(cwd, { recursive: true, force: true })
+  }
+}
+
+const savedTimeouts = {}
+
+test.before(() => {
+  savedTimeouts.initialize = AcpAgentAdapter.initializeTimeoutMs
+  savedTimeouts.cancel = AcpAgentAdapter.cancelAckTimeoutMs
+})
+
+test.after(() => {
+  AcpAgentAdapter.initializeTimeoutMs = savedTimeouts.initialize
+  AcpAgentAdapter.cancelAckTimeoutMs = savedTimeouts.cancel
+})
+
+test('peer without systemPrompt: RocKIT context rides with the first prompt only', async () => {
+  await withTempLog(async (logPath, cwd) => {
+    for (const mode of ['v2-no-sysprompt', 'v1-no-sysprompt']) {
+      fs.rmSync(logPath, { force: true })
+      const record = makeRecord(cwd)
+      const adapter = new AcpAgentAdapter(mockLaunch(mode, logPath), record, () => {})
+      await adapter.send('first question')
+      await adapter.send('second question')
+      await waitFor(() => record.session.status === 'ready', `${mode} turn completion`)
+      await shutdown(adapter, logPath)
+
+      const sessionNew = received(logPath, 'session/new')[0]
+      assert.equal(sessionNew.params.systemPrompt, undefined, `${mode}: no systemPrompt in setup`)
+      const prompts = received(logPath, 'session/prompt')
+      assert.equal(prompts.length, 2, `${mode}: two prompts`)
+      const first = prompts[0].params.prompt
+      assert.equal(first.length, 2, `${mode}: context block plus user text`)
+      assert.deepEqual(
+        first[0],
+        { type: 'text', text: ROCKIT_AGENT_CONTEXT_PROMPT, annotations: { audience: ['assistant'] } },
+        `${mode}: assistant-audience context block`,
+      )
+      assert.deepEqual(first[1], { type: 'text', text: 'first question' }, `${mode}: user text untouched`)
+      assert.deepEqual(
+        prompts[1].params.prompt,
+        [{ type: 'text', text: 'second question' }],
+        `${mode}: context is sent only once`,
+      )
+    }
+  })
+})
+
+test('peer with systemPrompt keeps using session setup, not prompt blocks', async () => {
+  await withTempLog(async (logPath, cwd) => {
+    const record = makeRecord(cwd)
+    const adapter = new AcpAgentAdapter(mockLaunch('v2', logPath), record, () => {})
+    await adapter.send('hello')
+    await waitFor(() => record.session.status === 'ready', 'turn completion')
+    await shutdown(adapter, logPath)
+    const prompts = received(logPath, 'session/prompt')
+    assert.deepEqual(prompts[0].params.prompt, [{ type: 'text', text: 'hello' }])
+    assert.equal(received(logPath, 'session/new')[0].params.systemPrompt.mode, 'append')
+  })
+})
+
+test('silent peer: initialize is bounded and does not retry v1', async () => {
+  await withTempLog(async (logPath, cwd) => {
+    AcpAgentAdapter.initializeTimeoutMs = 300
+    try {
+      const record = makeRecord(cwd)
+      const adapter = new AcpAgentAdapter(mockLaunch('hang-init', logPath), record, () => {})
+      await assert.rejects(
+        adapter.send('hello'),
+        /did not answer initialize within 300ms/,
+      )
+      const pids = [...new Set(readLog(logPath).map((entry) => entry.pid))]
+      assert.equal(pids.length, 1, 'a silent peer is not relaunched for a v1 attempt')
+      assert.equal(received(logPath, 'initialize').length, 1)
+      await waitFor(() => isDead(pids[0]), 'hung peer release')
+    } finally {
+      AcpAgentAdapter.initializeTimeoutMs = savedTimeouts.initialize
+    }
+  })
+})
+
+test('unacknowledged cancellation reports the turn as still running', async () => {
+  await withTempLog(async (logPath, cwd) => {
+    AcpAgentAdapter.cancelAckTimeoutMs = 200
+    try {
+      const record = makeRecord(cwd)
+      const adapter = new AcpAgentAdapter(mockLaunch('ignore-cancel', logPath), record, () => {})
+      // v2 answers the prompt request on insertion; the turn keeps running.
+      await adapter.send('hold please')
+      assert.equal(record.session.status, 'running')
+      const ended = await adapter.cancel()
+      assert.equal(ended, false, 'peer never acknowledged the cancel')
+      assert.equal(record.session.status, 'running', 'no premature ready status')
+      await shutdown(adapter, logPath)
+    } finally {
+      AcpAgentAdapter.cancelAckTimeoutMs = savedTimeouts.cancel
+    }
+  })
+})
+
+test('acknowledged cancellation reports the turn as ended', async () => {
+  await withTempLog(async (logPath, cwd) => {
+    const record = makeRecord(cwd)
+    const adapter = new AcpAgentAdapter(mockLaunch('v2', logPath), record, () => {})
+    const sent = adapter.send('hold please')
+    await waitFor(() => received(logPath, 'session/prompt').length === 1, 'prompt request')
+    const ended = await adapter.cancel()
+    assert.equal(ended, true)
+    await sent
+    await shutdown(adapter, logPath)
+  })
+})
+
+test('process cwd stays distinct from the crate session cwd', async () => {
+  await withTempLog(async (logPath, cwd) => {
+    const processCwd = fs.mkdtempSync(path.join(os.tmpdir(), 'rockit harness checkout '))
+    try {
+      const record = makeRecord(cwd)
+      const adapter = new AcpAgentAdapter(
+        mockLaunch('v2', logPath, { processCwd }),
+        record,
+        () => {},
+      )
+      await adapter.send('hello')
+      await waitFor(() => record.session.status === 'ready', 'turn completion')
+      await shutdown(adapter, logPath)
+      const sessionNew = received(logPath, 'session/new')[0]
+      assert.equal(sessionNew.params.cwd, cwd, 'session setup carries the crate cwd')
+      for (const entry of readLog(logPath)) {
+        assert.equal(entry.cwd, processCwd, 'the agent process ran in its own working directory')
+      }
+    } finally {
+      fs.rmSync(processCwd, { recursive: true, force: true })
+    }
+  })
+})
+
+test('disposeForShutdown kills the owned process synchronously', async () => {
+  await withTempLog(async (logPath, cwd) => {
+    const record = makeRecord(cwd)
+    const adapter = new AcpAgentAdapter(mockLaunch('v2', logPath), record, () => {})
+    await adapter.send('hello')
+    await waitFor(() => record.session.status === 'ready', 'turn completion')
+    const pid = readLog(logPath)[0].pid
+    assert.equal(isDead(pid), false)
+    adapter.disposeForShutdown()
+    // SIGKILL was delivered synchronously; allow the kernel a moment.
+    await waitFor(() => isDead(pid), 'process death after synchronous shutdown kill')
+  })
+})
+
+test('the process-exit hook kills every live transport', async () => {
+  await withTempLog(async (logPath, cwd) => {
+    const first = new JsonRpcChildProcess(
+      process.execPath,
+      [MOCK_AGENT, 'v2', logPath],
+      cwd,
+      process.env,
+    )
+    const second = new JsonRpcChildProcess(
+      process.execPath,
+      [MOCK_AGENT, 'v2', logPath],
+      cwd,
+      process.env,
+    )
+    try {
+      // Exchange one message per transport so each mock logs its pid.
+      await Promise.all([
+        first.request('initialize', { protocolVersion: 1, clientCapabilities: {}, clientInfo: { name: 'rockit' } }),
+        second.request('initialize', { protocolVersion: 1, clientCapabilities: {}, clientInfo: { name: 'rockit' } }),
+      ])
+      const pids = [...new Set(readLog(logPath).map((entry) => entry.pid))]
+      assert.equal(pids.length, 2)
+      killAllJsonRpcProcessesForExit()
+      await waitFor(() => pids.every(isDead), 'all transports killed by the exit hook')
+    } finally {
+      first.dispose()
+      second.dispose()
+    }
+  })
+})
+
+test('windows cmd shims launch through cmd.exe with explicit quoting', () => {
+  const shim = resolveJsonRpcLaunch(
+    'C:\\Program Files\\My Agents\\opencode.cmd',
+    ['acp'],
+    'win32',
+  )
+  assert.equal(shim.command, 'cmd.exe')
+  assert.deepEqual(shim.args, [
+    '/d',
+    '/s',
+    '/c',
+    '""C:\\Program Files\\My Agents\\opencode.cmd" acp"',
+  ])
+  assert.equal(shim.windowsVerbatimArguments, true)
+
+  const exe = resolveJsonRpcLaunch('C:\\Program Files\\My Agents\\opencode.exe', ['acp'], 'win32')
+  assert.equal(exe.command, 'C:\\Program Files\\My Agents\\opencode.exe')
+  assert.deepEqual(exe.args, ['acp'])
+  assert.equal(exe.windowsVerbatimArguments, undefined)
+
+  const posix = resolveJsonRpcLaunch('/opt/homebrew/bin/opencode', ['acp'], 'linux')
+  assert.equal(posix.command, '/opt/homebrew/bin/opencode')
+  assert.deepEqual(posix.args, ['acp'])
+})

@@ -8,7 +8,7 @@ import type {
   NativeAgentMessage,
   NativeAgentMcpServer,
 } from '../common/native-agent-protocol'
-import { JsonRpcChildProcess, JsonRpcMessage } from './json-rpc-child-process'
+import { JsonRpcChildProcess, JsonRpcMessage, JsonRpcResponseError } from './json-rpc-child-process'
 import {
   Adapter,
   appendActivity,
@@ -43,6 +43,13 @@ export interface AcpAgentLaunchConfig {
   readonly args: readonly string[]
   /** Extra environment merged over the backend environment. */
   readonly env?: NodeJS.ProcessEnv
+  /**
+   * Working directory for the agent process itself. Defaults to the crate
+   * directory; providers whose entry point must start from somewhere else
+   * (for example the DeepSeek Harness checkout) set this explicitly so the
+   * process cwd stays distinct from the crate cwd sent in session setup.
+   */
+  readonly processCwd?: string
   /** Label used in user-facing diagnostics, e.g. `Codex ACP adapter`. */
   readonly label: string
 }
@@ -51,6 +58,10 @@ export interface AcpAgentLaunchConfig {
 const ACP_CLOSE_TIMEOUT_MS = 2000
 /** How long cancellation waits for the agent's acknowledgement. */
 const ACP_CANCEL_ACK_TIMEOUT_MS = 5000
+/** How long a single `initialize` request may stay unanswered. */
+const ACP_INITIALIZE_TIMEOUT_MS = 30000
+/** How long session setup may stay unanswered. */
+const ACP_SESSION_SETUP_TIMEOUT_MS = 60000
 /** Fallback key for v1 message chunks that carry no `messageId`. */
 const UNKEYED_MESSAGE_KEY = 'unkeyed'
 
@@ -76,6 +87,11 @@ function recordedError(message: string): Error {
 }
 
 export class AcpAgentAdapter implements Adapter {
+  /** Test seam: bounded waits, overridable to keep tests fast. */
+  protected static initializeTimeoutMs = ACP_INITIALIZE_TIMEOUT_MS
+  protected static sessionSetupTimeoutMs = ACP_SESSION_SETUP_TIMEOUT_MS
+  protected static cancelAckTimeoutMs = ACP_CANCEL_ACK_TIMEOUT_MS
+
   protected rpc: JsonRpcChildProcess | undefined
   protected wireVersion: AcpWireVersion | undefined
   protected agentCapabilities: Record<string, any> | undefined
@@ -84,6 +100,13 @@ export class AcpAgentAdapter implements Adapter {
   /** True while a connection is being negotiated or a session set up. */
   protected starting = false
   protected restoredContextPending: boolean
+  /**
+   * Armed until the negotiated peer is known to support the ACP system
+   * prompt. When the peer does not, the RocKIT workspace context rides along
+   * with the first prompt as an assistant-audience content block, separate
+   * from the text shown as the user's message.
+   */
+  protected rockitContextPending = true
   protected readonly assistantMessages = new Map<string, NativeAgentMessage>()
   protected readonly toolMessages = new Map<string, NativeAgentMessage>()
   protected readonly toolStates = new Map<string, Record<string, unknown>>()
@@ -110,11 +133,21 @@ export class AcpAgentAdapter implements Adapter {
       ? formatRestoredConversationContext(this.record.session.messages.slice(0, -1), text)
       : text
     this.restoredContextPending = false
+    const prompt: Array<Record<string, unknown>> = []
+    if (this.rockitContextPending) {
+      this.rockitContextPending = false
+      prompt.push({
+        type: 'text',
+        text: ROCKIT_AGENT_CONTEXT_PROMPT,
+        annotations: { audience: ['assistant'] },
+      })
+    }
+    prompt.push({ type: 'text', text: inputText })
     this.turnActive = true
     try {
       const result = await this.rpc!.request('session/prompt', {
         sessionId: this.record.providerSessionId,
-        prompt: [{ type: 'text', text: inputText }],
+        prompt,
       })
       // ACP v1 answers `session/prompt` when the turn ends, carrying the
       // stop reason. ACP v2 answers once the user message is inserted and
@@ -132,21 +165,22 @@ export class AcpAgentAdapter implements Adapter {
     }
   }
 
-  async cancel(): Promise<void> {
+  async cancel(): Promise<boolean> {
     if (!this.rpc || !this.record.providerSessionId || !this.turnActive) {
-      return
+      return true
     }
-    const completion = new Promise<void>((resolve) => {
-      this.pendingCancel = resolve
+    const completion = new Promise<boolean>((resolve) => {
+      this.pendingCancel = () => resolve(true)
       // Bounded wait: an agent that never acknowledges cancellation must not
-      // block the chat indefinitely.
-      const timer = setTimeout(resolve, ACP_CANCEL_ACK_TIMEOUT_MS)
+      // block the chat indefinitely. `false` tells the caller the peer is
+      // still working on the turn.
+      const timer = setTimeout(() => resolve(false), AcpAgentAdapter.cancelAckTimeoutMs)
       if (typeof timer.unref === 'function') {
         timer.unref()
       }
     })
     this.rpc.notify('session/cancel', { sessionId: this.record.providerSessionId })
-    await completion
+    return completion
   }
 
   dispose(): void {
@@ -163,6 +197,26 @@ export class AcpAgentAdapter implements Adapter {
     this.teardown()
   }
 
+  /**
+   * Synchronous shutdown teardown for backend/application exit: skips the
+   * protocol close handshake and hard-kills the owned process tree, because
+   * shutdown hooks run synchronously and their unref'd cleanup timers cannot
+   * keep the event loop alive. The transport's process-exit hook performs the
+   * same kill as a final guarantee.
+   */
+  disposeForShutdown(): void {
+    this.closed = true
+    this.pendingCancel?.()
+    this.pendingCancel = undefined
+    this.turnActive = false
+    for (const message of this.assistantMessages.values()) {
+      message.streaming = false
+    }
+    const rpc = this.rpc
+    this.rpc = undefined
+    rpc?.killTreeSync()
+  }
+
   protected async ensureStarted(): Promise<void> {
     if (this.rpc) {
       return
@@ -175,9 +229,20 @@ export class AcpAgentAdapter implements Adapter {
       try {
         initialized = await this.initializeConnection(V2_INITIALIZE_PARAMS)
       } catch (error) {
-        // A v2 rejection is a negotiation result, not necessarily a launch
-        // failure; retry below with the v1 request shape on a fresh
-        // connection.
+        if (this.runtimeFailure) {
+          // The process failed to launch or died before answering. This is a
+          // launch failure, not a negotiation result; retrying with v1 would
+          // only duplicate the crash, so report it directly.
+          throw new Error(`The ${this.launchConfig.label} failed to start: ${this.runtimeFailure}`)
+        }
+        if (!(error instanceof JsonRpcResponseError)) {
+          // Timeouts and transport deaths say nothing about the wire version;
+          // only a peer that actually answered (or negotiated down) justifies
+          // the v1 retry below.
+          throw error
+        }
+        // A v2 rejection is a negotiation result; retry below with the v1
+        // request shape on a fresh connection.
         v2Failure = error
       }
       if (!initialized || initialized.protocolVersion !== 2) {
@@ -221,7 +286,11 @@ export class AcpAgentAdapter implements Adapter {
   ): Promise<Record<string, any>> {
     const rpc = this.launchRpc()
     try {
-      const initialized = (await rpc.request('initialize', initializeParams)) as Record<string, any>
+      const initialized = (await rpc.request('initialize', initializeParams, {
+        // A peer that never answers `initialize` must not hang the chat
+        // forever.
+        timeoutMs: AcpAgentAdapter.initializeTimeoutMs,
+      })) as Record<string, any>
       if (!initialized || typeof initialized.protocolVersion !== 'number') {
         throw new Error('the initialize response carried no protocol version')
       }
@@ -247,7 +316,9 @@ export class AcpAgentAdapter implements Adapter {
     const rpc = new JsonRpcChildProcess(
       this.launchConfig.command,
       [...this.launchConfig.args],
-      this.record.session.cwd,
+      // The process working directory (for example a harness checkout) is
+      // distinct from the crate directory sent in ACP session setup.
+      this.launchConfig.processCwd ?? this.record.session.cwd,
       env,
     )
     this.rpc = rpc
@@ -306,19 +377,27 @@ export class AcpAgentAdapter implements Adapter {
         mode: 'append',
         content: [{ type: 'text', text: ROCKIT_AGENT_CONTEXT_PROMPT }],
       }
+      this.rockitContextPending = false
     }
+    // Without the systemPrompt capability the RocKIT workspace context is
+    // passed with the first prompt instead (see `send`); nothing to do here.
     const rpc = this.rpc!
+    const setupTimeout = { timeoutMs: AcpAgentAdapter.sessionSetupTimeoutMs }
     // v2 requires `session/resume`; v1 gates it behind `sessionCapabilities.resume`.
     const resumeSupported = this.wireVersion === 2 || Boolean(capabilities?.resume)
     if (this.record.providerSessionId && resumeSupported) {
       try {
-        await rpc.request('session/resume', {
-          ...setup,
-          sessionId: this.record.providerSessionId,
-        })
+        await rpc.request(
+          'session/resume',
+          {
+            ...setup,
+            sessionId: this.record.providerSessionId,
+          },
+          setupTimeout,
+        )
         return
       } catch (error) {
-        if (!String(error).includes('-32002')) {
+        if (!(error instanceof JsonRpcResponseError) || error.code !== -32002) {
           throw error
         }
         this.restoredContextPending = hasRestorableConversation(this.record.session.messages)
@@ -327,7 +406,9 @@ export class AcpAgentAdapter implements Adapter {
       // The agent cannot resume; restore the stored transcript with the next prompt.
       this.restoredContextPending = hasRestorableConversation(this.record.session.messages)
     }
-    const started = (await rpc.request('session/new', setup)) as { sessionId?: string } | undefined
+    const started = (await rpc.request('session/new', setup, setupTimeout)) as
+      | { sessionId?: string }
+      | undefined
     if (typeof started?.sessionId !== 'string') {
       throw new Error(`The ${this.launchConfig.label} did not return a session ID.`)
     }

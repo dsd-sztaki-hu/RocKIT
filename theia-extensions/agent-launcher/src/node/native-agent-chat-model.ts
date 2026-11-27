@@ -29,8 +29,19 @@ const RESTORED_CHAT_CONTEXT_MAX_CHARS = 24000
 /** The per-provider conversation driver behind a native chat session. */
 export interface Adapter {
   send(text: string): Promise<void>
-  cancel(): Promise<void>
+  /**
+   * Requests turn cancellation. Resolves `true` when the turn is over (the
+   * chat can accept a new prompt) and `false` when the peer is still working
+   * after the bounded acknowledgement wait.
+   */
+  cancel(): Promise<boolean>
   dispose(): void
+  /**
+   * Synchronous teardown for backend shutdown: hard-kills the owned process
+   * tree without waiting for protocol close. Optional because not every
+   * adapter owns a process.
+   */
+  disposeForShutdown?(): void
 }
 
 export type SessionRecord = {

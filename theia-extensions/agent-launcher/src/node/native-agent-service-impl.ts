@@ -192,13 +192,14 @@ class ClaudeNativeAdapter implements Adapter {
     return formatRestoredConversationContext(this.record.session.messages.slice(0, -1), text)
   }
 
-  async cancel(): Promise<void> {
+  async cancel(): Promise<boolean> {
     this.cancelling = true
     await this.queryRuntime?.interrupt().catch(() => undefined)
     if (this.activeAssistant) {
       this.activeAssistant.streaming = false
       this.activeAssistant = undefined
     }
+    return true
   }
 
   dispose(): void {
@@ -456,6 +457,12 @@ export class NativeAgentServiceImpl implements NativeAgentServer {
    * Backend shutdown hook: tear down every live agent process when the
    * application quits, so detached agent processes and their children do not
    * outlive RocKIT. Registered as a `BackendApplicationContribution`.
+   *
+   * This hook runs synchronously in Theia, and unref'd cleanup timers cannot
+   * keep the event loop alive after it returns, so it hard-kills the owned
+   * process trees synchronously instead of waiting for protocol close. The
+   * transport's process-exit hook performs the same kill for exit paths that
+   * bypass this contribution.
    */
   onStop(): void {
     this.disposeAllSessions()
@@ -464,7 +471,11 @@ export class NativeAgentServiceImpl implements NativeAgentServer {
   protected disposeAllSessions(): void {
     for (const record of this.sessions.values()) {
       try {
-        record.adapter?.dispose()
+        if (record.adapter?.disposeForShutdown) {
+          record.adapter.disposeForShutdown()
+        } else {
+          record.adapter?.dispose()
+        }
       } catch {}
     }
     this.sessions.clear()
@@ -618,9 +629,17 @@ export class NativeAgentServiceImpl implements NativeAgentServer {
     if (!record) {
       return undefined
     }
-    await record.adapter?.cancel()
-    record.session.status = 'ready'
-    this.publish(record)
+    const turnEnded = await record.adapter?.cancel()
+    if (turnEnded === false) {
+      // The peer acknowledged neither completion nor cancellation within the
+      // bounded wait; it is still working, so keep the session running
+      // instead of letting a new prompt stack onto the active turn.
+      return this.clone(record.session)
+    }
+    if (record.session.status === 'running') {
+      record.session.status = 'ready'
+      this.publish(record)
+    }
     return this.clone(record.session)
   }
 

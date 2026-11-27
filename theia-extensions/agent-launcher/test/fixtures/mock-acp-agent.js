@@ -17,7 +17,11 @@
 //                      with v1 agentCapabilities incl. resume/close/systemPrompt
 //   v1-no-close        v1 peer without the close capability
 //   v1-no-resume       v1 peer without the resume capability
+//   v2-no-sysprompt    v2 peer without the systemPrompt capability
+//   v1-no-sysprompt    v1 peer without the systemPrompt capability
 //   reject-v2          rejects a v2 initialize with -32022, accepts v1
+//   hang-init          v2 peer that never answers initialize
+//   ignore-cancel      v2 peer that holds the turn and ignores session/cancel
 //   exit-during-turn   v2 peer that exits mid-prompt (code 3)
 //   v1-exit-during-turn v1 peer that exits while session/prompt is pending
 //   fail-session-new   v2 peer whose session/new fails with -32603
@@ -31,7 +35,10 @@ const logPath = process.argv[3]
 
 function logReceived(message) {
   if (logPath) {
-    fs.appendFileSync(logPath, `${JSON.stringify({ pid: process.pid, message })}\n`)
+    fs.appendFileSync(
+      logPath,
+      `${JSON.stringify({ pid: process.pid, cwd: process.cwd(), message })}\n`,
+    )
   }
 }
 
@@ -51,12 +58,22 @@ function notify(method, params) {
   send({ jsonrpc: '2.0', method, params })
 }
 
-const V1_MODES = new Set(['v1', 'v1-no-close', 'v1-no-resume', 'reject-v2', 'v1-exit-during-turn'])
+const V1_MODES = new Set([
+  'v1',
+  'v1-no-close',
+  'v1-no-resume',
+  'v1-no-sysprompt',
+  'reject-v2',
+  'v1-exit-during-turn',
+])
 const IS_V1_PEER = V1_MODES.has(mode)
 
 function initializeResult() {
   if (IS_V1_PEER) {
-    const sessionCapabilities = { systemPrompt: {} }
+    const sessionCapabilities = {}
+    if (mode !== 'v1-no-sysprompt') {
+      sessionCapabilities.systemPrompt = {}
+    }
     if (mode !== 'v1-no-resume') {
       sessionCapabilities.resume = {}
     }
@@ -70,12 +87,14 @@ function initializeResult() {
       authMethods: [],
     }
   }
+  const session = { mcp: { stdio: {} }, resume: {} }
+  if (mode !== 'v2-no-sysprompt') {
+    session.systemPrompt = {}
+  }
   return {
     protocolVersion: 2,
     info: { name: 'mock-agent', title: 'Mock Agent', version: '1.0.0' },
-    capabilities: {
-      session: { mcp: { stdio: {} }, systemPrompt: {}, resume: {} },
-    },
+    capabilities: { session },
     authMethods: [],
   }
 }
@@ -169,6 +188,9 @@ function handleMessage(message) {
   logReceived(message)
   switch (message.method) {
     case 'initialize': {
+      if (mode === 'hang-init') {
+        return
+      }
       const requested = message.params && message.params.protocolVersion
       if (mode === 'reject-v2' && requested === 2) {
         replyError(message.id, -32022, 'Unsupported protocol version')
@@ -199,6 +221,9 @@ function handleMessage(message) {
       runTurn(message)
       return
     case 'session/cancel':
+      if (mode === 'ignore-cancel') {
+        return
+      }
       cancelled = true
       if (holding) {
         holding = false
