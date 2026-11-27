@@ -30,6 +30,7 @@ import { inject, injectable, postConstruct } from '@theia/core/shared/inversify'
 import { FileService } from '@theia/filesystem/lib/browser/file-service'
 import { TerminalService } from '@theia/terminal/lib/browser/base/terminal-service'
 import { TerminalWidget } from '@theia/terminal/lib/browser/base/terminal-widget'
+import { buildCodexTerminalArgs } from './codex-terminal-args'
 import { WorkspaceService } from '@theia/workspace/lib/browser'
 import {
   getRocrateMcpServerPathCandidates,
@@ -718,11 +719,7 @@ export class AgentLauncherContribution implements MenuContribution, CommandContr
 
   protected buildRawAgentLaunchArgs(agentId: string, executable: string): string[] {
     if (agentId === 'codex') {
-      return [
-        executable,
-        '-c',
-        `developer_instructions=${toTomlBasicString(INSIDE_ROCKIT_AGENT_CONTEXT_PROMPT)}`,
-      ]
+      return buildCodexTerminalArgs(executable)
     }
     if (agentId === 'claude') {
       return [executable, '--append-system-prompt', INSIDE_ROCKIT_AGENT_CONTEXT_PROMPT]
@@ -1651,7 +1648,7 @@ export class AgentLauncherContribution implements MenuContribution, CommandContr
       let executable = await this.findExecutableInPath(
         spec.executables,
         spec.id === 'opencode' ? await this.getOpenCodeBinDirs() : [],
-        spec.id === 'opencode',
+        spec.id === 'opencode' || (isWindows && spec.id === 'codex'),
       )
       if (!executable && (await this.hasAgentMarker(spec))) {
         executable = spec.executables[0]
