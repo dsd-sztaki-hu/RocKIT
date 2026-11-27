@@ -101,6 +101,22 @@ export interface AcpProviderDescriptor {
   /** Named, reproducible blocker while {@link acceptanceReady} is false. */
   readonly blocker?: string
   /**
+   * True when a launch resolved through `resolveConfigured` (an explicitly
+   * configured local entry point) is accepted even though the PATH-detected
+   * stock installation stays blocked. Reserved for providers whose stock
+   * release fails one acceptance check that an explicitly configured,
+   * independently verified build passes; the backend still verifies the
+   * configured build's wire advertisement before any prompt, so the opt-in
+   * never widens what runs unnoticed.
+   */
+  readonly configuredLaunchAccepted?: boolean
+  /**
+   * Extra sentence appended to the provider's availability detail when it
+   * is available, explaining launch requirements the user should know
+   * (for example a connect-time verification the backend performs).
+   */
+  readonly availabilityNote?: string
+  /**
    * Explicitly configured local launch (for example a source checkout).
    * When present it takes precedence over executable search.
    */
@@ -111,6 +127,16 @@ export interface AcpProviderDescriptor {
 
 /** Environment variable holding the DeepSeek Harness source checkout. */
 export const DEEPSEEK_CHECKOUT_ENV_VAR = 'ROCKIT_ACP_DEEPSEEK_CHECKOUT'
+
+/**
+ * Environment variable holding the explicitly configured local Pi ACP
+ * adapter entry point (#27724). The stock npm `pi-acp` accepts the ACP
+ * `mcpServers` and never wires them to the agent, so PATH-detected stock
+ * installs stay gated; this opt-in names an exact installed adapter build
+ * that forwards them, and the backend verifies that build's wire
+ * advertisement before any prompt.
+ */
+export const PI_ADAPTER_ENV_VAR = 'ROCKIT_ACP_PI_ADAPTER'
 
 function homeJoin(home: string | undefined, ...segments: string[]): string[] {
   return home ? [path.join(home, ...segments)] : []
@@ -188,6 +214,41 @@ function resolveDeepSeekConfigured(
     source: 'configured',
     loginInstructions: 'Sign in to the DeepSeek Harness checkout as described in its README.',
     installHint: `Set ${DEEPSEEK_CHECKOUT_ENV_VAR} to a DeepSeek Harness source checkout with dependencies installed.`,
+  }
+}
+
+/**
+ * Resolves the Pi launch from the explicitly configured adapter entry point.
+ * The value must be an absolute path to an executable adapter entry (for
+ * example the `pi-acp` bin of an installed MCP-forwarding build); the `pi`
+ * runtime companion is required the same way as for a PATH-detected install.
+ * The backend verifies the adapter's wire advertisement before any prompt,
+ * so pointing this at the stock npm pi-acp fails closed with an actionable
+ * error instead of silently dropping the RO-Crate MCP servers.
+ */
+function resolvePiConfigured(
+  context: AcpDetectionContext,
+): DetectedAcpProviderLaunch | undefined {
+  const adapterPath = context.env[PI_ADAPTER_ENV_VAR]
+  if (!adapterPath || !isAbsoluteForPlatform(adapterPath, context.platform)) {
+    return undefined
+  }
+  if (!context.exists(adapterPath)) {
+    return undefined
+  }
+  return {
+    provider: 'pi',
+    command: adapterPath,
+    args: [],
+    label: 'Pi ACP adapter (configured)',
+    source: 'configured',
+    // The honest runtime distinguishing capability: only a build that
+    // forwards ACP session MCP servers advertises it on the wire, so the
+    // backend refuses the stock adapter before any prompt.
+    requireSessionMcpServers: true,
+    loginInstructions:
+      'Configure a Pi model provider with credentials (for example an API key in ~/.pi/agent/models.json or the environment); see the Pi coding agent documentation.',
+    installHint: `Set ${PI_ADAPTER_ENV_VAR} to the executable entry point of a pi-acp build that forwards ACP session MCP servers to the Pi agent (the stock npm pi-acp does not).`,
   }
 }
 
@@ -269,10 +330,15 @@ export const ACP_PROVIDER_DESCRIPTORS: readonly AcpProviderDescriptor[] = [
     // with the RO-Crate MCP server, cancels running turns, and completes a
     // real read_crate round trip — but its automation-only surface reports
     // committed messages, not incremental agent_message_chunk updates, so
-    // the plan's streaming acceptance check cannot pass.
+    // the plan's streaming acceptance check cannot pass. Round 2 confirmed
+    // the same in 0.2.3-alpha.2 (updates.ts still derives every ACP update
+    // from committed session events) and linked the upstream discussion
+    // where other ACP hosts report the same gap; upstream has not shipped
+    // an incremental mode. RocKIT never synthesizes streaming from the
+    // committed messages.
     acceptanceReady: false,
     blocker:
-      'its ACP server reports whole committed messages instead of incremental streaming updates, so the live streaming acceptance check cannot pass (probed against @deepseek-ai/dsh 0.2.2-rc.5; see docs/acp-provider-probes-27724.md)',
+      'its ACP server reports whole committed messages instead of incremental streaming updates, so the live streaming acceptance check cannot pass (probed against @deepseek-ai/dsh 0.2.2-rc.5 and 0.2.3-alpha.2; upstream tracks the gap in https://github.com/deepseek-ai/deepseek-harness/discussions/9928; see docs/acp-provider-probes-27724.md)',
   },
   {
     id: 'zcode',
@@ -281,17 +347,21 @@ export const ACP_PROVIDER_DESCRIPTORS: readonly AcpProviderDescriptor[] = [
     args: [],
     extraBinDirs: npmGlobalBinDirs,
     loginInstructions:
-      'Sign in to the ZCode desktop app once so ~/.zcode/v2/config.json exists; the bridge reads its credentials from there.',
+      'Sign in to the ZCode desktop app once so ~/.zcode/v2/config.json exists; the bridge reads its GLM credentials from there. Hosted credentials are required: the backend has no local model path a custom provider can fill.',
     installHint:
-      'Install the ZCode ACP server: npm install -g zcode-acp-server (it also needs the ZCode CLI from the ZCode desktop app, found via ZCODE_BIN, PATH, or the app bundle).',
-    // #27724 checkpoint 4: the npm bridge installs and negotiates ACP v1,
-    // but every turn dies without the proprietary ZCode CLI (`zcode
-    // app-server`), which only ships inside the Zhipu ZCode desktop app and
-    // needs GLM credentials; its default session mode is also the
-    // unrestricted "yolo" mode.
+      'Install the ZCode ACP server: npm install -g zcode-acp-server. It also needs the headless ZCode CLI, which ships inside the ZCode desktop app (Linux: the official .deb carries it at opt/ZCode/resources/glm/zcode.cjs; found via ZCODE_BIN, PATH, or the app bundle).',
+    // #27724 round 2: the npm bridge installs on Linux and the official
+    // ZCode 4.0.0 desktop .deb carries the headless CLI 0.18.0 it needs
+    // (ZCODE_BIN), so platform is NOT the blocker: initialize negotiates
+    // ACP v1 and session setup carries the ACP MCP server. What stops
+    // acceptance is authentication — every turn needs the app's hosted GLM
+    // credentials, and a custom local model provider cannot be injected
+    // (the app-server's personal provider registry does not ingest it) —
+    // plus the bridge's default new-session mode is the unrestricted
+    // "yolo" with no manual permission choice RocKIT could switch to.
     acceptanceReady: false,
     blocker:
-      'the bridge requires the proprietary ZCode CLI from the ZCode desktop app plus its GLM credentials (probe: `spawn failed: zcode not found`), and its default session mode is the unrestricted yolo mode; see docs/acp-provider-probes-27724.md',
+      'turns require the ZCode desktop app\u2019s hosted GLM credentials and no local model can be substituted (probe with the official Linux 4.0.0 .deb CLI 0.18.0: session setup accepted the ACP MCP server, but the custom provider was not ingested), and its default session mode is the unrestricted yolo mode with no manual permission choice; see docs/acp-provider-probes-27724.md',
   },
   {
     id: 'pi',
@@ -302,17 +372,28 @@ export const ACP_PROVIDER_DESCRIPTORS: readonly AcpProviderDescriptor[] = [
     // pi-acp is only a bridge: it spawns `pi --mode rpc`, so the Pi coding
     // agent itself must be installed next to the adapter.
     requiredCompanions: ['pi'],
+    resolveConfigured: resolvePiConfigured,
     loginInstructions:
       'Configure a Pi model provider with credentials (for example an API key in ~/.pi/agent/models.json or the environment); see the Pi coding agent documentation.',
     installHint:
-      'Install the Pi ACP adapter and the Pi coding agent: npm install -g pi-acp @earendil-works/pi-coding-agent',
-    // #27724 checkpoint 4: negotiation (v1), streaming, cancellation, and
-    // cleanup all pass, but pi-acp 0.0.35 accepts the ACP mcpServers and
-    // never wires them to the model — the RO-Crate MCP round trip cannot
-    // happen (the adapter README documents the same limitation).
+      'Install the Pi ACP adapter and the Pi coding agent: npm install -g pi-acp @earendil-works/pi-coding-agent, or set ROCKIT_ACP_PI_ADAPTER to the entry point of an installed MCP-forwarding pi-acp build.',
+    availabilityNote:
+      'embedded chat verifies at connect time that the configured adapter forwards ACP MCP servers to the agent (the stock pi-acp does not and stays disabled).',
+    // #27724 checkpoint 4: the stock npm pi-acp 0.0.35 accepts the ACP
+    // mcpServers and never wires them to the model — the RO-Crate MCP
+    // round trip cannot pass (the adapter README documents the same
+    // limitation). Round 2 verified an independently maintained port of
+    // upstream PR #164 (toonvd/pi-acp commit da62bb7) that mounts the
+    // session/new MCP servers on the pi process through a bundled
+    // extension bridge: 7/7 live checks against stock pi 1.7.0 (see
+    // docs/acp-provider-probes-27724.md). Only an explicitly configured
+    // installation of such a build is accepted, and the backend requires
+    // its wire advertisement (mcpCapabilities.http) before any prompt;
+    // PATH-detected stock pi-acp stays disabled.
     acceptanceReady: false,
+    configuredLaunchAccepted: true,
     blocker:
-      'pi-acp 0.0.35 accepts MCP servers in ACP session setup but does not wire them to the Pi agent, so the RO-Crate MCP tool round trip cannot pass; see docs/acp-provider-probes-27724.md',
+      'the stock pi-acp accepts MCP servers in ACP session setup but does not wire them to the Pi agent, so the RO-Crate MCP tool round trip cannot pass; an MCP-forwarding build can be enabled by pointing ROCKIT_ACP_PI_ADAPTER at its entry point (verified: the pi-acp PR #164 port; see docs/acp-provider-probes-27724.md)',
   },
 ]
 
@@ -333,10 +414,22 @@ export function getAcpProviderDescriptor(provider: NativeAgentProvider): AcpProv
  * chat is enabled. Shared by the availability scan and the launch path so
  * the UI gate and the backend refuse a blocked provider for the same
  * reason.
+ *
+ * When the resolved launch is passed, a provider whose PATH-detected stock
+ * installation is blocked can still accept its explicitly configured entry
+ * point (`configuredLaunchAccepted`): the opt-in is the user naming an
+ * exact installed build, and the backend verifies that build's wire
+ * advertisement before any prompt, so acceptance never widens silently.
  */
-export function getAcpAcceptanceBlocker(provider: NativeAgentProvider): string | undefined {
+export function getAcpAcceptanceBlocker(
+  provider: NativeAgentProvider,
+  launch?: DetectedAcpProviderLaunch,
+): string | undefined {
   const descriptor = getAcpProviderDescriptor(provider)
   if (descriptor.acceptanceReady === false) {
+    if (launch?.source === 'configured' && descriptor.configuredLaunchAccepted) {
+      return undefined
+    }
     return descriptor.blocker ?? 'its live acceptance checks have not passed.'
   }
   return undefined
@@ -406,30 +499,34 @@ function findExecutableInDirs(
  * Detects one provider's usable local ACP entry point. Resolves the exact
  * absolute path (Windows shims and spaced paths included), keeps the
  * executable path separate from the fixed arguments, and requires every
- * runtime companion executable (`requiredCompanions`) to resolve as well:
- * an adapter whose underlying agent is missing cannot run a turn.
+ * runtime companion executable (`requiredCompanions`) to resolve as well —
+ * however the entry point was found: an explicitly configured adapter
+ * whose underlying agent is missing cannot run a turn either.
  */
 export function detectAcpProviderLaunch(
   provider: NativeAgentProvider,
   context: AcpDetectionContext,
 ): DetectedAcpProviderLaunch | undefined {
   const descriptor = getAcpProviderDescriptor(provider)
+  const searchDirs = acpSearchDirs(descriptor, context)
+  const missingCompanions =
+    descriptor.requiredCompanions &&
+    !findExecutableInDirs(context, descriptor.requiredCompanions, searchDirs)
   const configured = descriptor.resolveConfigured?.(context)
   if (configured) {
+    if (missingCompanions) {
+      return undefined
+    }
     return configured
   }
   if (!descriptor.executables.length) {
     return undefined
   }
-  const searchDirs = acpSearchDirs(descriptor, context)
   const command = findExecutableInDirs(context, descriptor.executables, searchDirs)
   if (!command) {
     return undefined
   }
-  if (
-    descriptor.requiredCompanions &&
-    !findExecutableInDirs(context, descriptor.requiredCompanions, searchDirs)
-  ) {
+  if (missingCompanions) {
     return undefined
   }
   return {
@@ -452,6 +549,12 @@ function entryPointInstalled(
   descriptor: AcpProviderDescriptor,
   context: AcpDetectionContext,
 ): boolean {
+  // An explicitly configured entry point counts as installed too, so a
+  // configured adapter with a missing runtime companion is reported the
+  // same way as a PATH-detected one.
+  if (descriptor.resolveConfigured?.(context)) {
+    return true
+  }
   if (!descriptor.executables.length) {
     return false
   }
@@ -512,7 +615,8 @@ export function detectAcpProviderStatuses(
         detail: descriptor.installHint,
       }
     }
-    if (descriptor.acceptanceReady === false) {
+    const blocker = getAcpAcceptanceBlocker(provider, launch)
+    if (blocker) {
       // Detected, but the provider has not passed its live acceptance
       // checks: no enabled embedded chat entry until it does.
       return {
@@ -521,7 +625,7 @@ export function detectAcpProviderStatuses(
         available: false,
         detail: `Entry point detected (${launch.command}${
           launch.args.length ? ` ${launch.args.join(' ')}` : ''
-        }), but embedded chat is disabled: ${getAcpAcceptanceBlocker(provider)}`,
+        }), but embedded chat is disabled: ${blocker}`,
       }
     }
     return {
@@ -536,6 +640,7 @@ export function detectAcpProviderStatuses(
         // setup hint here: the crate stays untrusted until the user grants
         // it, and the hint says how.
         ...(descriptor.workspaceTrustHint ? [`Folder trust: ${descriptor.workspaceTrustHint}`] : []),
+        ...(descriptor.availabilityNote ? [descriptor.availabilityNote] : []),
       ].join(' '),
     }
   })

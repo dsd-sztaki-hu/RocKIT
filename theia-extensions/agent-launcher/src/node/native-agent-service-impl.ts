@@ -532,7 +532,9 @@ export class NativeAgentServiceImpl implements NativeAgentServer {
    * installed at launch time. A provider that has not passed its live
    * acceptance checks is refused here too: the UI gate and the backend
    * enforce the same rule, so a blocked provider has no enabled embedded
-   * chat entry even when its entry point is installed.
+   * chat entry even when its entry point is installed. An explicitly
+   * configured entry point that the provider accepts (Pi's MCP-forwarding
+   * adapter opt-in) passes the same rule with the launch in hand.
    */
   protected resolveProviderLaunch(provider: NativeAgentProvider): AcpAgentLaunchConfig {
     const launch = this.detectProviderLaunch(provider)
@@ -542,7 +544,7 @@ export class NativeAgentServiceImpl implements NativeAgentServer {
         `${descriptor.label} is not available for embedded chat. ${descriptor.installHint}`,
       )
     }
-    const blocker = getAcpAcceptanceBlocker(provider)
+    const blocker = getAcpAcceptanceBlocker(provider, launch)
     if (blocker) {
       const descriptor = getAcpProviderDescriptor(provider)
       throw new Error(

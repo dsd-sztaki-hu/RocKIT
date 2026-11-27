@@ -201,6 +201,64 @@ test('v2 peer that rejects v2 still connects over v1', async () => {
   })
 })
 
+test('launches requiring session MCP servers fail closed against a non-advertising v1 peer', async () => {
+  await withTempLog(async (logPath, cwd) => {
+    // The stock pi-acp shape: the peer answers initialize and session setup
+    // would succeed, but it advertises mcpCapabilities.http:false, so the
+    // servers passed in session setup would silently never reach the agent.
+    const record = makeRecord(cwd, { mcpServer: MCP_SERVER })
+    const adapter = new AcpAgentAdapter(
+      mockLaunch('v1-no-mcp', logPath, { requireSessionMcpServers: true }),
+      record,
+      () => {},
+    )
+
+    await assert.rejects(adapter.send('hello'), /does not advertise MCP server support/)
+
+    // Fail-closed before the session: the peer saw initialize (twice, for
+    // the v2-then-v1 negotiation dance) but never session/new or a prompt.
+    assert.equal(received(logPath, 'initialize').length, 2)
+    assert.equal(received(logPath, 'session/new').length, 0, 'no session was set up')
+    assert.equal(received(logPath, 'session/prompt').length, 0, 'no prompt was ever sent')
+    await shutdown(adapter, logPath)
+  })
+})
+
+test('launches requiring session MCP servers proceed against an advertising v1 peer', async () => {
+  await withTempLog(async (logPath, cwd) => {
+    // The MCP-forwarding pi-acp build shape: mcpCapabilities.http:true.
+    const record = makeRecord(cwd, { mcpServer: MCP_SERVER })
+    const adapter = new AcpAgentAdapter(
+      mockLaunch('v1-mcp', logPath, { requireSessionMcpServers: true }),
+      record,
+      () => {},
+    )
+
+    await adapter.send('hello')
+
+    assert.equal(adapter.negotiatedVersion, 1)
+    assert.equal(record.session.status, 'ready')
+    assert.equal(received(logPath, 'session/new').length, 1)
+    assert.equal(received(logPath, 'session/prompt').length, 1)
+    await shutdown(adapter, logPath)
+  })
+})
+
+test('launches requiring session MCP servers fail closed against a v2 peer without the mcp capability', async () => {
+  await withTempLog(async (logPath, cwd) => {
+    const record = makeRecord(cwd, { mcpServer: MCP_SERVER })
+    const adapter = new AcpAgentAdapter(
+      mockLaunch('v2-no-mcp', logPath, { requireSessionMcpServers: true }),
+      record,
+      () => {},
+    )
+
+    await assert.rejects(adapter.send('hello'), /does not advertise MCP server support/)
+    assert.equal(received(logPath, 'session/new').length, 0, 'no session was set up')
+    await shutdown(adapter, logPath)
+  })
+})
+
 test('v1 cancellation resolves when the prompt response reports cancelled', async () => {
   await withTempLog(async (logPath, cwd) => {
     const record = makeRecord(cwd)

@@ -179,7 +179,7 @@ test('starting a chat with an installed but blocked provider fails with the bloc
       // reports, enforced by the launch path too.
       await assert.rejects(
         service.startSession({ provider: 'zcode', cwd: '/tmp/crate' }),
-        /ZCode is not enabled for embedded chat: .*ZCode CLI/,
+        /ZCode is not enabled for embedded chat: .*ZCode desktop app/,
       )
       const statuses = await service.listAcpProviders()
       const zcode = statuses.find((status) => status.provider === 'zcode')
@@ -188,6 +188,53 @@ test('starting a chat with an installed but blocked provider fails with the bloc
     })
   } finally {
     process.env.PATH = previousPath
+    fs.rmSync(binDir, { recursive: true, force: true })
+  }
+})
+
+test('a configured Pi adapter is the accepted opt-in and arms the runtime MCP check', async () => {
+  const binDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rockit-pi-acp-'))
+  const piBin = path.join(binDir, 'pi')
+  const adapterBin = path.join(binDir, 'pi-acp-forwarding')
+  fs.writeFileSync(piBin, '#!/bin/sh\nexit 0\n', { mode: 0o755 })
+  fs.writeFileSync(adapterBin, '#!/bin/sh\nexit 0\n', { mode: 0o755 })
+  const previousPath = process.env.PATH
+  const previousAdapter = process.env.ROCKIT_ACP_PI_ADAPTER
+  process.env.PATH = `${binDir}:${previousPath}`
+  try {
+    await withService(async (service) => {
+      // Without the opt-in, a stock PATH-detected pi-acp stays blocked by
+      // the same rule the availability scan reports.
+      const stockAcp = path.join(binDir, 'pi-acp')
+      fs.writeFileSync(stockAcp, '#!/bin/sh\nexit 0\n', { mode: 0o755 })
+      await assert.rejects(
+        service.startSession({ provider: 'pi', cwd: '/tmp/crate' }),
+        /Pi Coding Agent is not enabled for embedded chat: .*does not wire them to the Pi agent/,
+      )
+      fs.rmSync(stockAcp)
+
+      // With the explicit opt-in, the configured adapter launches through
+      // the shared client with the connect-time MCP verification armed.
+      process.env.ROCKIT_ACP_PI_ADAPTER = adapterBin
+      const session = await service.startSession({ provider: 'pi', cwd: '/tmp/crate' })
+      const adapter = service.sessions.get(session.id).adapter
+      assert.equal(adapter.launchConfig.command, adapterBin)
+      assert.deepEqual(adapter.launchConfig.args, [])
+      assert.equal(adapter.launchConfig.requireSessionMcpServers, true)
+
+      const statuses = await service.listAcpProviders()
+      const pi = statuses.find((status) => status.provider === 'pi')
+      assert.equal(pi.available, true)
+      assert.match(pi.detail, /configured entry point/)
+      assert.match(pi.detail, /verifies at connect time/)
+    })
+  } finally {
+    process.env.PATH = previousPath
+    if (previousAdapter === undefined) {
+      delete process.env.ROCKIT_ACP_PI_ADAPTER
+    } else {
+      process.env.ROCKIT_ACP_PI_ADAPTER = previousAdapter
+    }
     fs.rmSync(binDir, { recursive: true, force: true })
   }
 })

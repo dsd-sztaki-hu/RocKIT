@@ -249,6 +249,11 @@ condition itself was reproduced and fixed (see the OpenCode table).
 | ZCode | `zcode-acp-server` 0.96.3 | 1 (initialize) | 0/2 turns | **Blocked: platform.** Disabled. |
 | Pi | `pi-acp` 0.0.35 + `@earendil-works/pi-coding-agent` 1.7.0 | **1** | 6/7 | **Blocked: MCP wiring.** Disabled. |
 
+(The table records this round's state. The later "Provider round 2"
+section reclassifies ZCode's blocker from platform to authentication
+after the desktop-app research, and enables Pi through the explicitly
+configured MCP-forwarding adapter opt-in — stock pi-acp stays disabled.)
+
 ### Gemini CLI (`@google/gemini-cli` 0.71.1) — 7/7
 
 | Check | Result |
@@ -530,3 +535,235 @@ manual choice offered, ineffective switch (response still auto), resumed
 auto mode with a rejected switch (all fail setup with zero `session/prompt`
 requests), the best-effort Codex policy recording instead of failing, and
 the v1 resume path reporting `yolo` through the spec field.
+
+## Provider round 2 · 2026-11-27 (Pi opt-in, ZCode reclassification, DeepSeek upstream link)
+
+- **Date:** 2026-11-27 · **OS:** Linux x64 (`linux 6.x`, Node v24.22.3) ·
+  **Scope:** the three checkpoint 4 blockers that follow-up research could
+  move: Pi (an MCP-forwarding adapter build), ZCode (the desktop-app
+  research), and DeepSeek (the upstream streaming discussion).
+- **Method (Pi):** the pinned source revision
+  `toonvd/pi-acp@da62bb74d506c601dcbd99768c3d5a28b848c5ba` — an
+  independently maintained port of upstream
+  [pi-acp PR #164](https://github.com/svkozak/pi-acp/pull/164) ("Mount
+  session/new MCP array on the pi process") plus its review follow-ups —
+  was cloned into `/tmp/opencode/pi-acp-27724/repo` (blob-filtered,
+  detached checkout at the exact commit) and **reviewed before running**:
+  `src/acp/mcp-handoff.ts`, `src/acp/pi-mcp-bridge.ts`, the handoff paths
+  of `src/acp/agent.ts` / `src/acp/session.ts` / `src/pi-rpc/process.ts`,
+  `tsup.config.ts`, and `package.json` (no install-time lifecycle scripts;
+  dependencies are `@agentclientprotocol/sdk`, `cross-spawn`, `zod`).
+  Built with `npm install --ignore-scripts` (isolated cache) + `npx tsup`
+  — no unreviewed repo script ran; the repo's own handoff/restore unit
+  tests passed (15/15) before any live run. The live probe reused the
+  checkpoint 4 fixtures unchanged: stock `@earendil-works/pi-coding-agent`
+  1.7.0 from the isolated npm install, the same agent dir
+  (`PI_CODING_AGENT_DIR`, fixture provider + `defaultModel`), the same
+  scripted model fixture, the same RO-Crate MCP server, and the same
+  spaced-path crate (`ACP Checkpoint 4 Fixture Crate`). No global installs,
+  no user configuration touched; every run bounded by the harness watchdog.
+  Harness: `/tmp/opencode/pi-acp-27724/live-acp-check-27724-pi-mcp.js`
+  (checkpoint 4 harness + a `pi-mcp`/`pi-configured` entry; kept outside
+  the repository).
+
+### What the pinned build changes (source review)
+
+Upstream PR #164 mounts the ACP `session/new` `mcpServers` on the pi
+process with **zero pi core changes**: pi-acp spawns `pi --extension
+<bridge>` with the server list in a handoff, and the bundled bridge
+registers each server through `pi.registerMcpServer` during extension
+load, so pi's own MCP extension connects them on `session_start`. The
+pinned revision hardens the PR:
+
+- the handoff travels in a **0600 temp file**
+  (`PI_ACP_MCP_SERVERS_FILE`) that the bridge reads and unlinks, not the
+  child env block — no secret leak to the process tree, no env-size
+  limits (server configs can carry credentials);
+- `toPiMcpHandoff` **validates up front** (non-empty names, pi's
+  `A-Za-z0-9_-` name rule, duplicates, `-`/`_` namespace collisions,
+  non-empty commands, http(s) URLs, a 64 KiB cap) and **refuses the
+  session** for SSE/ACP-transport elements instead of mounting nothing —
+  pi swallows extension-load errors, so one bad element would otherwise
+  silently drop *all* servers;
+- the bridge registers servers with `exposure: 'direct'` so the model
+  actually sees their tools (pi's default exposure hides them behind
+  codemode);
+- the SessionManager remembers each session's servers **in memory only**
+  (never persisted: they can hold credentials) and re-mounts them on
+  respawn; `session/delete` forgets them;
+- the adapter now advertises **`mcpCapabilities.http: true`** (HTTP
+  mounting was implemented but unclaimed in the PR).
+
+### The honest runtime distinguishing capability
+
+Both the pinned build and the stock npm release were probed with a bare
+v1 `initialize` (same environment, credentials stripped):
+
+| Build | `agentInfo` | `mcpCapabilities` |
+| --- | --- | --- |
+| pinned #164 port (`da62bb7`) | `pi-acp` 0.0.34 (fork base) | **`{ http: true, sse: false }`** |
+| stock npm `pi-acp` 0.0.35 | `pi-acp` 0.0.35 | `{ http: false, sse: false }` |
+
+Both accept the ACP `mcpServers` in `session/new` without an error, so
+session setup alone cannot distinguish them — the stock adapter stores
+the servers and never wires them (its README documents this). The
+advertised `mcpCapabilities.http` flag is the agent's own wire statement
+that correlates with actual mounting in these builds: the port advertises
+it *because* it mounts both stdio and HTTP servers; the stock adapter
+advertises `http: false`. RocKIT's backend requires this advertisement
+before any prompt, so the check fails closed against the stock adapter
+even when a user explicitly configures it.
+
+### Pi live results — 7/7, enabled through the configured opt-in
+
+Three runs through the real shared client (`AcpAgentAdapter`) with the
+real RO-Crate MCP server in ACP session setup: two with an explicit
+launch of the pinned build, one resolved end-to-end through the real
+registry detection (`ROCKIT_ACP_PI_ADAPTER` + `pi` companion + the
+acceptance rule). All three: **7/7**.
+
+| Check | Result |
+| --- | --- |
+| Negotiation + session setup | **v1**; `session/new` OK in the spaced crate directory; registry run resolved the configured launch with no acceptance blocker |
+| First turn (numbers 1–20) | completed; reply correct |
+| Incremental streaming | 20 text growth events while running |
+| Cancel mid-turn | streaming observed, `session/cancel` acknowledged, status ready after |
+| Same chat accepts another prompt | completed ("again") |
+| RO-Crate MCP tool call | **real `read_crate` activity; reply contains the fixture root title** — the model requests now carry `mcp__rocrate__*` tools next to pi's built-ins (the fixture log records them), where the stock adapter's requests carried only `read`/`bash`/`edit`/`write` |
+| Close kills the owned process tree | the entry point, its `pi` child, and the RO-Crate MCP server exited |
+
+Fail-closed verification (live): pointing `ROCKIT_ACP_PI_ADAPTER` at the
+**stock** npm `pi-acp` 0.0.35 resolves through the registry with no
+blocker (the opt-in is the user's explicit choice), and the backend then
+**refuses the launch before `session/new`** with the actionable error
+(`does not advertise MCP server support on the negotiated ACP wire …`),
+so the RO-Crate MCP servers can never silently disappear again.
+
+### Pi implementation (this round)
+
+- **Registry:** Pi gains `resolveConfigured` — `ROCKIT_ACP_PI_ADAPTER`
+  must name an absolute, existing, executable adapter entry point, and
+  the `pi` runtime companion must resolve exactly as for a PATH-detected
+  install (a configured adapter without `pi` is reported the same way:
+  runtime missing). The configured launch carries
+  `requireSessionMcpServers: true`. PATH-detected stock `pi-acp` is
+  unchanged and **stays disabled** with its blocker, which now names the
+  opt-in.
+- **Acceptance rule:** `getAcpAcceptanceBlocker` takes the resolved
+  launch; a descriptor may accept its explicitly configured entry point
+  (`configuredLaunchAccepted`) while the stock installation stays
+  blocked. Only Pi sets it. The availability scan and the backend launch
+  path share the rule as before.
+- **Shared client:** `AcpAgentLaunchConfig.requireSessionMcpServers` —
+  when set, the negotiated peer must advertise MCP server support on the
+  wire (v1: `mcpCapabilities.http === true`; v2: `session.mcp` with
+  stdio or http) or session setup fails before any prompt. The check is
+  armed only on the configured Pi launch.
+- **Tests:** registry (configured resolution + companion + relative and
+  missing paths ignored + stock stays blocked), adapter (a `http:false`
+  v1 peer is refused with zero `session/new`/`session/prompt`, a
+  `http:true` v1 peer completes the turn, a v2 peer without `session.mcp`
+  is refused), service (the configured adapter launches with the check
+  armed; the stock PATH install keeps failing with the blocker). Full
+  suite: 91/91.
+
+**Honest limits.** The model is the scripted fixture, not a hosted
+provider (real credentials remain user-provided). PR #164 is **open and
+unmerged** upstream as of 2026-11-27; the probed revision is the pinned
+commit of an independently maintained port, and the acceptance evidence
+is tied to exactly that revision (`da62bb7`) plus stock pi 1.7.0. The
+opt-in trusts the user's exact installed path, but the wire check fails
+closed against any build that does not advertise MCP forwarding —
+including the stock release and any future build that stops forwarding.
+No custom RocKIT Pi protocol was implemented and no configuration is
+injected or written into the agent's directories.
+
+**Runnable setup** (what the verified path needs on a user machine):
+
+```sh
+# 1. Install the Pi coding agent (stock release).
+npm install -g @earendil-works/pi-coding-agent
+
+# 2. Install an MCP-forwarding pi-acp build and note its bin path, e.g.
+#    from the verified pinned revision:
+#      git clone https://github.com/toonvd/pi-acp && cd pi-acp
+#      git checkout da62bb74d506c601dcbd99768c3d5a28b848c5ba
+#      npm install --ignore-scripts && npx tsup
+#    -> the entry point is ./dist/index.js (executable, shebang `node`)
+#    (an npm-installed fork provides the same through its `pi-acp` bin)
+
+# 3. Point RocKIT at the exact adapter entry point (backend environment):
+export ROCKIT_ACP_PI_ADAPTER=/absolute/path/to/pi-acp/dist/index.js
+
+# 4. Configure a Pi model provider with real credentials
+#    (~/.pi/agent/models.json, or PI_CODING_AGENT_DIR for a custom dir).
+```
+
+The stock `npm install -g pi-acp` **without** step 3 keeps Pi disabled
+with the MCP-wiring blocker, and even with step 3 pointed at the stock
+install the backend refuses the connect (verified above).
+
+### ZCode — platform blocker reclassified to authentication
+
+Checkpoint 4 called ZCode "blocked on platform" because the bridge could
+not find the proprietary CLI on this VM. Follow-up research on the
+official **ZCode 4.0.0 Linux desktop `.deb`** (unpacked without
+installing, then removed again for disk) corrects that: Linux is a
+supported platform.
+
+- The `.deb` ships the headless CLI 0.18.0 at
+  `opt/ZCode/resources/glm/zcode.cjs` — exactly what the bridge needs
+  (`ZCODE_BIN`). With it, bridge 0.96.3 negotiates **ACP v1** and session
+  setup is accepted, with the ACP MCP server carried into the backend's
+  `session/create` (the bridge merges client servers with the user's
+  configured set; probe artifacts:
+  `/tmp/opencode/acp-cp4/zcode-backend-catalog-probe.js`).
+- **Blocker (authentication):** every turn needs the desktop app's
+  **hosted GLM credentials**, and no local model can be substituted — a
+  custom fixture provider pushed through
+  `provider/updateAccountConfig` + `provider/refreshRegistry` was **not
+  ingested** by the app-server's personal provider registry (the model
+  fixture received no requests; artifacts:
+  `zcode-create-fixture-provider.mjs`, `zcode-fixture-requests.jsonl`).
+  Fixture-based verification is therefore impossible; only
+  user-provided ZCode desktop credentials could complete the acceptance
+  checks.
+- **Approval mode:** the bridge's default new-session mode is the
+  unrestricted `yolo` (`ZCODE_ACP_MODE` or the user config's
+  `session.mode` override it; the mode vocabulary is
+  plan/build/edit/guarded/yolo, with `guarded` being yolo semantics plus
+  a one-time approval on AST-recognized dangerous shell commands).
+  **No launch environment was added** — real approval behavior is
+  unverifiable without credentials, and RocKIT does not enable or trust
+  broad yolo/guarded modes. What is verified from bridge source review:
+  none of the advertised modes is a manual permission choice, so
+  RocKIT's existing fail-closed manual-approval enforcement would refuse
+  a yolo session (no manual choice offered) rather than send prompts —
+  the check stays as is.
+- The registry's ZCode blocker and install hint now state the
+  authentication limit and the Linux `.deb` CLI location; the checkpoint
+  4 packaging observation (machine-global
+  `~/.config/zcode-acp/sandbox.json` on first run) still stands. ZCode
+  stays disabled.
+
+### DeepSeek — upstream discussion linked; committed-text limit confirmed in both versions
+
+- Upstream discussion
+  [#9928](https://github.com/deepseek-ai/deepseek-harness/discussions/9928)
+  ("ACP: opt-in incremental `agent_message_chunk` /
+  `agent_thought_chunk` while a response streams", opened 2026-10-17)
+  confirms the design from the agent side: ACP updates are derived from
+  the committed `assistant/message`, raw provider deltas stay off the
+  wire, and a client sees nothing until the whole model response
+  finishes (a second ACP host reports the same ~28 s empty-bubble
+  behavior). An opt-in incremental mode is proposed but **not shipped**.
+- Independently re-verified in source this round:
+  `dsh-v0.2.3-alpha.2`'s `packages/acp/acp/src/updates.ts` is still
+  headed "Standard ACP updates derived from committed DSH session
+  events" — `assistantUpdates` converts one **committed**
+  `assistant/message` event's blocks in order, exactly like 0.2.2-rc.5.
+- DeepSeek therefore stays disabled with the true limit stated (whole
+  committed messages, both probed versions, upstream tracking link) in
+  the registry blocker and here. **RocKIT never synthesizes streaming**
+  from the committed messages: the incremental-streaming acceptance
+  check stays failed until upstream ships real deltas.

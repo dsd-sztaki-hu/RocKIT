@@ -52,6 +52,12 @@
 //                      stderr lines but otherwise behaves like v2
 //   trust-fatal        v2 peer that logs an untrusted-workspace stderr line
 //                      and exits before answering initialize
+//   v1-no-mcp          v1 peer advertising mcpCapabilities.http:false (the
+//                      stock pi-acp shape: accepts and drops session MCP
+//                      servers)
+//   v1-mcp             v1 peer advertising mcpCapabilities.http:true (the
+//                      MCP-forwarding pi-acp build shape)
+//   v2-no-mcp          v2 peer whose session capabilities omit mcp
 //
 // Prompt text containing "hold" keeps the turn running until session/cancel.
 
@@ -109,6 +115,8 @@ const V1_MODES = new Set([
   'v1-exit-during-turn',
   'v1-yolo-mode',
   'v1-resume-yolo',
+  'v1-no-mcp',
+  'v1-mcp',
 ])
 const IS_V1_PEER = V1_MODES.has(mode)
 
@@ -124,14 +132,25 @@ function initializeResult() {
     if (mode !== 'v1-no-close') {
       sessionCapabilities.close = {}
     }
+    const agentCapabilities = { sessionCapabilities }
+    if (mode === 'v1-no-mcp' || mode === 'v1-mcp') {
+      // The pi-acp capability shapes: the stock adapter accepts the ACP
+      // mcpServers but advertises http:false (it never wires them to the
+      // agent), the MCP-forwarding builds advertise http:true.
+      agentCapabilities.mcpCapabilities =
+        mode === 'v1-mcp' ? { http: true, sse: false } : { http: false, sse: false }
+    }
     return {
       protocolVersion: 1,
       agentInfo: { name: 'mock-agent', version: '1.0.0' },
-      agentCapabilities: { sessionCapabilities },
+      agentCapabilities,
       authMethods: [],
     }
   }
   const session = { mcp: { stdio: {} }, resume: {} }
+  if (mode === 'v2-no-mcp') {
+    delete session.mcp
+  }
   if (mode !== 'v2-no-sysprompt') {
     session.systemPrompt = {}
   }

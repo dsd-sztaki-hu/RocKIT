@@ -6,6 +6,7 @@ const test = require('node:test')
 const {
   ACP_PROVIDER_DESCRIPTORS,
   DEEPSEEK_CHECKOUT_ENV_VAR,
+  PI_ADAPTER_ENV_VAR,
   detectAcpProviderLaunch,
   detectAcpProviderStatuses,
 } = require('../lib/node/acp-provider-registry')
@@ -266,7 +267,7 @@ test('an installed but acceptance-blocked provider stays unavailable with its bl
   const zcode = statuses.find((status) => status.provider === 'zcode')
   assert.equal(zcode.available, false, 'a blocked provider has no enabled embedded chat entry')
   assert.match(zcode.detail, /Entry point detected/)
-  assert.match(zcode.detail, /embedded chat is disabled: .*ZCode CLI/)
+  assert.match(zcode.detail, /embedded chat is disabled: .*hosted GLM credentials/)
 
   // A configured DeepSeek checkout is blocked the same way: the launch
   // resolves, but the streaming acceptance gap keeps it disabled.
@@ -308,6 +309,85 @@ test('the Pi adapter needs the Pi agent installed next to it', () => {
   )
   pi = statuses.find((status) => status.provider === 'pi')
   assert.equal(pi.available, false, 'Pi stays blocked until its MCP wiring passes acceptance')
+  assert.match(pi.detail, /does not wire them to the Pi agent/)
+  assert.match(pi.detail, /ROCKIT_ACP_PI_ADAPTER/, 'the blocker names the configured opt-in')
+})
+
+test('Pi resolves from the explicitly configured MCP-forwarding adapter', () => {
+  const dir = '/opt/agents'
+  const adapterPath = '/opt/builds/pi-acp/dist/index.js'
+  const env = {
+    PATH: `/usr/bin:${dir}`,
+    [PI_ADAPTER_ENV_VAR]: adapterPath,
+  }
+  const everything = (candidate) =>
+    candidate === adapterPath || candidate === path.join(dir, 'pi')
+
+  // The configured launch resolves with the runtime capability requirement
+  // armed, and the availability scan reports it as the enabled opt-in.
+  const launch = detectAcpProviderLaunch('pi', makeContext({ env, exists: everything }))
+  assert.equal(launch.command, adapterPath)
+  assert.deepEqual(launch.args, [])
+  assert.equal(launch.source, 'configured')
+  assert.equal(launch.requireSessionMcpServers, true)
+
+  const statuses = detectAcpProviderStatuses(makeContext({ env, exists: everything }))
+  const pi = statuses.find((status) => status.provider === 'pi')
+  assert.equal(pi.available, true, 'the explicitly configured adapter is the accepted opt-in')
+  assert.match(pi.detail, /configured entry point/)
+  assert.match(pi.detail, /verifies at connect time/)
+
+  // The configured adapter still needs the Pi runtime companion.
+  const noPi = detectAcpProviderLaunch(
+    'pi',
+    makeContext({ env, exists: (candidate) => candidate === adapterPath }),
+  )
+  assert.equal(noPi, undefined)
+  const blockedStatuses = detectAcpProviderStatuses(
+    makeContext({ env, exists: (candidate) => candidate === adapterPath }),
+  )
+  const blocked = blockedStatuses.find((status) => status.provider === 'pi')
+  assert.equal(blocked.available, false)
+  assert.match(blocked.detail, /runtime is missing: install pi/)
+
+  // A relative or missing configured path is ignored: no silent fallback
+  // onto an arbitrary relative script, and no availability without the
+  // exact installed entry point.
+  assert.equal(
+    detectAcpProviderLaunch(
+      'pi',
+      makeContext({ env: { ...env, [PI_ADAPTER_ENV_VAR]: 'pi-acp' }, exists: everything }),
+    ),
+    undefined,
+  )
+  assert.equal(
+    detectAcpProviderLaunch(
+      'pi',
+      makeContext({
+        env: { ...env, [PI_ADAPTER_ENV_VAR]: '/opt/builds/pi-acp/missing.js' },
+        exists: everything,
+      }),
+    ),
+    undefined,
+  )
+})
+
+test('the stock PATH-detected Pi adapter stays blocked without the configured opt-in', () => {
+  const dir = '/opt/agents'
+  const context = makeContext({
+    env: { PATH: `/usr/bin:${dir}` },
+    exists: (candidate) =>
+      candidate === path.join(dir, 'pi-acp') || candidate === path.join(dir, 'pi'),
+  })
+  // No ROCKIT_ACP_PI_ADAPTER: the PATH-detected stock adapter keeps its
+  // blocker even though the launch itself resolves.
+  const launch = detectAcpProviderLaunch('pi', context)
+  assert.equal(launch.source, 'path')
+  assert.equal(launch.requireSessionMcpServers, undefined)
+  const statuses = detectAcpProviderStatuses(context)
+  const pi = statuses.find((status) => status.provider === 'pi')
+  assert.equal(pi.available, false)
+  assert.match(pi.detail, /embedded chat is disabled/)
   assert.match(pi.detail, /does not wire them to the Pi agent/)
 })
 

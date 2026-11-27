@@ -86,6 +86,22 @@ export interface AcpAgentLaunchConfig {
    * the agent's own mechanism.
    */
   readonly workspaceTrustHint?: string
+  /**
+   * True for providers whose embedded chat depends on the MCP servers
+   * passed in ACP session setup actually reaching the agent. The shared
+   * client then requires the negotiated peer to advertise MCP server
+   * support on the wire and fails session setup — before any prompt — when
+   * it does not.
+   *
+   * Pi is the case (#27724): the stock npm `pi-acp` accepts the ACP
+   * `mcpServers` and silently never wires them to the agent, advertising
+   * `mcpCapabilities.http: false`, while the verified MCP-forwarding builds
+   * (the pi-acp PR #164 port) advertise `http: true` because they mount
+   * both stdio and HTTP servers on the pi process. The advertisement is
+   * the agent's own wire statement, so the check fails closed against any
+   * build that does not declare it.
+   */
+  readonly requireSessionMcpServers?: boolean
 }
 
 /** How long to wait for the peer's `session/close` response before killing it. */
@@ -399,6 +415,7 @@ export class AcpAgentAdapter implements Adapter {
       this.wireVersion = wireVersion
       this.agentCapabilities =
         (wireVersion === 2 ? initialized.capabilities : initialized.agentCapabilities) ?? {}
+      this.assertRequiredSessionMcpSupport()
       await this.setUpSession()
     } catch (error) {
       this.releaseConnection()
@@ -412,6 +429,44 @@ export class AcpAgentAdapter implements Adapter {
     if (this.closed) {
       throw new Error('The native agent chat session was closed.')
     }
+  }
+
+  /**
+   * Fails closed for launches that depend on the ACP session `mcpServers`
+   * actually reaching the agent (see `requireSessionMcpServers`): a peer
+   * that does not advertise MCP server support on the negotiated wire gets
+   * no session and no prompt, instead of a chat whose RO-Crate MCP tools
+   * silently never arrive.
+   *
+   * Version-aware by necessity: v1 agents advertise MCP transports through
+   * `agentCapabilities.mcpCapabilities` (booleans), v2 agents through
+   * `capabilities.session.mcp` (present objects). For the v1 Pi case the
+   * honest signal is `http: true` — the stock adapter advertises
+   * `http: false` while accepting and dropping the servers, the forwarding
+   * builds advertise `http: true` because they mount both transports.
+   */
+  protected assertRequiredSessionMcpSupport(): void {
+    if (!this.launchConfig.requireSessionMcpServers) {
+      return
+    }
+    const forwards =
+      this.wireVersion === 2
+        ? Boolean(
+            this.agentCapabilities?.session?.mcp &&
+              (this.agentCapabilities.session.mcp.stdio ||
+                this.agentCapabilities.session.mcp.http),
+          )
+        : this.agentCapabilities?.mcpCapabilities?.http === true
+    if (forwards) {
+      return
+    }
+    throw new Error(
+      `The ${this.launchConfig.label} does not advertise MCP server support on the negotiated ` +
+        'ACP wire, so the RO-Crate MCP servers passed in session setup would never reach the ' +
+        'agent. Point the configured entry point at a build that forwards them ' +
+        '(for Pi: the pi-acp PR #164 port, an MCP-forwarding adapter build; ' +
+        'see docs/acp-provider-probes-27724.md).',
+    )
   }
 
   /**
