@@ -35,6 +35,8 @@ export class JsonRpcChildProcess extends EventEmitter {
       env,
       shell: launch.shell,
       stdio: 'pipe',
+      // Agent processes and their children must stay invisible on Windows.
+      windowsHide: true,
     })
     this.child.stdout.on('data', (chunk: Buffer) => this.handleStdout(chunk))
     this.child.stderr.on('data', (chunk: Buffer) => this.emit('stderr', chunk.toString()))

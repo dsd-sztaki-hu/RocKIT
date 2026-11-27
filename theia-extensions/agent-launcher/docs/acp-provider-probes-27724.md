@@ -28,7 +28,7 @@ and date.
 | --- | --- | --- | --- | --- | --- | --- |
 | Codex | RocKIT-bundled `@agentclientprotocol/codex-acp` 2.12.1 (`node …/codex-acp/dist/index.js`) | **2** (v2 request accepted) | session: prompt{embeddedContext,image}, mcp{stdio,http,acp}, delete, additionalDirectories, fork, options, title, systemPrompt; auth.status; providers | `api-key`, `chat-gpt` (agent flows) | `session/new` OK (id + configOptions + availableCommands); `session/close` OK | **Verified to session setup** |
 | Claude Code | `claude-agent-acp` — not installed | — | — | — | — | **Blocked: installation.** No `claude` CLI and no `claude-agent-acp` on PATH (`command -v` empty, no `~/.claude`). |
-| OpenCode | `~/.opencode/bin/opencode acp` · v2.4.2 | **1** (v2 request answered `protocolVersion: 1`; fresh v1 init OK) | loadSession; prompt{embeddedContext,image}; mcp{http}; sessionCapabilities{additionalDirectories, close, delete, fork, list, resume} | `opencode-login` (terminal flow) | `session/new` OK in crate dir with spaces; `session/close` OK | **Verified to session setup.** No authenticated integration on this VM, so prompting would fail until `opencode auth login` (auth, not protocol, blocker). |
+| OpenCode | `~/.opencode/bin/opencode acp` · v2.4.2 | **1** (v2 request answered `protocolVersion: 1`; fresh v1 init OK) | loadSession; prompt{embeddedContext,image}; mcp{http}; sessionCapabilities{additionalDirectories, close, delete, fork, list, resume} | `opencode-login` (terminal flow) | `session/new` OK in crate dir with spaces; `session/close` OK | **Verified to session setup.** `opencode auth list` shows no authenticated integration, yet a checkpoint 1 live smoke still completed a full v1 turn from the shared client (see below), so a local or anonymous model path exists on this VM. |
 | Gemini CLI | `gemini --acp` — not installed | — | — | — | — | **Blocked: installation.** No `gemini` on PATH, no `~/.gemini`. |
 | Qwen Code | `qwen --acp` — not installed | — | — | — | — | **Blocked: installation.** No `qwen` on PATH, no `~/.qwen`. |
 | DeepSeek Harness | `pnpm dsh --profile acp` from a configured local checkout | — | — | — | — | **Blocked: installation.** `pnpm` is available but no DeepSeek Harness source checkout is configured on this VM (no `~/deepseek*`). |
@@ -63,7 +63,11 @@ this VM), and **protocol** (negotiation or session failure — none observed).
   `mcpServers: []`, and answered `available_commands_update` notifications.
 - Auth state on this VM: `opencode auth list` → “No authenticated
   integrations”. `session/new` still works, so session setup does not require
-  auth; live prompting needs `opencode auth login` first.
+  auth. A checkpoint 1 live smoke through the extracted shared ACP client
+  (`AcpAgentAdapter`) additionally completed a full v1 turn — negotiation
+  down to v1, session setup in a spaced crate directory, streamed reply, and
+  v1 prompt-response completion — so an unauthenticated local or anonymous
+  model path is available in this OpenCode installation.
 
 ## Reproducing a probe round
 

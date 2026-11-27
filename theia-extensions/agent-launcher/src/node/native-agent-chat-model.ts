@@ -1,0 +1,134 @@
+// ******************************************************************************************
+// Copyright (C) 2025-2026 SZTAKI, Department of Distributed Systems (https://dsd.sztaki.hu).
+//
+// SPDX-License-Identifier: Apache-2.0
+// ******************************************************************************************
+
+import type {
+  NativeAgentMessage,
+  NativeAgentMcpServer,
+  NativeAgentSession,
+} from '../common/native-agent-protocol'
+
+/**
+ * Provider-neutral chat model pieces shared by the agent adapters and the
+ * native agent service. Keeping them here lets the ACP client
+ * (`acp-agent-adapter.ts`) and the service stay decoupled.
+ */
+
+export const ROCKIT_AGENT_CONTEXT_PROMPT = [
+  'You are embedded in RocKIT as an RO-Crate data steward. Prefer RO-Crate MCP tools for metadata edits and keep responses concise.',
+  'You are launched from inside RocKIT.',
+  'The configured RO-Crate MCP server is called RO-Crate MCP and VibeARP. When the user says either call name, use the configured RO-Crate MCP tools (often shown as rocrate); do not search for another MCP server.',
+  'Before doing RO-Crate work, call the RO-Crate MCP tool `set_agent_session_context` with {"launchContext":"inside_rockit","editorAlreadyOpen":true}.',
+  'Because RocKIT is already open for this session, do not suggest opening AROMA after edits.',
+].join('\n')
+
+const RESTORED_CHAT_CONTEXT_MAX_CHARS = 24000
+
+/** The per-provider conversation driver behind a native chat session. */
+export interface Adapter {
+  send(text: string): Promise<void>
+  cancel(): Promise<void>
+  dispose(): void
+}
+
+export type SessionRecord = {
+  session: NativeAgentSession
+  adapter?: Adapter
+  title?: string
+  providerSessionId?: string
+  mcpServer?: NativeAgentMcpServer
+}
+
+export function nowIso(): string {
+  return new Date().toISOString()
+}
+
+export function id(prefix: string): string {
+  return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
+}
+
+export function prettyJson(value: unknown): string {
+  try {
+    return JSON.stringify(value, null, 2)
+  } catch {
+    return String(value)
+  }
+}
+
+export function appendMessage(
+  session: NativeAgentSession,
+  role: NativeAgentMessage['role'],
+  text: string,
+  streaming = false,
+  details?: NativeAgentMessage['details'],
+): NativeAgentMessage {
+  const message = { id: id('msg'), role, text, createdAt: nowIso(), streaming, details }
+  session.messages.push(message)
+  session.updatedAt = message.createdAt
+  return message
+}
+
+export function appendToMessage(message: NativeAgentMessage, text: string): void {
+  message.text += text
+}
+
+export function appendActivity(
+  session: NativeAgentSession,
+  text: string,
+  detailTitle: string,
+  detailValue: unknown,
+): NativeAgentMessage {
+  return appendMessage(session, 'activity', text, false, [
+    {
+      title: detailTitle,
+      text: typeof detailValue === 'string' ? detailValue : prettyJson(detailValue),
+      language: typeof detailValue === 'string' ? undefined : 'json',
+    },
+  ])
+}
+
+export function hasRestorableConversation(messages: NativeAgentMessage[]): boolean {
+  return messages.some((message) =>
+    (message.role === 'user' || message.role === 'assistant') && Boolean(message.text.trim()),
+  )
+}
+
+export function formatRestoredConversationContext(messages: NativeAgentMessage[], currentText: string): string {
+  const transcript = serializeRestoredConversation(messages)
+  if (!transcript) {
+    return currentText
+  }
+  return [
+    'A previous RocKIT native chat session was reopened. Use the restored transcript below as conversation context, then answer only the newest user message.',
+    '',
+    '<restored_chat_transcript>',
+    transcript,
+    '</restored_chat_transcript>',
+    '',
+    'Newest user message:',
+    currentText,
+  ].join('\n')
+}
+
+function serializeRestoredConversation(messages: NativeAgentMessage[]): string {
+  const lines: string[] = []
+  for (const message of messages) {
+    if (message.role !== 'user' && message.role !== 'assistant') {
+      continue
+    }
+    const text = message.text.trim()
+    if (!text) {
+      continue
+    }
+    lines.push(`## ${message.role} (${message.createdAt})`)
+    lines.push(text)
+    lines.push('')
+  }
+  const transcript = lines.join('\n').trim()
+  if (transcript.length <= RESTORED_CHAT_CONTEXT_MAX_CHARS) {
+    return transcript
+  }
+  return `[Earlier restored chat omitted; showing the most recent ${RESTORED_CHAT_CONTEXT_MAX_CHARS} characters.]\n${transcript.slice(-RESTORED_CHAT_CONTEXT_MAX_CHARS)}`
+}

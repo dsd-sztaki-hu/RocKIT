@@ -20,7 +20,6 @@ import {
   NativeAgentClient,
   NativeChatSessionIndex,
   NativeAgentMessage,
-  NativeAgentMcpServer,
   NativeAgentProvider,
   NativeAgentServer,
   NativeAgentSession,
@@ -29,44 +28,25 @@ import {
   SendNativeAgentMessageInput,
   StartNativeAgentSessionInput,
 } from '../common/native-agent-protocol'
-import { JsonRpcChildProcess, JsonRpcMessage } from './json-rpc-child-process'
-
-const ROCKIT_AGENT_CONTEXT_PROMPT =
-  [
-    'You are embedded in RocKIT as an RO-Crate data steward. Prefer RO-Crate MCP tools for metadata edits and keep responses concise.',
-    'You are launched from inside RocKIT.',
-    'The configured RO-Crate MCP server is called RO-Crate MCP and VibeARP. When the user says either call name, use the configured RO-Crate MCP tools (often shown as rocrate); do not search for another MCP server.',
-    'Before doing RO-Crate work, call the RO-Crate MCP tool `set_agent_session_context` with {"launchContext":"inside_rockit","editorAlreadyOpen":true}.',
-    'Because RocKIT is already open for this session, do not suggest opening AROMA after edits.',
-  ].join('\n')
-const RESTORED_CHAT_CONTEXT_MAX_CHARS = 24000
-
-type Adapter = {
-  send(text: string): Promise<void>
-  cancel(): Promise<void>
-  dispose(): void
-}
-
-type SessionRecord = {
-  session: NativeAgentSession
-  adapter?: Adapter
-  title?: string
-  providerSessionId?: string
-  mcpServer?: NativeAgentMcpServer
-}
+import {
+  Adapter,
+  appendActivity,
+  appendMessage,
+  appendToMessage,
+  formatRestoredConversationContext,
+  hasRestorableConversation,
+  id,
+  nowIso,
+  prettyJson,
+  ROCKIT_AGENT_CONTEXT_PROMPT,
+  SessionRecord,
+} from './native-agent-chat-model'
+import { AcpAgentAdapter, AcpAgentLaunchConfig } from './acp-agent-adapter'
 
 type StoredNativeChatSession = NativeChatSessionIndex & {
   messages: NativeAgentMessage[]
   lastError?: string
   providerSessionId?: string
-}
-
-function nowIso(): string {
-  return new Date().toISOString()
-}
-
-function id(prefix: string): string {
-  return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
 }
 
 function findExecutable(candidates: string[]): string | undefined {
@@ -92,90 +72,6 @@ function findExecutable(candidates: string[]): string | undefined {
     }
   }
   return undefined
-}
-
-function appendMessage(
-  session: NativeAgentSession,
-  role: NativeAgentMessage['role'],
-  text: string,
-  streaming = false,
-  details?: NativeAgentMessage['details'],
-): NativeAgentMessage {
-  const message = { id: id('msg'), role, text, createdAt: nowIso(), streaming, details }
-  session.messages.push(message)
-  session.updatedAt = message.createdAt
-  return message
-}
-
-function appendToMessage(message: NativeAgentMessage, text: string): void {
-  message.text += text
-}
-
-function prettyJson(value: unknown): string {
-  try {
-    return JSON.stringify(value, null, 2)
-  } catch {
-    return String(value)
-  }
-}
-
-function appendActivity(
-  session: NativeAgentSession,
-  text: string,
-  detailTitle: string,
-  detailValue: unknown,
-): NativeAgentMessage {
-  return appendMessage(session, 'activity', text, false, [
-    {
-      title: detailTitle,
-      text: typeof detailValue === 'string' ? detailValue : prettyJson(detailValue),
-      language: typeof detailValue === 'string' ? undefined : 'json',
-    },
-  ])
-}
-
-function hasRestorableConversation(messages: NativeAgentMessage[]): boolean {
-  return messages.some((message) =>
-    (message.role === 'user' || message.role === 'assistant') && Boolean(message.text.trim()),
-  )
-}
-
-function formatRestoredConversationContext(messages: NativeAgentMessage[], currentText: string): string {
-  const transcript = serializeRestoredConversation(messages)
-  if (!transcript) {
-    return currentText
-  }
-  return [
-    'A previous RocKIT native chat session was reopened. Use the restored transcript below as conversation context, then answer only the newest user message.',
-    '',
-    '<restored_chat_transcript>',
-    transcript,
-    '</restored_chat_transcript>',
-    '',
-    'Newest user message:',
-    currentText,
-  ].join('\n')
-}
-
-function serializeRestoredConversation(messages: NativeAgentMessage[]): string {
-  const lines: string[] = []
-  for (const message of messages) {
-    if (message.role !== 'user' && message.role !== 'assistant') {
-      continue
-    }
-    const text = message.text.trim()
-    if (!text) {
-      continue
-    }
-    lines.push(`## ${message.role} (${message.createdAt})`)
-    lines.push(text)
-    lines.push('')
-  }
-  const transcript = lines.join('\n').trim()
-  if (transcript.length <= RESTORED_CHAT_CONTEXT_MAX_CHARS) {
-    return transcript
-  }
-  return `[Earlier restored chat omitted; showing the most recent ${RESTORED_CHAT_CONTEXT_MAX_CHARS} characters.]\n${transcript.slice(-RESTORED_CHAT_CONTEXT_MAX_CHARS)}`
 }
 
 type ClaudeAgentSdkModule = typeof import('@anthropic-ai/claude-agent-sdk')
@@ -230,262 +126,32 @@ class AsyncMessageQueue<T> implements AsyncIterable<T> {
   }
 }
 
-/** ACP is the agent boundary; RocKIT keeps only its UI-facing chat model here. */
-export class CodexAcpAdapter implements Adapter {
-  protected rpc: JsonRpcChildProcess | undefined
-  protected disposed = false
-  protected restoredContextPending: boolean
-  protected readonly assistantMessages = new Map<string, NativeAgentMessage>()
-  protected readonly toolMessages = new Map<string, NativeAgentMessage>()
-  protected readonly toolStates = new Map<string, Record<string, unknown>>()
-  protected pendingCancel: (() => void) | undefined
-  protected turnActive = false
-
-  constructor(
-    protected readonly record: SessionRecord,
-    protected readonly publish: () => void,
-  ) {
-    this.restoredContextPending = hasRestorableConversation(record.session.messages) && !record.providerSessionId
+/**
+ * Codex embedded chat on the shared ACP client. Process launch details are
+ * provider configuration; all ACP message handling lives in
+ * {@link AcpAgentAdapter}. The adapter package includes the matching Codex
+ * runtime, so Electron is used as Node in packaged builds and no system Node
+ * installation is needed.
+ */
+export class CodexAcpAdapter extends AcpAgentAdapter {
+  constructor(record: SessionRecord, publish: () => void) {
+    super(codexAcpLaunchConfig(), record, publish)
   }
+}
 
-  async send(text: string): Promise<void> {
-    await this.ensureStarted()
-    const inputText = this.restoredContextPending
-      ? formatRestoredConversationContext(this.record.session.messages.slice(0, -1), text)
-      : text
-    this.restoredContextPending = false
-    this.turnActive = true
-    try {
-      await this.rpc!.request('session/prompt', {
-        sessionId: this.record.providerSessionId,
-        prompt: [{ type: 'text', text: inputText }],
-      })
-    } catch (error) {
-      this.turnActive = false
-      throw error
-    }
+export function codexAcpLaunchConfig(): AcpAgentLaunchConfig {
+  const entryPoint = require.resolve('@agentclientprotocol/codex-acp/dist/index.js')
+  const env: NodeJS.ProcessEnv = {
+    INITIAL_AGENT_MODE: 'agent-full-access',
   }
-
-  async cancel(): Promise<void> {
-    if (!this.rpc || !this.record.providerSessionId || !this.turnActive) {
-      return
-    }
-    const completion = new Promise<void>((resolve) => {
-      this.pendingCancel = resolve
-    })
-    this.rpc.notify('session/cancel', { sessionId: this.record.providerSessionId })
-    await completion
+  if (process.versions.electron) {
+    env.ELECTRON_RUN_AS_NODE = '1'
   }
-
-  dispose(): void {
-    this.disposed = true
-    this.pendingCancel?.()
-    this.pendingCancel = undefined
-    this.turnActive = false
-    this.rpc?.dispose()
-    this.rpc = undefined
-    for (const message of this.assistantMessages.values()) {
-      message.streaming = false
-    }
-  }
-
-  protected async ensureStarted(): Promise<void> {
-    if (this.rpc) {
-      return
-    }
-    this.disposed = false
-    // The adapter package includes the matching Codex runtime. Electron is
-    // used as Node in packaged builds, so no system Node installation is needed.
-    const entryPoint = require.resolve('@agentclientprotocol/codex-acp/dist/index.js')
-    const env: NodeJS.ProcessEnv = {
-      ...process.env,
-      INITIAL_AGENT_MODE: 'agent-full-access',
-    }
-    if (process.versions.electron) {
-      env.ELECTRON_RUN_AS_NODE = '1'
-    }
-    const rpc = new JsonRpcChildProcess(process.execPath, [entryPoint], this.record.session.cwd, env)
-    this.rpc = rpc
-    rpc.on('message', (message: JsonRpcMessage) => this.handleMessage(message))
-    rpc.on('error', (error: Error) => this.handleRuntimeFailure(error.message))
-    rpc.on('exit', ({ code, signal }: { code: number | null; signal: string | null }) => {
-      if (!this.disposed) {
-        this.handleRuntimeFailure(`Codex ACP exited (code=${code ?? 'null'}, signal=${signal ?? 'null'}).`)
-      }
-    })
-    rpc.on('stderr', (line: string) => {
-      if (line.trim()) {
-        appendActivity(this.record.session, 'Codex runtime output', 'stderr', line.trim())
-        this.publish()
-      }
-    })
-    try {
-      const initialized = (await rpc.request('initialize', {
-        protocolVersion: 2,
-        capabilities: {},
-        info: { name: 'rockit', title: 'RocKIT', version: '1.1.0' },
-      })) as any
-      if (initialized?.protocolVersion !== 2 || !initialized?.capabilities?.session) {
-        throw new Error('The Codex ACP adapter does not support ACP v2 sessions.')
-      }
-      const mcpServer = this.record.mcpServer
-      if (mcpServer && !initialized.capabilities.session.mcp?.stdio) {
-        throw new Error('The Codex ACP adapter does not support stdio MCP servers.')
-      }
-      const setup: Record<string, unknown> = {
-        cwd: this.record.session.cwd,
-        mcpServers: mcpServer ? [{
-          type: 'stdio',
-          name: mcpServer.name,
-          command: mcpServer.command,
-          args: mcpServer.args,
-          env: Object.entries(mcpServer.env).map(([name, value]) => ({ name, value })),
-        }] : [],
-      }
-      if (initialized.capabilities.session.systemPrompt) {
-        setup.systemPrompt = {
-          mode: 'append',
-          content: [{ type: 'text', text: ROCKIT_AGENT_CONTEXT_PROMPT }],
-        }
-      }
-      if (this.record.providerSessionId) {
-        try {
-          await rpc.request('session/resume', {
-            ...setup,
-            sessionId: this.record.providerSessionId,
-          })
-          return
-        } catch (error) {
-          if (!String(error).includes('-32002')) {
-            throw error
-          }
-          this.restoredContextPending = hasRestorableConversation(this.record.session.messages)
-        }
-      }
-      const started = (await rpc.request('session/new', setup)) as any
-      if (typeof started?.sessionId !== 'string') {
-        throw new Error('The Codex ACP adapter did not return a session ID.')
-      }
-      this.record.providerSessionId = started.sessionId
-      this.publish()
-    } catch (error) {
-      rpc.dispose()
-      this.rpc = undefined
-      this.disposed = true
-      throw error
-    }
-  }
-
-  protected handleMessage(message: JsonRpcMessage): void {
-    if (message.id !== undefined && message.method) {
-      if (message.method === 'session/request_permission') {
-        this.rpc?.respond(message.id, { outcome: { outcome: 'cancelled' } })
-      } else {
-        this.rpc?.respondError(message.id, -32601, `Unsupported client method: ${message.method}`)
-      }
-      return
-    }
-    if (message.method !== 'session/update') {
-      return
-    }
-    const params = (message.params ?? {}) as any
-    if (params.sessionId !== this.record.providerSessionId) {
-      return
-    }
-    const update = params.update ?? {}
-    const kind = update.sessionUpdate
-    if (kind === 'agent_message_chunk' || kind === 'agent_message') {
-      const messageId = String(update.messageId ?? '')
-      if (!messageId) return
-      let assistant = this.assistantMessages.get(messageId)
-      if (!assistant) {
-        assistant = appendMessage(this.record.session, 'assistant', '', true)
-        this.assistantMessages.set(messageId, assistant)
-      }
-      if (kind === 'agent_message_chunk') {
-        assistant.text += this.contentText(update.content)
-      } else if (update.content !== undefined) {
-        assistant.text = this.contentText(update.content)
-      }
-      this.publish()
-      return
-    }
-    if (kind === 'tool_call_update') {
-      const toolCallId = String(update.toolCallId ?? '')
-      if (!toolCallId) return
-      const state = { ...(this.toolStates.get(toolCallId) ?? {}) }
-      for (const [key, value] of Object.entries(update)) {
-        if (value === null) {
-          delete state[key]
-        } else {
-          state[key] = value
-        }
-      }
-      this.toolStates.set(toolCallId, state)
-      const details = { ...state, toolUseId: toolCallId, toolName: state.name }
-      const title = String(state.title ?? state.name ?? 'tool')
-      let activity = this.toolMessages.get(toolCallId)
-      if (!activity) {
-        activity = appendActivity(this.record.session, `Tool: ${title}`, 'Tool call', details)
-        this.toolMessages.set(toolCallId, activity)
-      } else {
-        activity.text = `Tool: ${title}`
-        activity.details = [{ title: 'Tool call', text: prettyJson(details), language: 'json' }]
-      }
-      this.publish()
-      return
-    }
-    if (kind === 'state_update' && update.state === 'idle' && this.turnActive) {
-      this.turnActive = false
-      for (const assistant of this.assistantMessages.values()) {
-        assistant.streaming = false
-      }
-      this.assistantMessages.clear()
-      if (update.stopReason === 'error') {
-        const error = String(update.error?.message ?? 'Codex ACP turn failed.')
-        this.record.session.lastError = error
-        appendMessage(this.record.session, 'error', error)
-        this.record.session.status = 'error'
-      } else {
-        this.record.session.status = 'ready'
-      }
-      this.pendingCancel?.()
-      this.pendingCancel = undefined
-      this.publish()
-      return
-    }
-    if (kind === 'notice' && update.severity === 'error') {
-      appendMessage(this.record.session, 'error', String(update.description ?? update.title ?? 'Codex ACP error'))
-      this.publish()
-    }
-  }
-
-  protected contentText(content: unknown): string {
-    if (Array.isArray(content)) {
-      return content.map((block) => this.contentText(block)).join('')
-    }
-    if (content && typeof content === 'object' && (content as any).type === 'text') {
-      return String((content as any).text ?? '')
-    }
-    return ''
-  }
-
-  protected handleRuntimeFailure(message: string): void {
-    if (this.disposed) return
-    this.disposed = true
-    this.turnActive = false
-    this.pendingCancel?.()
-    this.pendingCancel = undefined
-    for (const assistant of this.assistantMessages.values()) {
-      assistant.streaming = false
-    }
-    const rpc = this.rpc
-    this.rpc = undefined
-    rpc?.dispose()
-    this.record.session.status = 'error'
-    this.record.session.lastError = message
-    appendMessage(this.record.session, 'error', message)
-    this.publish()
+  return {
+    command: process.execPath,
+    args: [entryPoint],
+    env,
+    label: 'Codex ACP adapter',
   }
 }
 
@@ -786,6 +452,24 @@ export class NativeAgentServiceImpl implements NativeAgentServer {
     this.client = client
   }
 
+  /**
+   * Backend shutdown hook: tear down every live agent process when the
+   * application quits, so detached agent processes and their children do not
+   * outlive RocKIT. Registered as a `BackendApplicationContribution`.
+   */
+  onStop(): void {
+    this.disposeAllSessions()
+  }
+
+  protected disposeAllSessions(): void {
+    for (const record of this.sessions.values()) {
+      try {
+        record.adapter?.dispose()
+      } catch {}
+    }
+    this.sessions.clear()
+  }
+
   async startSession(input: StartNativeAgentSessionInput): Promise<NativeAgentSession> {
     const stored = input.resumeSessionId ? this.readStoredSession(input.resumeSessionId) : undefined
     const session: NativeAgentSession = stored
@@ -917,7 +601,11 @@ export class NativeAgentServiceImpl implements NativeAgentServer {
       await record.adapter!.send(this.formatUserInput(input))
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
-      appendMessage(record.session, 'error', message)
+      // Adapter runtime failures already recorded themselves in the chat.
+      const alreadyRecorded = (error as { alreadyRecorded?: boolean } | undefined)?.alreadyRecorded === true
+      if (!alreadyRecorded) {
+        appendMessage(record.session, 'error', message)
+      }
       record.session.lastError = message
       record.session.status = 'error'
       this.publish(record)
