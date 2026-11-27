@@ -41,7 +41,7 @@
     "compile": "theiaext compile && node scripts/copy-css.js",
     "lint": "theiaext lint",
     "pretest": "yarn compile",
-    "test": "theiaext test && node test/test-mcp-config.js && node --test test/test-codex-acp-adapter.js test/test-codex-terminal-args.js test/test-acp-agent-adapter.js test/test-acp-lifecycle.js test/test-native-agent-service.js test/test-acp-provider-registry.js",
+    "test": "theiaext test && node test/test-mcp-config.js && node --test test/test-codex-acp-adapter.js test/test-codex-terminal-args.js test/test-hide-codex-console.js test/test-acp-agent-adapter.js test/test-acp-lifecycle.js test/test-native-agent-service.js test/test-acp-provider-registry.js",
     "watch": "node scripts/copy-css.js && tsc -b -w --preserveWatchOutput"
   },
   "devDependencies": {

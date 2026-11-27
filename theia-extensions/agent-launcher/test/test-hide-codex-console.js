@@ -1,0 +1,257 @@
+const assert = require('node:assert/strict')
+const { spawnSync } = require('node:child_process')
+const fs = require('node:fs')
+const os = require('node:os')
+const path = require('node:path')
+const test = require('node:test')
+const {
+  applyPatches,
+  resolveCodexWrapper,
+} = require('../../../scripts/hide-codex-console')
+
+const repoRoot = path.join(__dirname, '..', '..', '..')
+const patchScript = path.join(repoRoot, 'scripts', 'hide-codex-console.js')
+
+// Platform facts mirrored from the Codex wrapper itself, so the behavioral
+// checks below cover the triple and alias name of whatever machine runs them.
+const TARGET_TRIPLE = {
+  linux: { x64: 'x86_64-unknown-linux-musl', arm64: 'aarch64-unknown-linux-musl' },
+  darwin: { x64: 'x86_64-apple-darwin', arm64: 'aarch64-apple-darwin' },
+  win32: { x64: 'x86_64-pc-windows-msvc', arm64: 'aarch64-pc-windows-msvc' },
+}[process.platform]?.[process.arch]
+const PLATFORM_PACKAGE = {
+  'x86_64-unknown-linux-musl': '@openai/codex-linux-x64',
+  'aarch64-unknown-linux-musl': '@openai/codex-linux-arm64',
+  'x86_64-apple-darwin': '@openai/codex-darwin-x64',
+  'aarch64-apple-darwin': '@openai/codex-darwin-arm64',
+  'x86_64-pc-windows-msvc': '@openai/codex-win32-x64',
+  'aarch64-pc-windows-msvc': '@openai/codex-win32-arm64',
+}[TARGET_TRIPLE]
+
+/**
+ * Rebuilds the pristine upstream wrapper from the repository install, which
+ * postinstall may have patched already, so every run below exercises fresh
+ * patch application. The reversals mirror exactly what the patch script
+ * writes; when they drift, both files must be updated together.
+ */
+function pristineWrapper() {
+  const wrapperPath = resolveCodexWrapper(repoRoot)
+  const source = fs.readFileSync(wrapperPath, 'utf8')
+  const reversed = source
+    .replaceAll(
+      '\n  const packagedCodexExecutable = findPackagedCodexExecutable();\n  if (packagedCodexExecutable) {\n    return packagedCodexExecutable;\n  }\n',
+      '',
+    )
+    .replace(
+      /\/\/ RocKIT packaging fallback:[\s\S]*?\n\n(?=function findCodexExecutable\(\) \{)/,
+      '',
+    )
+    .replace('\n  windowsHide: true,\n});', '\n});')
+  assert.doesNotMatch(
+    reversed,
+    /windowsHide|findPackagedCodexExecutable/,
+    'reversal left patch traces',
+  )
+  return { wrapperPath, source: reversed }
+}
+
+/** Copies the wrapper plus its ESM package manifest into `packageRoot`. */
+function stageWrapper(packageRoot, wrapperSource) {
+  const repoCodexPackage = path.dirname(path.dirname(resolveCodexWrapper(repoRoot)))
+  fs.mkdirSync(path.join(packageRoot, 'bin'), { recursive: true })
+  fs.copyFileSync(
+    path.join(repoCodexPackage, 'package.json'),
+    path.join(packageRoot, 'package.json'),
+  )
+  fs.writeFileSync(path.join(packageRoot, 'bin', 'codex.js'), wrapperSource)
+  return path.join(packageRoot, 'bin', 'codex.js')
+}
+
+/**
+ * Stages a stand-in Codex binary at `binaryPath` that records its own
+ * invocation path and arguments into a marker file, one per line. On POSIX
+ * a tiny shell script reports `$0` exactly as the wrapper executed it; on
+ * Windows a copy of the running Node executable runs `markerScript`, whose
+ * `process.argv` carries the same information.
+ */
+function stageFakeBinary(binaryPath, markerScript) {
+  fs.mkdirSync(path.dirname(binaryPath), { recursive: true })
+  const markerFile = `${binaryPath}.marker`
+  fs.writeFileSync(
+    markerScript,
+    `require('node:fs').writeFileSync(${JSON.stringify(markerFile)}, process.argv.join('\\n'))`,
+  )
+  if (process.platform === 'win32') {
+    fs.copyFileSync(process.execPath, binaryPath)
+  } else {
+    fs.writeFileSync(
+      binaryPath,
+      `#!/bin/sh\nprintf '%s\\n' "$0" "$@" > ${JSON.stringify(markerFile)}\n`,
+    )
+    fs.chmodSync(binaryPath, 0o755)
+  }
+  return markerFile
+}
+
+/** Reads the recorded invocation of a staged binary: [path, ...args]. */
+function readMarker(markerFile) {
+  return fs.readFileSync(markerFile, 'utf8').trim().split('\n')
+}
+
+test('the patch script applies both patches and stays idempotent', () => {
+  const { source } = pristineWrapper()
+  const patched = applyPatches(source)
+  assert.match(patched, /windowsHide: true,/)
+  assert.match(patched, /function findPackagedCodexExecutable\(\) \{/)
+  assert.match(
+    patched,
+    /const packagedCodexExecutable = findPackagedCodexExecutable\(\);/,
+  )
+  assert.equal(applyPatches(patched), patched, 'second application must change nothing')
+})
+
+test('the patch script refuses drifted upstream code without writing', () => {
+  const { source } = pristineWrapper()
+  const drifted = source.replace(
+    'function findCodexExecutable() {',
+    'function renamedLookup() {',
+  )
+  assert.throws(() => applyPatches(drifted), /executable lookup changed/)
+  const driftedSpawn = source.replace('stdio: "inherit",', 'stdio: "pipe",')
+  assert.throws(() => applyPatches(driftedSpawn), /spawn code changed/)
+})
+
+test(
+  'patched wrapper launches the binary electron-builder nests under the CLI package',
+  { skip: !TARGET_TRIPLE && 'unsupported platform' },
+  () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'rockit-hide-codex-'))
+    try {
+      const { source } = pristineWrapper()
+      const patched = applyPatches(source)
+      // The archive-relative position of the CLI package inside app.asar;
+      // a plain directory stands in for the archive because the fallback
+      // only needs the path shape, and the alias must stay unresolvable.
+      const resources = path.join(root, 'resources')
+      const asarPackage = path.join(
+        resources,
+        'app.asar',
+        'node_modules',
+        '@openai',
+        'codex',
+      )
+      const wrapperPath = stageWrapper(asarPackage, patched)
+      // The platform package re-homed under its real npm name, unpacked.
+      const nestedBinary = path.join(
+        resources,
+        'app.asar.unpacked',
+        'node_modules',
+        '@openai',
+        'codex',
+        'node_modules',
+        '@openai',
+        'codex',
+        'vendor',
+        TARGET_TRIPLE,
+        'bin',
+        process.platform === 'win32' ? 'codex.exe' : 'codex',
+      )
+      const markerFile = stageFakeBinary(nestedBinary, path.join(root, 'marker.cjs'))
+      const markerScript = path.join(root, 'marker.cjs')
+      const result = spawnSync(process.execPath, [wrapperPath, markerScript, 'probe'], {
+        encoding: 'utf8',
+        timeout: 30000,
+      })
+      assert.equal(result.status, 0, `stderr: ${result.stderr}`)
+      assert.deepEqual(readMarker(markerFile), [nestedBinary, markerScript, 'probe'])
+
+      // The pristine wrapper must still fail in the very same layout, proving
+      // the layout reproduces the packaged breakage the patch fixes.
+      const pristinePath = stageWrapper(
+        path.join(root, 'pristine', 'app.asar', 'node_modules', '@openai', 'codex'),
+        source,
+      )
+      const broken = spawnSync(process.execPath, [pristinePath, markerScript, 'probe'], {
+        encoding: 'utf8',
+        timeout: 30000,
+      })
+      assert.notEqual(broken.status, 0)
+      assert.match(broken.stderr, /Missing optional dependency/)
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true })
+    }
+  },
+)
+
+test(
+  'patched wrapper keeps resolving the standard dev alias path',
+  { skip: !TARGET_TRIPLE && 'unsupported platform' },
+  () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'rockit-hide-codex-'))
+    try {
+      const patched = applyPatches(pristineWrapper().source)
+      const devModules = path.join(root, 'dev', 'node_modules')
+      const wrapperPath = stageWrapper(path.join(devModules, '@openai', 'codex'), patched)
+      const aliasPackage = path.join(devModules, PLATFORM_PACKAGE)
+      // The alias package manifest is what the wrapper's require.resolve finds.
+      fs.mkdirSync(aliasPackage, { recursive: true })
+      fs.writeFileSync(
+        path.join(aliasPackage, 'package.json'),
+        '{"name":"@openai/codex","type":"module"}',
+      )
+      const aliasBinary = path.join(
+        aliasPackage,
+        'vendor',
+        TARGET_TRIPLE,
+        'bin',
+        process.platform === 'win32' ? 'codex.exe' : 'codex',
+      )
+      const markerFile = stageFakeBinary(aliasBinary, path.join(root, 'marker.cjs'))
+      const markerScript = path.join(root, 'marker.cjs')
+      const result = spawnSync(process.execPath, [wrapperPath, markerScript, 'probe'], {
+        encoding: 'utf8',
+        timeout: 30000,
+      })
+      assert.equal(result.status, 0, `stderr: ${result.stderr}`)
+      assert.deepEqual(readMarker(markerFile), [aliasBinary, markerScript, 'probe'])
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true })
+    }
+  },
+)
+
+test(
+  'the CLI patches a standalone install from its project root',
+  { skip: !TARGET_TRIPLE && 'unsupported platform' },
+  () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'rockit-hide-codex-'))
+    try {
+      const { source } = pristineWrapper()
+      // A minimal install the script can resolve the adapter from.
+      const adapterDist = path.join(
+        root,
+        'node_modules',
+        '@agentclientprotocol',
+        'codex-acp',
+        'dist',
+      )
+      fs.mkdirSync(adapterDist, { recursive: true })
+      fs.writeFileSync(path.join(adapterDist, 'index.js'), '')
+      const wrapperPath = stageWrapper(
+        path.join(root, 'node_modules', '@openai', 'codex'),
+        source,
+      )
+      const cli = spawnSync(process.execPath, [patchScript, root], { encoding: 'utf8' })
+      assert.equal(cli.status, 0, `stderr: ${cli.stderr}`)
+      const patched = fs.readFileSync(wrapperPath, 'utf8')
+      assert.match(patched, /windowsHide: true,/)
+      assert.match(patched, /findPackagedCodexExecutable/)
+      // A second run must leave the patched install byte-identical.
+      const again = spawnSync(process.execPath, [patchScript, root], { encoding: 'utf8' })
+      assert.equal(again.status, 0, `stderr: ${again.stderr}`)
+      assert.equal(fs.readFileSync(wrapperPath, 'utf8'), patched)
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true })
+    }
+  },
+)
