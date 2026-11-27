@@ -27,6 +27,7 @@ import {
   NativeChatSessionIndex,
   NativeAgentMessage,
   NativeAgentMessageDetail,
+  NativeAgentMcpServer,
   NativeAgentService,
   NativeAgentSession,
 } from '../common/native-agent-protocol'
@@ -36,6 +37,7 @@ export interface NativeAgentChatWidgetOptions {
   instanceId?: string
   provider: NativeAgentProvider
   cwd: string
+  mcpServer?: NativeAgentMcpServer
 }
 
 type NativeAgentTimelineItem =
@@ -1315,6 +1317,7 @@ export class NativeAgentChatWidget extends ReactWidget {
   protected session: NativeAgentSession | undefined
   protected provider: NativeAgentProvider = 'codex'
   protected cwd = ''
+  protected mcpServer: NativeAgentMcpServer | undefined
   protected initialized = false
   protected readonly openingEntities = new Set<string>()
   protected readonly editorFocusOrder: string[] = []
@@ -1385,6 +1388,7 @@ export class NativeAgentChatWidget extends ReactWidget {
       `${NativeAgentChatWidget.ID}:${Math.random().toString(36).slice(2)}`
     this.provider = options.provider
     this.cwd = options.cwd
+    this.mcpServer = options.mcpServer
     this.session = await this.nativeAgentService.startSession(options)
     await this.refreshPromptHistory()
     this.updateTitle()
@@ -1625,6 +1629,7 @@ export class NativeAgentChatWidget extends ReactWidget {
     this.session = await this.nativeAgentService.startSession({
       provider: this.provider,
       cwd: this.cwd,
+      mcpServer: this.mcpServer,
     })
     await this.refreshPromptHistory()
     this.updateTitle()
@@ -1639,6 +1644,7 @@ export class NativeAgentChatWidget extends ReactWidget {
       provider: this.provider,
       cwd: this.cwd,
       resumeSessionId: sessionId,
+      mcpServer: this.mcpServer,
     })
     await this.refreshPromptHistory()
     this.updateTitle()

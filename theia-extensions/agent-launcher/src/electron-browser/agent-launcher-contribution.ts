@@ -427,8 +427,8 @@ export class AgentLauncherContribution implements MenuContribution, CommandContr
                 await this.openNativeChatForUri(targetUri, nativeAgentId)
               }
             },
-            isEnabled: () => this.canOpenAgent(spec.id),
-            isVisible: () => this.canOpenAgent(spec.id),
+            isEnabled: () => this.canOpenNativeChat(nativeAgentId),
+            isVisible: () => this.canOpenNativeChat(nativeAgentId),
           },
         )
       }
@@ -481,6 +481,11 @@ export class AgentLauncherContribution implements MenuContribution, CommandContr
     )
   }
 
+  protected canOpenNativeChat(agentId: NativeAgentProvider): boolean {
+    return this.workspaceService.tryGetRoots().length > 0 &&
+      (agentId === 'codex' || sharedAvailableAgents.has(agentId))
+  }
+
   protected resolveAgentTargetUri(explicitUri?: URI): URI | undefined {
     const selectedUri =
       explicitUri instanceof URI
@@ -501,8 +506,18 @@ export class AgentLauncherContribution implements MenuContribution, CommandContr
   ): Promise<void> {
     const directoryUri = await this.resolveDirectoryUri(uri)
     const cwd = FileUri.fsPath(directoryUri)
-    const mcpReady = await this.ensureAgentMcpConfigured(agentId, directoryUri)
-    if (!mcpReady) {
+    // Embedded Codex sessions receive the MCP server through ACP session setup.
+    // Claude continues to use its existing user-level MCP configuration.
+    const mcpLaunch = agentId === 'codex'
+      ? await this.resolveRocrateMcpLaunchConfig()
+      : undefined
+    const mcpServer = mcpLaunch && {
+      name: 'rocrate',
+      command: mcpLaunch.command,
+      args: mcpLaunch.args,
+      env: mcpLaunch.env,
+    }
+    if (agentId !== 'codex' && !(await this.ensureAgentMcpConfigured(agentId, directoryUri))) {
       return
     }
     if (this.shouldCopyAgentInstructions()) {
@@ -512,6 +527,7 @@ export class AgentLauncherContribution implements MenuContribution, CommandContr
       instanceId: `${NativeAgentChatWidget.ID}:${agentId}:${Date.now().toString(36)}`,
       provider: agentId,
       cwd,
+      mcpServer,
     })
     await this.shell.addWidget(widget, { area: 'right' })
     await this.shell.activateWidget(widget.id)

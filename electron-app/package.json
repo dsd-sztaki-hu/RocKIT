@@ -130,6 +130,8 @@
       }
     ],
     "asarUnpack": [
+      "node_modules/@agentclientprotocol/codex-acp/**",
+      "node_modules/@openai/codex*/**",
       "node_modules/@arpproject/rocrate-mcp-server/**",
       "node_modules/rockit-common/**",
       "node_modules/rocrate-context-core/**",

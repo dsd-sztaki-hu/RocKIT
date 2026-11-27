@@ -51,7 +51,7 @@ export class JsonRpcChildProcess extends EventEmitter {
 
   request(method: string, params?: unknown): Promise<unknown> {
     const id = this.nextId++
-    const message: JsonRpcMessage = { id, method }
+    const message: JsonRpcMessage = { jsonrpc: '2.0', id, method }
     if (params !== undefined) {
       message.params = params
     }
@@ -63,7 +63,7 @@ export class JsonRpcChildProcess extends EventEmitter {
   }
 
   notify(method: string, params?: unknown): void {
-    const message: JsonRpcMessage = { method }
+    const message: JsonRpcMessage = { jsonrpc: '2.0', method }
     if (params !== undefined) {
       message.params = params
     }
@@ -71,7 +71,11 @@ export class JsonRpcChildProcess extends EventEmitter {
   }
 
   respond(id: string | number | null, result: unknown): void {
-    this.write({ id, result })
+    this.write({ jsonrpc: '2.0', id, result })
+  }
+
+  respondError(id: string | number | null, code: number, message: string): void {
+    this.write({ jsonrpc: '2.0', id, error: { code, message } })
   }
 
   dispose(): void {

@@ -44,6 +44,14 @@ export interface StartNativeAgentSessionInput {
   provider: NativeAgentProvider
   cwd: string
   resumeSessionId?: string
+  mcpServer?: NativeAgentMcpServer
+}
+
+export interface NativeAgentMcpServer {
+  name: string
+  command: string
+  args: string[]
+  env: Record<string, string>
 }
 
 export interface SendNativeAgentMessageInput {

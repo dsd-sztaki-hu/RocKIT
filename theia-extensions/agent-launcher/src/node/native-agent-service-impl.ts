@@ -20,6 +20,7 @@ import {
   NativeAgentClient,
   NativeChatSessionIndex,
   NativeAgentMessage,
+  NativeAgentMcpServer,
   NativeAgentProvider,
   NativeAgentServer,
   NativeAgentSession,
@@ -50,11 +51,14 @@ type SessionRecord = {
   session: NativeAgentSession
   adapter?: Adapter
   title?: string
+  providerSessionId?: string
+  mcpServer?: NativeAgentMcpServer
 }
 
 type StoredNativeChatSession = NativeChatSessionIndex & {
   messages: NativeAgentMessage[]
   lastError?: string
+  providerSessionId?: string
 }
 
 function nowIso(): string {
@@ -226,68 +230,63 @@ class AsyncMessageQueue<T> implements AsyncIterable<T> {
   }
 }
 
-class CodexNativeAdapter implements Adapter {
+/** ACP is the agent boundary; RocKIT keeps only its UI-facing chat model here. */
+export class CodexAcpAdapter implements Adapter {
   protected rpc: JsonRpcChildProcess | undefined
-  protected providerThreadId: string | undefined
-  protected activeAssistant: NativeAgentMessage | undefined
   protected disposed = false
-  protected readonly seenActivityKeys = new Set<string>()
   protected restoredContextPending: boolean
+  protected readonly assistantMessages = new Map<string, NativeAgentMessage>()
+  protected readonly toolMessages = new Map<string, NativeAgentMessage>()
+  protected readonly toolStates = new Map<string, Record<string, unknown>>()
+  protected pendingCancel: (() => void) | undefined
+  protected turnActive = false
 
   constructor(
     protected readonly record: SessionRecord,
     protected readonly publish: () => void,
   ) {
-    this.restoredContextPending = hasRestorableConversation(record.session.messages)
+    this.restoredContextPending = hasRestorableConversation(record.session.messages) && !record.providerSessionId
   }
 
   async send(text: string): Promise<void> {
     await this.ensureStarted()
-    const rpc = this.rpc!
-    const inputText = this.consumeRestoredContext(text)
-    this.activeAssistant = appendMessage(this.record.session, 'assistant', '', true)
-    this.publish()
-    await rpc.request('turn/start', {
-      threadId: this.providerThreadId,
-      input: [{ type: 'text', text: inputText }],
-      approvalPolicy: 'never',
-      sandboxPolicy: { type: 'dangerFullAccess' },
-    })
-  }
-
-  protected consumeRestoredContext(text: string): string {
-    if (!this.restoredContextPending) {
-      return text
-    }
+    const inputText = this.restoredContextPending
+      ? formatRestoredConversationContext(this.record.session.messages.slice(0, -1), text)
+      : text
     this.restoredContextPending = false
-    return formatRestoredConversationContext(this.record.session.messages.slice(0, -1), text)
+    this.turnActive = true
+    try {
+      await this.rpc!.request('session/prompt', {
+        sessionId: this.record.providerSessionId,
+        prompt: [{ type: 'text', text: inputText }],
+      })
+    } catch (error) {
+      this.turnActive = false
+      throw error
+    }
   }
 
   async cancel(): Promise<void> {
-    this.stopActiveAssistant()
-    appendActivity(this.record.session, 'Codex run stopped', 'Cancel details', {
-      provider: 'codex',
-      stoppedAt: nowIso(),
+    if (!this.rpc || !this.record.providerSessionId || !this.turnActive) {
+      return
+    }
+    const completion = new Promise<void>((resolve) => {
+      this.pendingCancel = resolve
     })
-    this.dispose()
+    this.rpc.notify('session/cancel', { sessionId: this.record.providerSessionId })
+    await completion
   }
 
   dispose(): void {
     this.disposed = true
-    this.stopActiveAssistant()
+    this.pendingCancel?.()
+    this.pendingCancel = undefined
+    this.turnActive = false
     this.rpc?.dispose()
     this.rpc = undefined
-  }
-
-  protected stopActiveAssistant(): void {
-    if (!this.activeAssistant) {
-      return
+    for (const message of this.assistantMessages.values()) {
+      message.streaming = false
     }
-    this.activeAssistant.streaming = false
-    if (!this.activeAssistant.text.trim()) {
-      this.activeAssistant.text = 'Stopped.'
-    }
-    this.activeAssistant = undefined
   }
 
   protected async ensureStarted(): Promise<void> {
@@ -295,17 +294,23 @@ class CodexNativeAdapter implements Adapter {
       return
     }
     this.disposed = false
-    const executable = findExecutable(['codex'])
-    if (!executable) {
-      throw new Error('Codex executable not found in PATH.')
+    // The adapter package includes the matching Codex runtime. Electron is
+    // used as Node in packaged builds, so no system Node installation is needed.
+    const entryPoint = require.resolve('@agentclientprotocol/codex-acp/dist/index.js')
+    const env: NodeJS.ProcessEnv = {
+      ...process.env,
+      INITIAL_AGENT_MODE: 'agent-full-access',
     }
-    const rpc = new JsonRpcChildProcess(executable, ['app-server'], this.record.session.cwd, process.env)
+    if (process.versions.electron) {
+      env.ELECTRON_RUN_AS_NODE = '1'
+    }
+    const rpc = new JsonRpcChildProcess(process.execPath, [entryPoint], this.record.session.cwd, env)
     this.rpc = rpc
     rpc.on('message', (message: JsonRpcMessage) => this.handleMessage(message))
     rpc.on('error', (error: Error) => this.handleRuntimeFailure(error.message))
     rpc.on('exit', ({ code, signal }: { code: number | null; signal: string | null }) => {
-      if (!this.disposed && this.record.session.status === 'running') {
-        this.handleRuntimeFailure(`Codex app-server exited (code=${code ?? 'null'}, signal=${signal ?? 'null'}).`)
+      if (!this.disposed) {
+        this.handleRuntimeFailure(`Codex ACP exited (code=${code ?? 'null'}, signal=${signal ?? 'null'}).`)
       }
     })
     rpc.on('stderr', (line: string) => {
@@ -314,159 +319,169 @@ class CodexNativeAdapter implements Adapter {
         this.publish()
       }
     })
-    await rpc.request('initialize', {
-      clientInfo: { name: 'rockit', title: 'RocKIT', version: '0.0.0' },
-      capabilities: { experimentalApi: true, optOutNotificationMethods: null },
-    })
-    rpc.notify('initialized')
-    const started = (await rpc.request('thread/start', {
-      cwd: this.record.session.cwd,
-      approvalPolicy: 'never',
-      sandbox: 'danger-full-access',
-      developerInstructions: ROCKIT_AGENT_CONTEXT_PROMPT,
-    })) as any
-    this.providerThreadId = started?.thread?.id
-    if (!this.providerThreadId) {
-      throw new Error('Codex app-server did not return a thread id.')
+    try {
+      const initialized = (await rpc.request('initialize', {
+        protocolVersion: 2,
+        capabilities: {},
+        info: { name: 'rockit', title: 'RocKIT', version: '1.1.0' },
+      })) as any
+      if (initialized?.protocolVersion !== 2 || !initialized?.capabilities?.session) {
+        throw new Error('The Codex ACP adapter does not support ACP v2 sessions.')
+      }
+      const mcpServer = this.record.mcpServer
+      if (mcpServer && !initialized.capabilities.session.mcp?.stdio) {
+        throw new Error('The Codex ACP adapter does not support stdio MCP servers.')
+      }
+      const setup: Record<string, unknown> = {
+        cwd: this.record.session.cwd,
+        mcpServers: mcpServer ? [{
+          type: 'stdio',
+          name: mcpServer.name,
+          command: mcpServer.command,
+          args: mcpServer.args,
+          env: Object.entries(mcpServer.env).map(([name, value]) => ({ name, value })),
+        }] : [],
+      }
+      if (initialized.capabilities.session.systemPrompt) {
+        setup.systemPrompt = {
+          mode: 'append',
+          content: [{ type: 'text', text: ROCKIT_AGENT_CONTEXT_PROMPT }],
+        }
+      }
+      if (this.record.providerSessionId) {
+        try {
+          await rpc.request('session/resume', {
+            ...setup,
+            sessionId: this.record.providerSessionId,
+          })
+          return
+        } catch (error) {
+          if (!String(error).includes('-32002')) {
+            throw error
+          }
+          this.restoredContextPending = hasRestorableConversation(this.record.session.messages)
+        }
+      }
+      const started = (await rpc.request('session/new', setup)) as any
+      if (typeof started?.sessionId !== 'string') {
+        throw new Error('The Codex ACP adapter did not return a session ID.')
+      }
+      this.record.providerSessionId = started.sessionId
+      this.publish()
+    } catch (error) {
+      rpc.dispose()
+      this.rpc = undefined
+      this.disposed = true
+      throw error
     }
   }
 
   protected handleMessage(message: JsonRpcMessage): void {
     if (message.id !== undefined && message.method) {
-      this.rpc?.respond(message.id, null)
+      if (message.method === 'session/request_permission') {
+        this.rpc?.respond(message.id, { outcome: { outcome: 'cancelled' } })
+      } else {
+        this.rpc?.respondError(message.id, -32601, `Unsupported client method: ${message.method}`)
+      }
+      return
+    }
+    if (message.method !== 'session/update') {
       return
     }
     const params = (message.params ?? {}) as any
-    if (message.method === 'item/agentMessage/delta') {
-      if (!this.activeAssistant) {
-        this.activeAssistant = appendMessage(this.record.session, 'assistant', '', true)
-      }
-      appendToMessage(this.activeAssistant, String(params.delta ?? ''))
-      this.publish()
+    if (params.sessionId !== this.record.providerSessionId) {
       return
     }
-    if (message.method === 'turn/completed') {
-      if (this.activeAssistant) {
-        this.activeAssistant.streaming = false
+    const update = params.update ?? {}
+    const kind = update.sessionUpdate
+    if (kind === 'agent_message_chunk' || kind === 'agent_message') {
+      const messageId = String(update.messageId ?? '')
+      if (!messageId) return
+      let assistant = this.assistantMessages.get(messageId)
+      if (!assistant) {
+        assistant = appendMessage(this.record.session, 'assistant', '', true)
+        this.assistantMessages.set(messageId, assistant)
       }
-      this.record.session.status = 'ready'
-      this.publish()
-      return
-    }
-    if (message.method === 'item/commandExecution/outputDelta') {
-      const output = String(params.delta ?? '').trim()
-      if (output) {
-        appendActivity(this.record.session, 'Command output', 'output', output)
+      if (kind === 'agent_message_chunk') {
+        assistant.text += this.contentText(update.content)
+      } else if (update.content !== undefined) {
+        assistant.text = this.contentText(update.content)
       }
       this.publish()
       return
     }
-    const activity = this.summarizeCodexActivity(message)
-    if (activity) {
-      appendActivity(this.record.session, activity.title, activity.detailTitle, activity.detail)
-      this.publish()
-      return
-    }
-    if (message.method === 'error') {
-      const error = String(params.message ?? params.error ?? 'Codex runtime error')
-      appendMessage(this.record.session, 'error', error)
-      this.record.session.lastError = error
-      this.record.session.status = 'error'
-      this.publish()
-    }
-  }
-
-  protected summarizeCodexActivity(
-    message: JsonRpcMessage,
-  ): { title: string; detailTitle: string; detail: unknown } | undefined {
-    const method = String(message.method ?? '')
-    if (!method.startsWith('item/')) {
-      return undefined
-    }
-    const params = (message.params ?? {}) as any
-    const item = params.item ?? params
-    const itemType = String(item.type ?? '')
-    if (itemType === 'mcpToolCall' || method.toLowerCase().includes('mcptool')) {
-      const toolName = this.codexToolName(item)
-      const result = this.codexToolResult(item)
-      const key = `${method}:${item.id ?? item.callId ?? item.name ?? toolName}:${result ? 'result' : 'call'}:${prettyJson(result ?? item.input ?? item.arguments ?? item).slice(0, 160)}`
-      if (this.seenActivityKeys.has(key)) {
-        return undefined
-      }
-      this.seenActivityKeys.add(key)
-      if (result !== undefined) {
-        return {
-          title: `Tool result${this.codexToolResultFailed(item, result) ? ' failed' : ''}`,
-          detailTitle: 'Tool output',
-          detail: {
-            toolName,
-            toolUseId: item.id ?? item.callId,
-            isError: this.codexToolResultFailed(item, result),
-            content: result,
-          },
+    if (kind === 'tool_call_update') {
+      const toolCallId = String(update.toolCallId ?? '')
+      if (!toolCallId) return
+      const state = { ...(this.toolStates.get(toolCallId) ?? {}) }
+      for (const [key, value] of Object.entries(update)) {
+        if (value === null) {
+          delete state[key]
+        } else {
+          state[key] = value
         }
       }
-      return {
-        title: `Tool: ${toolName}`,
-        detailTitle: 'Tool call',
-        detail: item,
+      this.toolStates.set(toolCallId, state)
+      const details = { ...state, toolUseId: toolCallId, toolName: state.name }
+      const title = String(state.title ?? state.name ?? 'tool')
+      let activity = this.toolMessages.get(toolCallId)
+      if (!activity) {
+        activity = appendActivity(this.record.session, `Tool: ${title}`, 'Tool call', details)
+        this.toolMessages.set(toolCallId, activity)
+      } else {
+        activity.text = `Tool: ${title}`
+        activity.details = [{ title: 'Tool call', text: prettyJson(details), language: 'json' }]
       }
+      this.publish()
+      return
     }
-    if (itemType === 'commandExecution' || method.toLowerCase().includes('commandexecution')) {
-      const key = `${method}:${item.id ?? item.callId ?? item.command ?? item.cmd ?? prettyJson(item).slice(0, 160)}`
-      if (this.seenActivityKeys.has(key)) {
-        return undefined
+    if (kind === 'state_update' && update.state === 'idle' && this.turnActive) {
+      this.turnActive = false
+      for (const assistant of this.assistantMessages.values()) {
+        assistant.streaming = false
       }
-      this.seenActivityKeys.add(key)
-      return {
-        title: `Command: ${item.command ?? item.cmd ?? 'execution'}`,
-        detailTitle: 'Command details',
-        detail: item,
+      this.assistantMessages.clear()
+      if (update.stopReason === 'error') {
+        const error = String(update.error?.message ?? 'Codex ACP turn failed.')
+        this.record.session.lastError = error
+        appendMessage(this.record.session, 'error', error)
+        this.record.session.status = 'error'
+      } else {
+        this.record.session.status = 'ready'
       }
+      this.pendingCancel?.()
+      this.pendingCancel = undefined
+      this.publish()
+      return
     }
-    return undefined
+    if (kind === 'notice' && update.severity === 'error') {
+      appendMessage(this.record.session, 'error', String(update.description ?? update.title ?? 'Codex ACP error'))
+      this.publish()
+    }
   }
 
-  protected codexToolResult(item: any): unknown {
-    for (const key of ['result', 'output', 'content', 'response']) {
-      if (item && Object.prototype.hasOwnProperty.call(item, key)) {
-        return item[key]
-      }
+  protected contentText(content: unknown): string {
+    if (Array.isArray(content)) {
+      return content.map((block) => this.contentText(block)).join('')
     }
-    return undefined
-  }
-
-  protected codexToolResultFailed(item: any, result: unknown): boolean {
-    if (typeof item?.isError === 'boolean') {
-      return item.isError
+    if (content && typeof content === 'object' && (content as any).type === 'text') {
+      return String((content as any).text ?? '')
     }
-    if (typeof item?.is_error === 'boolean') {
-      return item.is_error
-    }
-    const status = String(item?.status ?? '').toLowerCase()
-    if (status === 'failed' || status === 'error' || status === 'cancelled') {
-      return true
-    }
-    return Boolean(result && typeof result === 'object' && (result as Record<string, unknown>).isError === true)
-  }
-
-  protected codexToolName(item: any): string {
-    const server = item.server ?? item.serverName ?? item.mcpServerName ?? item.mcpServer
-    const tool = item.tool ?? item.toolName ?? item.name ?? item.mcpToolName
-    if (typeof server === 'string' && typeof tool === 'string') {
-      return `${server}__${tool}`
-    }
-    if (typeof tool === 'string') {
-      return tool
-    }
-    return 'MCP tool'
+    return ''
   }
 
   protected handleRuntimeFailure(message: string): void {
-    if (this.activeAssistant) {
-      this.activeAssistant.streaming = false
-      this.activeAssistant = undefined
+    if (this.disposed) return
+    this.disposed = true
+    this.turnActive = false
+    this.pendingCancel?.()
+    this.pendingCancel = undefined
+    for (const assistant of this.assistantMessages.values()) {
+      assistant.streaming = false
     }
+    const rpc = this.rpc
+    this.rpc = undefined
+    rpc?.dispose()
     this.record.session.status = 'error'
     this.record.session.lastError = message
     appendMessage(this.record.session, 'error', message)
@@ -793,7 +808,12 @@ export class NativeAgentServiceImpl implements NativeAgentServer {
           updatedAt: nowIso(),
           messages: [],
         }
-    const record: SessionRecord = { session, title: stored?.title }
+    const record: SessionRecord = {
+      session,
+      title: stored?.title,
+      providerSessionId: stored?.providerSessionId,
+      mcpServer: input.mcpServer,
+    }
     record.adapter = this.createAdapter(input.provider, record)
     this.sessions.set(session.id, record)
     if (!stored) {
@@ -990,6 +1010,7 @@ export class NativeAgentServiceImpl implements NativeAgentServer {
       ...index,
       messages: record.session.messages,
       lastError: record.session.lastError,
+      providerSessionId: record.providerSessionId,
     }
   }
 
@@ -1105,7 +1126,7 @@ export class NativeAgentServiceImpl implements NativeAgentServer {
 
   protected createAdapter(provider: NativeAgentProvider, record: SessionRecord): Adapter {
     return provider === 'codex'
-      ? new CodexNativeAdapter(record, () => this.publish(record))
+      ? new CodexAcpAdapter(record, () => this.publish(record))
       : new ClaudeNativeAdapter(record, () => this.publish(record))
   }
 
