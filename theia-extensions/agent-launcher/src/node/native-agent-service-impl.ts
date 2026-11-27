@@ -9,13 +9,6 @@ import * as os from 'os'
 import * as path from 'path'
 import { Emitter } from '@theia/core/lib/common/event'
 import { injectable } from '@theia/core/shared/inversify'
-import type {
-  Options as ClaudeQueryOptions,
-  Query as ClaudeQuery,
-  SDKMessage,
-  SDKUserMessage,
-  SettingSource,
-} from '@anthropic-ai/claude-agent-sdk'
 import {
   NativeAgentClient,
   NativeChatSessionIndex,
@@ -33,15 +26,9 @@ import {
 } from '../common/native-agent-protocol'
 import {
   Adapter,
-  appendActivity,
   appendMessage,
-  appendToMessage,
-  formatRestoredConversationContext,
-  hasRestorableConversation,
   id,
   nowIso,
-  prettyJson,
-  ROCKIT_AGENT_CONTEXT_PROMPT,
   SessionRecord,
 } from './native-agent-chat-model'
 import { AcpAgentAdapter, AcpAgentLaunchConfig } from './acp-agent-adapter'
@@ -57,83 +44,6 @@ type StoredNativeChatSession = NativeChatSessionIndex & {
   messages: NativeAgentMessage[]
   lastError?: string
   providerSessionId?: string
-}
-
-function findExecutable(candidates: string[]): string | undefined {
-  const pathValue = process.env.PATH ?? ''
-  const dirs = [
-    ...pathValue.split(path.delimiter),
-    process.env.HOME ? path.join(process.env.HOME, '.volta/bin') : '',
-    '/opt/homebrew/bin',
-    '/usr/local/bin',
-    '/usr/bin',
-  ].filter(Boolean)
-  const extensions =
-    process.platform === 'win32' ? ['.exe', '.cmd', '.bat', ''] : ['']
-  for (const dir of dirs) {
-    for (const candidate of candidates) {
-      for (const ext of extensions) {
-        const full = path.join(dir, candidate + ext)
-        try {
-          require('fs').accessSync(full)
-          return full
-        } catch {}
-      }
-    }
-  }
-  return undefined
-}
-
-type ClaudeAgentSdkModule = typeof import('@anthropic-ai/claude-agent-sdk')
-
-const importClaudeAgentSdk = new Function(
-  'specifier',
-  'return import(specifier)',
-) as (specifier: string) => Promise<ClaudeAgentSdkModule>
-
-class AsyncMessageQueue<T> implements AsyncIterable<T> {
-  protected readonly values: T[] = []
-  protected readonly waiters: Array<(result: IteratorResult<T>) => void> = []
-  protected closed = false
-
-  push(value: T): void {
-    if (this.closed) {
-      throw new Error('Cannot send to a closed Claude session.')
-    }
-    const waiter = this.waiters.shift()
-    if (waiter) {
-      waiter({ done: false, value })
-      return
-    }
-    this.values.push(value)
-  }
-
-  close(): void {
-    if (this.closed) {
-      return
-    }
-    this.closed = true
-    for (const waiter of this.waiters.splice(0)) {
-      waiter({ done: true, value: undefined as any })
-    }
-  }
-
-  [Symbol.asyncIterator](): AsyncIterator<T> {
-    return {
-      next: () => this.next(),
-    }
-  }
-
-  protected next(): Promise<IteratorResult<T>> {
-    const value = this.values.shift()
-    if (value !== undefined) {
-      return Promise.resolve({ done: false, value })
-    }
-    if (this.closed) {
-      return Promise.resolve({ done: true, value: undefined as any })
-    }
-    return new Promise((resolve) => this.waiters.push(resolve))
-  }
 }
 
 /**
@@ -162,290 +72,7 @@ export function codexAcpLaunchConfig(): AcpAgentLaunchConfig {
     args: [entryPoint],
     env,
     label: 'Codex ACP adapter',
-  }
-}
-
-class ClaudeNativeAdapter implements Adapter {
-  protected queryRuntime: ClaudeQuery | undefined
-  protected promptQueue: AsyncMessageQueue<SDKUserMessage> | undefined
-  protected streamPromise: Promise<void> | undefined
-  protected activeAssistant: NativeAgentMessage | undefined
-  protected cancelling = false
-  protected stopped = false
-  protected readonly seenActivityKeys = new Set<string>()
-  protected restoredContextPending: boolean
-
-  constructor(
-    protected readonly record: SessionRecord,
-    protected readonly publish: () => void,
-  ) {
-    this.restoredContextPending = hasRestorableConversation(record.session.messages)
-  }
-
-  async send(text: string): Promise<void> {
-    await this.ensureStarted()
-    this.cancelling = false
-    if (this.activeAssistant?.streaming) {
-      throw new Error('Claude is still working on the previous message.')
-    }
-    const inputText = this.consumeRestoredContext(text)
-    this.activeAssistant = appendMessage(this.record.session, 'assistant', '', true)
-    this.publish()
-    this.promptQueue!.push(this.createUserMessage(inputText))
-  }
-
-  protected consumeRestoredContext(text: string): string {
-    if (!this.restoredContextPending) {
-      return text
-    }
-    this.restoredContextPending = false
-    return formatRestoredConversationContext(this.record.session.messages.slice(0, -1), text)
-  }
-
-  async cancel(): Promise<boolean> {
-    this.cancelling = true
-    await this.queryRuntime?.interrupt().catch(() => undefined)
-    if (this.activeAssistant) {
-      this.activeAssistant.streaming = false
-      this.activeAssistant = undefined
-    }
-    return true
-  }
-
-  dispose(): void {
-    this.stopped = true
-    this.promptQueue?.close()
-    this.queryRuntime?.close()
-    this.promptQueue = undefined
-    this.queryRuntime = undefined
-    this.cancelling = false
-    if (this.activeAssistant) {
-      this.activeAssistant.streaming = false
-      this.activeAssistant = undefined
-    }
-  }
-
-  protected async ensureStarted(): Promise<void> {
-    if (this.queryRuntime) {
-      return
-    }
-    this.stopped = false
-    const sdk = await importClaudeAgentSdk('@anthropic-ai/claude-agent-sdk')
-    const promptQueue = new AsyncMessageQueue<SDKUserMessage>()
-    const executable = findExecutable(['claude'])
-    const settingSources: SettingSource[] = ['user', 'project', 'local']
-    const options: ClaudeQueryOptions = {
-      cwd: this.record.session.cwd,
-      additionalDirectories: [this.record.session.cwd],
-      env: {
-        ...process.env,
-        CLAUDE_AGENT_SDK_CLIENT_APP: 'rockit/0.0.0',
-      },
-      settingSources,
-      systemPrompt: {
-        type: 'preset',
-        preset: 'claude_code',
-        append: ROCKIT_AGENT_CONTEXT_PROMPT,
-      },
-      permissionMode: 'bypassPermissions',
-      allowDangerouslySkipPermissions: true,
-      includePartialMessages: true,
-      ...(executable ? { pathToClaudeCodeExecutable: executable } : {}),
-      stderr: (data: string) => {
-        const text = data.trim()
-        if (text) {
-          appendActivity(this.record.session, 'Claude runtime output', 'stderr', text)
-          this.publish()
-        }
-      },
-    }
-    this.promptQueue = promptQueue
-    this.queryRuntime = sdk.query({ prompt: promptQueue, options })
-    this.streamPromise = this.readStream(this.queryRuntime).catch((error) => {
-      if (this.stopped) {
-        return
-      }
-      const message = error instanceof Error ? error.message : String(error)
-      if (this.activeAssistant) {
-        this.activeAssistant.streaming = false
-        this.activeAssistant = undefined
-      }
-      this.record.session.status = 'error'
-      this.record.session.lastError = message
-      appendMessage(this.record.session, 'error', message)
-      this.publish()
-    })
-  }
-
-  protected async readStream(queryRuntime: ClaudeQuery): Promise<void> {
-    for await (const event of queryRuntime) {
-      this.handleClaudeEvent(event)
-    }
-    if (!this.stopped) {
-      this.queryRuntime = undefined
-      this.promptQueue = undefined
-      if (this.activeAssistant?.streaming) {
-        this.activeAssistant.streaming = false
-        this.activeAssistant = undefined
-      }
-      if (this.record.session.status === 'running') {
-        this.record.session.status = 'error'
-        const message = 'Claude SDK session ended unexpectedly.'
-        this.record.session.lastError = message
-        appendMessage(this.record.session, 'error', message)
-      }
-      this.publish()
-    }
-  }
-
-  protected createUserMessage(text: string): SDKUserMessage {
-    return {
-      type: 'user',
-      parent_tool_use_id: null,
-      message: {
-        role: 'user',
-        content: text,
-      },
-    } as SDKUserMessage
-  }
-
-  protected handleClaudeEvent(event: SDKMessage): void {
-    const rawEvent = event as any
-    this.appendClaudeActivities(rawEvent)
-    const delta = this.extractClaudeText(rawEvent)
-    if (delta && this.activeAssistant) {
-      appendToMessage(this.activeAssistant, delta)
-      this.publish()
-    }
-    if (rawEvent?.type === 'result') {
-      this.completeActiveTurn(rawEvent)
-    }
-  }
-
-  protected appendClaudeActivities(event: any): void {
-    const content = event?.message?.content ?? event?.content
-    if (event?.type === 'system' && event?.subtype === 'init') {
-      this.appendDistinctActivity('claude:init', 'Claude session initialized', 'Session details', this.summarizeClaudeInit(event))
-      return
-    }
-    if (event?.type === 'result') {
-      const usage = event.usage ?? event.total_cost_usd ?? event.duration_ms
-      if (usage) {
-        this.appendDistinctActivity('claude:result', 'Claude run summary', 'Run details', event)
-      }
-      return
-    }
-    if (!Array.isArray(content)) {
-      return
-    }
-    for (const item of content) {
-      if (item?.type === 'tool_use') {
-        const toolName = item.name ?? 'tool'
-        this.appendDistinctActivity(
-          `claude:tool_use:${item.id ?? toolName}:${prettyJson(item.input).slice(0, 120)}`,
-          `Tool: ${toolName}`,
-          'Tool input',
-          {
-            toolName,
-            toolUseId: item.id,
-            input: item.input ?? null,
-          },
-        )
-      }
-      if (item?.type === 'tool_result') {
-        this.appendDistinctActivity(
-          `claude:tool_result:${item.tool_use_id ?? prettyJson(item).slice(0, 120)}`,
-          `Tool result${item.is_error ? ' failed' : ''}`,
-          'Tool output',
-          {
-            toolUseId: item.tool_use_id,
-            isError: Boolean(item.is_error),
-            content: item.content ?? null,
-          },
-        )
-      }
-    }
-  }
-
-  protected summarizeClaudeInit(event: any): unknown {
-    return {
-      session_id: event.session_id,
-      claude_code_version: event.claude_code_version,
-      cwd: event.cwd,
-      model: event.model,
-      permissionMode: event.permissionMode,
-      tools: event.tools,
-      mcp_servers: event.mcp_servers,
-      slash_commands: event.slash_commands,
-      output_style: event.output_style,
-      skills: event.skills,
-      plugins: Array.isArray(event.plugins)
-        ? event.plugins.map((plugin: any) => ({
-            name: plugin?.name,
-            path: plugin?.path,
-          }))
-        : undefined,
-    }
-  }
-
-  protected appendDistinctActivity(
-    key: string,
-    title: string,
-    detailTitle: string,
-    detail: unknown,
-  ): void {
-    if (this.seenActivityKeys.has(key)) {
-      return
-    }
-    this.seenActivityKeys.add(key)
-    appendActivity(this.record.session, title, detailTitle, detail)
-    this.publish()
-  }
-
-  protected extractClaudeText(event: any): string {
-    if (event?.type === 'stream_event') {
-      const streamEvent = event.event
-      if (streamEvent?.type === 'content_block_delta') {
-        const delta = streamEvent.delta
-        if (typeof delta?.text === 'string') {
-          return delta.text
-        }
-        if (typeof delta?.thinking === 'string') {
-          return delta.thinking
-        }
-      }
-      return ''
-    }
-    if (
-      event?.type === 'result' &&
-      this.activeAssistant &&
-      !this.activeAssistant.text.trim() &&
-      typeof event?.result === 'string'
-    ) {
-      return event.result
-    }
-    return ''
-  }
-
-  protected completeActiveTurn(event: any): void {
-    if (this.activeAssistant) {
-      this.activeAssistant.streaming = false
-      this.activeAssistant = undefined
-    }
-    if (this.cancelling) {
-      this.cancelling = false
-      this.record.session.status = 'ready'
-      this.publish()
-      return
-    }
-    const failed = event.subtype !== 'success' || event.is_error === true
-    this.record.session.status = failed ? 'error' : 'ready'
-    if (failed) {
-      const error = event.error ?? event.result ?? 'Claude turn failed.'
-      this.record.session.lastError = String(error)
-      appendMessage(this.record.session, 'error', String(error))
-    }
-    this.publish()
+    loginInstructions: 'Sign in to Codex with `codex login` in a terminal.',
   }
 }
 
@@ -652,6 +279,15 @@ export class NativeAgentServiceImpl implements NativeAgentServer {
     return this.clone(record.session)
   }
 
+  async respondToPermission(
+    sessionId: string,
+    optionId?: string,
+  ): Promise<NativeAgentSession | undefined> {
+    const record = this.requireSession(sessionId)
+    record.adapter?.respondToPermission?.(optionId)
+    return this.clone(record.session)
+  }
+
   async cancel(sessionId: string): Promise<NativeAgentSession | undefined> {
     const record = this.sessions.get(sessionId)
     if (!record) {
@@ -746,6 +382,7 @@ export class NativeAgentServiceImpl implements NativeAgentServer {
       messages: record.session.messages,
       lastError: record.session.lastError,
       providerSessionId: record.providerSessionId,
+      // `pendingPermission` is runtime state and intentionally not stored.
     }
   }
 
@@ -863,11 +500,8 @@ export class NativeAgentServiceImpl implements NativeAgentServer {
     if (provider === 'codex') {
       return new CodexAcpAdapter(record, () => this.publish(record))
     }
-    if (provider === 'claude') {
-      // #27724 checkpoint 3 migrates Claude to its installed ACP adapter;
-      // until then the direct SDK path keeps serving embedded Claude chat.
-      return new ClaudeNativeAdapter(record, () => this.publish(record))
-    }
+    // Every provider, Claude included, launches its locally detected or
+    // explicitly configured ACP entry point through the shared client.
     const launch = this.resolveProviderLaunch(provider)
     return new AcpAgentAdapter(launch, record, () => this.publish(record))
   }

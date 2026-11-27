@@ -27,6 +27,7 @@ function fakeAdapter(behavior = {}) {
     sentTexts: [],
     disposed: false,
     shutdownDisposed: false,
+    permissionAnswers: [],
     async send(text) {
       this.sentTexts.push(text)
     },
@@ -38,6 +39,9 @@ function fakeAdapter(behavior = {}) {
     },
     disposeForShutdown() {
       this.shutdownDisposed = true
+    },
+    respondToPermission(optionId) {
+      this.permissionAnswers.push(optionId)
     },
   }
 }
@@ -84,6 +88,25 @@ test('sendMessage stores the visible user text and passes the formatted text on'
     assert.equal(result.messages[1].role, 'user')
     assert.equal(result.messages[1].text, 'fix the title', 'visible user text stays unchanged')
     assert.deepEqual(adapter.sentTexts, ['fix the title\n\nSelected RO-Crate entity: ./'])
+  })
+})
+
+test('respondToPermission answers the adapter and declines on omission', async () => {
+  await withService(async (service) => {
+    const session = await service.startSession({ provider: 'codex', cwd: '/tmp/crate' })
+    const adapter = fakeAdapter()
+    service.sessions.get(session.id).adapter = adapter
+
+    const answered = await service.respondToPermission(session.id, 'once')
+    assert.equal(answered.id, session.id)
+    const declined = await service.respondToPermission(session.id)
+    assert.equal(declined.id, session.id)
+    assert.deepEqual(adapter.permissionAnswers, ['once', undefined], 'an omitted option declines')
+
+    await assert.rejects(
+      service.respondToPermission('missing-session', 'once'),
+      /Unknown native agent session/,
+    )
   })
 })
 
@@ -134,7 +157,84 @@ test('starting a chat with an undetected provider fails with its install hint', 
       service.startSession({ provider: 'zcode', cwd: '/tmp/crate' }),
       /ZCode is not available for embedded chat\..*zcode-acp-server/,
     )
+    // Claude embedded chat now requires the installed ACP adapter, not the
+    // Claude CLI or a ~/.claude settings folder.
+    await assert.rejects(
+      service.startSession({ provider: 'claude', cwd: '/tmp/crate' }),
+      /Claude is not available for embedded chat\..*claude-agent-acp/,
+    )
   })
+})
+
+test('claude launches through the shared ACP client once its adapter is detected', async () => {
+  const binDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rockit-claude-acp-'))
+  const claudeAcp = path.join(binDir, 'claude-agent-acp')
+  fs.writeFileSync(claudeAcp, '#!/bin/sh\nexit 0\n', { mode: 0o755 })
+  const previousPath = process.env.PATH
+  process.env.PATH = `${binDir}:${previousPath}`
+  try {
+    await withService(async (service) => {
+      const session = await service.startSession({ provider: 'claude', cwd: '/tmp/crate' })
+      const adapter = service.sessions.get(session.id).adapter
+      assert.equal(adapter.launchConfig.command, claudeAcp)
+      assert.deepEqual(adapter.launchConfig.args, [])
+      assert.match(adapter.launchConfig.loginInstructions, /claude login/)
+
+      // SDK-era history: readable transcripts, never a provider session id.
+      const legacy = {
+        id: 'session-claude-legacy',
+        provider: 'claude',
+        cwd: '/tmp/crate',
+        title: 'Legacy Claude chat',
+        preview: 'old answer',
+        createdAt: '2026-01-01T00:00:00.000Z',
+        updatedAt: '2026-01-01T00:00:01.000Z',
+        messageCount: 2,
+        messages: [
+          { id: 'm1', role: 'user', text: 'old question', createdAt: '2026-01-01T00:00:00.000Z' },
+          { id: 'm2', role: 'assistant', text: 'old answer', createdAt: '2026-01-01T00:00:01.000Z' },
+        ],
+      }
+      fs.mkdirSync(service.sessionsRoot, { recursive: true })
+      fs.writeFileSync(
+        path.join(service.sessionsRoot, `${legacy.id}.json`),
+        JSON.stringify(legacy),
+      )
+      fs.writeFileSync(
+        path.join(service.historyRoot, 'sessions-index.json'),
+        JSON.stringify([
+          {
+            id: legacy.id,
+            provider: legacy.provider,
+            cwd: legacy.cwd,
+            title: legacy.title,
+            preview: legacy.preview,
+            createdAt: legacy.createdAt,
+            updatedAt: legacy.updatedAt,
+            messageCount: legacy.messageCount,
+          },
+        ]),
+      )
+
+      const resumed = await service.startSession({
+        provider: 'claude',
+        cwd: '/tmp/crate',
+        resumeSessionId: 'session-claude-legacy',
+      })
+      assert.equal(resumed.id, 'session-claude-legacy')
+      assert.equal(resumed.messages.length, 2, 'legacy Claude history stays readable')
+      const resumedRecord = service.sessions.get(resumed.id)
+      assert.equal(resumedRecord.providerSessionId, undefined)
+      assert.equal(
+        resumedRecord.adapter.restoredContextPending,
+        true,
+        'the transcript fallback is armed for the next prompt',
+      )
+    })
+  } finally {
+    process.env.PATH = previousPath
+    fs.rmSync(binDir, { recursive: true, force: true })
+  }
 })
 
 test('starting a chat with a locally detected provider uses the detected entry point', async () => {

@@ -22,6 +22,13 @@
 //   reject-v2          rejects a v2 initialize with -32022, accepts v1
 //   hang-init          v2 peer that never answers initialize
 //   ignore-cancel      v2 peer that holds the turn and ignores session/cancel
+//   request-permission v2 peer that asks session/request_permission before
+//                      finishing the turn; completes after a selected option,
+//                      ends cancelled after a cancelled outcome
+//   auth-error         v2 peer whose prompt fails with an auth-required error
+//   daemonize          v2 peer that spawns a detached helper in its own
+//                      process group (like OpenCode's private server) on the
+//                      first prompt; logs the helper pid and marker
 //   exit-during-turn   v2 peer that exits mid-prompt (code 3)
 //   v1-exit-during-turn v1 peer that exits while session/prompt is pending
 //   fail-session-new   v2 peer whose session/new fails with -32603
@@ -29,6 +36,8 @@
 // Prompt text containing "hold" keeps the turn running until session/cancel.
 
 const fs = require('fs')
+const { spawn } = require('child_process')
+const path = require('path')
 
 const mode = process.argv[2] || 'v2'
 const logPath = process.argv[3]
@@ -42,6 +51,15 @@ function logReceived(message) {
   }
 }
 
+function logDaemon(daemonPid, marker) {
+  if (logPath) {
+    fs.appendFileSync(
+      logPath,
+      `${JSON.stringify({ pid: daemonPid, daemon: true, marker })}\n`,
+    )
+  }
+}
+
 function send(message) {
   process.stdout.write(`${JSON.stringify(message)}\n`)
 }
@@ -50,8 +68,12 @@ function reply(id, result) {
   send({ jsonrpc: '2.0', id, result })
 }
 
-function replyError(id, code, messageText) {
-  send({ jsonrpc: '2.0', id, error: { code, message: messageText } })
+function replyError(id, code, messageText, data) {
+  const error = { code, message: messageText }
+  if (data !== undefined) {
+    error.data = data
+  }
+  send({ jsonrpc: '2.0', id, error })
 }
 
 function notify(method, params) {
@@ -103,9 +125,65 @@ let sessionId = `mock-${process.pid}`
 let cancelled = false
 let holding = false
 let pendingPromptId = null
+let permissionRequestId = null
+let daemonSpawned = false
+
+function spawnDaemonHelper(ignoreTerm) {
+  const marker = `rockit-mock-daemon-${process.pid}-${Date.now()}-${Math.random()
+    .toString(36)
+    .slice(2, 8)}`
+  const helper = spawn(
+    process.execPath,
+    [
+      path.join(__dirname, 'daemon-helper.js'),
+      marker,
+      ...(ignoreTerm ? ['ignore-term'] : []),
+      ...(logPath ? [`--ready-log=${logPath}`] : []),
+    ],
+    {
+      // Own process group and no stdio: exactly how daemonized agent helpers
+      // escape a process-group signal.
+      detached: true,
+      stdio: 'ignore',
+    },
+  )
+  helper.unref()
+  daemonSpawned = true
+  logDaemon(helper.pid, marker)
+  return helper.pid
+}
 
 function update(updateBody) {
   notify('session/update', { sessionId, update: updateBody })
+}
+
+function requestPermission() {
+  permissionRequestId = `perm-${process.pid}`
+  send({
+    jsonrpc: '2.0',
+    id: permissionRequestId,
+    method: 'session/request_permission',
+    params: {
+      sessionId,
+      options: [
+        { optionId: 'once', kind: 'allow_once', name: 'Allow once' },
+        { optionId: 'always', kind: 'allow_always', name: 'Always allow' },
+        { optionId: 'reject', kind: 'reject_once', name: 'Reject' },
+      ],
+    },
+  })
+}
+
+function handleClientResponse(message) {
+  if (message.id === permissionRequestId) {
+    permissionRequestId = null
+    const outcome = message.result && message.result.outcome
+    if (outcome && outcome.outcome === 'selected' && outcome.optionId !== 'reject') {
+      finishTurn('end_turn')
+    } else {
+      finishTurn('cancelled')
+    }
+  }
 }
 
 function promptText(message) {
@@ -118,6 +196,26 @@ function runTurn(message) {
   pendingPromptId = message.id
   const text = promptText(message)
   const wantsHold = text.includes('hold')
+  if (mode === 'daemonize' && !daemonSpawned) {
+    // Prompt text containing "ignore-term" spawns a helper that traps
+    // SIGTERM, so only the bounded follow-up kill can end it.
+    spawnDaemonHelper(text.includes('ignore-term'))
+  }
+  if (mode === 'request-permission') {
+    reply(message.id, { messageId: `msg-${message.id}` })
+    update({ sessionUpdate: 'state_update', state: 'running' })
+    requestPermission()
+    return
+  }
+  if (mode === 'auth-error') {
+    replyError(
+      message.id,
+      -32000,
+      'Authentication required. Run `opencode auth login` first.',
+      { errorName: 'auth_required' },
+    )
+    return
+  }
   if (!IS_V1_PEER) {
     reply(message.id, { messageId: `msg-${message.id}` })
     update({ sessionUpdate: 'state_update', state: 'running' })
@@ -186,6 +284,14 @@ function finishTurn(stopReason) {
 
 function handleMessage(message) {
   logReceived(message)
+  if (
+    message.id !== undefined &&
+    message.id !== null &&
+    (message.result !== undefined || message.error !== undefined)
+  ) {
+    handleClientResponse(message)
+    return
+  }
   switch (message.method) {
     case 'initialize': {
       if (mode === 'hang-init') {

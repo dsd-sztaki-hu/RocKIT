@@ -661,6 +661,35 @@
   content: '';
 }
 
+.native-agent-permission-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0 12px 10px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid color-mix(in srgb, var(--theia-editorWidget-border) 90%, transparent);
+  background: color-mix(in srgb, var(--theia-editorWidget-background) 92%, transparent);
+}
+
+.native-agent-permission-title {
+  font-weight: 600;
+}
+
+.native-agent-permission-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.native-agent-permission-option {
+  cursor: pointer;
+}
+
+.native-agent-permission-decline {
+  opacity: 0.85;
+}
+
 .native-agent-chat-composer {
   border-top: 1px solid var(--theia-editorWidget-border);
   padding: 10px;

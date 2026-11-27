@@ -6,6 +6,7 @@
 
 import { EventEmitter } from 'events'
 import { ChildProcessWithoutNullStreams, spawn, execFileSync } from 'child_process'
+import * as fs from 'fs'
 
 export interface JsonRpcMessage {
   jsonrpc?: string
@@ -72,6 +73,138 @@ function quoteWindowsArgument(value: string): string {
   return `"${value.replace(/"/g, '""')}"`
 }
 
+/**
+ * Collects every descendant of a process on Linux by walking /proc. Some
+ * agents daemonize helper processes into their own process groups (OpenCode
+ * starts a private server this way), so a process-group signal alone cannot
+ * reach them. Returns an empty list where /proc is unavailable.
+ */
+export function collectDescendantPids(rootPid: number, readdir: (dir: string) => string[] = fs.readdirSync, readFile: (file: string) => string = (file) => fs.readFileSync(file, 'utf8')): number[] {
+  let pids: number[]
+  try {
+    pids = readdir('/proc').filter((name) => /^\d+$/.test(name)).map(Number)
+  } catch {
+    return []
+  }
+  const childrenOf = new Map<number, number[]>()
+  for (const pid of pids) {
+    try {
+      const stat = readFile(`/proc/${pid}/stat`)
+      // The comm field may contain spaces and parentheses; parse after the
+      // last ')' so executable names cannot shift the fields.
+      const fields = stat.slice(stat.lastIndexOf(')') + 2).split(' ')
+      const ppid = Number(fields[1])
+      if (Number.isInteger(ppid) && ppid > 0) {
+        const list = childrenOf.get(ppid)
+        if (list) {
+          list.push(pid)
+        } else {
+          childrenOf.set(ppid, [pid])
+        }
+      }
+    } catch {}
+  }
+  const descendants: number[] = []
+  const walk = (pid: number): void => {
+    for (const child of childrenOf.get(pid) ?? []) {
+      descendants.push(child)
+      walk(child)
+    }
+  }
+  walk(rootPid)
+  return descendants
+}
+
+/**
+ * A process we own, identified well enough to detect PID reuse before a
+ * delayed signal. `startTime` is the Linux `/proc/<pid>/stat` start time in
+ * clock ticks; a later read of the same pid with a different start time is a
+ * different process and is never signaled.
+ */
+export interface OwnedProcessRef {
+  readonly pid: number
+  readonly startTime?: number
+}
+
+/**
+ * Reads the kernel start time of a pid from `/proc/<pid>/stat` (field 22).
+ * Returns undefined where /proc is unavailable (non-Linux) or the process
+ * is already gone.
+ */
+export function readProcessStartTime(
+  pid: number,
+  readFile: (file: string) => string = (file) => fs.readFileSync(file, 'utf8'),
+): number | undefined {
+  try {
+    const stat = readFile(`/proc/${pid}/stat`)
+    const fields = stat.slice(stat.lastIndexOf(')') + 2).split(' ')
+    const startTime = Number(fields[19])
+    return Number.isFinite(startTime) ? startTime : undefined
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * Captures the identity of a live owned process for later signaling.
+ * Returns undefined when the process is already dead, so a delayed kill can
+ * never hit whatever reuses its pid.
+ */
+export function trackOwnedProcess(pid: number): OwnedProcessRef | undefined {
+  try {
+    process.kill(pid, 0)
+  } catch {
+    return undefined
+  }
+  const startTime = readProcessStartTime(pid)
+  return startTime === undefined ? { pid } : { pid, startTime }
+}
+
+/**
+ * True when the pid still names the captured process instance. Without a
+ * start time (non-Linux) the pid is assumed unchanged, matching the
+ * platform's best-effort guarantee.
+ */
+export function isSameOwnedProcess(
+  ref: OwnedProcessRef,
+  readFile: (file: string) => string = (file) => fs.readFileSync(file, 'utf8'),
+): boolean {
+  if (ref.startTime === undefined) {
+    return true
+  }
+  return readProcessStartTime(ref.pid, readFile) === ref.startTime
+}
+
+/**
+ * Signals a process and every descendant that escaped its process group.
+ * Best effort: a process that exits between enumeration and the signal is
+ * skipped.
+ */
+function signalProcessTree(pid: number, signal: NodeJS.Signals): void {
+  for (const descendant of collectDescendantPids(pid)) {
+    try {
+      process.kill(descendant, signal)
+    } catch {}
+  }
+  try {
+    process.kill(-pid, signal)
+  } catch {
+    try {
+      process.kill(pid, signal)
+    } catch {}
+  }
+}
+
+/** Signals a captured process only when its pid was not reused. */
+function killOwnedProcess(ref: OwnedProcessRef | undefined, signal: NodeJS.Signals): void {
+  if (!ref || !isSameOwnedProcess(ref)) {
+    return
+  }
+  try {
+    process.kill(ref.pid, signal)
+  } catch {}
+}
+
 export interface JsonRpcLaunch {
   command: string
   args: string[]
@@ -128,6 +261,9 @@ export class JsonRpcChildProcess extends EventEmitter {
     liveProcesses.add(this)
     this.child.stdout.on('data', (chunk: Buffer) => this.handleStdout(chunk))
     this.child.stderr.on('data', (chunk: Buffer) => this.emit('stderr', chunk.toString()))
+    // Writes after an agent's death surface here; they must not crash the
+    // backend (for example declining a permission on a dead peer).
+    this.child.stdin.on('error', () => undefined)
     this.child.on('error', (error) => this.emit('error', error))
     this.child.on('exit', (code, signal) => {
       liveProcesses.delete(this)
@@ -194,6 +330,28 @@ export class JsonRpcChildProcess extends EventEmitter {
     this.write({ jsonrpc: '2.0', id, error: { code, message } })
   }
 
+  /**
+   * Graceful teardown for chat close: SIGTERM to the process tree (group
+   * signal plus every descendant that daemonized out of the group), then a
+   * bounded follow-up SIGKILL after 2s. The follow-up re-signals the tree
+   * while the root still lives and otherwise kills only descendants whose
+   * captured start time still matches, so a reused pid is never signaled.
+   *
+   * Platform limits (best effort by design):
+   * - Linux: descendants are enumerated from `/proc` parent chains, so
+   *   daemonized helpers are reached even in new process groups.
+   * - macOS: `/proc` does not exist; only the process group is signaled. A
+   *   helper that left the group and whose parent already exited cannot be
+   *   reached by RocKIT.
+   * - Windows: `taskkill /T` walks the process tree by parentage; a detached
+   *   process whose parent already exited is not reachable.
+   * - A descendant spawned after the SIGTERM snapshot, or one that ignores
+   *   SIGTERM after its parent exited, can survive this path; the
+   *   synchronous shutdown kill (`killTreeSync`) is the harder bound.
+   * - A force-quit of the RocKIT backend itself (SIGKILL) runs no user-space
+   *   cleanup at all, so owned agent processes outlive it — identical to any
+   *   other child process.
+   */
   dispose(): void {
     if (this.disposed) {
       return
@@ -216,15 +374,24 @@ export class JsonRpcChildProcess extends EventEmitter {
       return
     }
     if (pid) {
-      try {
-        process.kill(-pid, 'SIGTERM')
-      } catch {
-        this.child.kill('SIGTERM')
-      }
+      // Snapshot identities while the tree is alive: the root, and every
+      // descendant that daemonized out of the process group (which a group
+      // signal can never reach).
+      const rootRef = trackOwnedProcess(pid)
+      const escapedRefs = collectDescendantPids(pid)
+        .map((descendant) => trackOwnedProcess(descendant))
+        .filter((ref) => ref !== undefined)
+      signalProcessTree(pid, 'SIGTERM')
       setTimeout(() => {
-        try {
-          process.kill(-pid, 'SIGKILL')
-        } catch {}
+        // Bound the graceful close: re-reach the whole tree while the root
+        // still lives, then identity-verified kills for the captured
+        // daemons (start-time match, so a reused pid is never signaled).
+        if (rootRef && isSameOwnedProcess(rootRef)) {
+          signalProcessTree(pid, 'SIGKILL')
+        }
+        for (const ref of escapedRefs) {
+          killOwnedProcess(ref, 'SIGKILL')
+        }
       }, 2000).unref()
       return
     }
@@ -257,12 +424,12 @@ export class JsonRpcChildProcess extends EventEmitter {
         // Fall through to a direct kill below.
       }
     } else if (pid) {
-      try {
-        process.kill(-pid, 'SIGKILL')
-        return
-      } catch {
-        // Process group gone or not a leader; fall through.
-      }
+      // Descendants that daemonized out of the process group are enumerated
+      // and killed synchronously; nothing owned survives this call. The
+      // root is still alive here, so the enumeration is complete and no pid
+      // can have been reused.
+      signalProcessTree(pid, 'SIGKILL')
+      return
     }
     try {
       this.child.kill('SIGKILL')

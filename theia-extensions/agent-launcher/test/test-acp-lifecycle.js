@@ -8,6 +8,9 @@ const {
   JsonRpcChildProcess,
   resolveJsonRpcLaunch,
   killAllJsonRpcProcessesForExit,
+  collectDescendantPids,
+  readProcessStartTime,
+  isSameOwnedProcess,
 } = require('../lib/node/json-rpc-child-process')
 const { ROCKIT_AGENT_CONTEXT_PROMPT } = require('../lib/node/native-agent-chat-model')
 
@@ -79,6 +82,26 @@ function isDead(pid) {
     return false
   } catch {
     return true
+  }
+}
+
+/**
+ * True when the pid is alive and still names the fixture process carrying
+ * the marker. The cmdline check guards against PID reuse: a live pid whose
+ * command line lost the marker is a different process and counts as gone,
+ * so tests never assert against (or act on) processes they do not own.
+ */
+function isOwnedMarkerAlive(pid, marker) {
+  try {
+    process.kill(pid, 0)
+  } catch {
+    return false
+  }
+  try {
+    const cmdline = fs.readFileSync(`/proc/${pid}/cmdline`, 'utf8')
+    return cmdline.includes(marker)
+  } catch {
+    return false
   }
 }
 
@@ -301,4 +324,181 @@ test('windows cmd shims launch through cmd.exe with explicit quoting', () => {
   const posix = resolveJsonRpcLaunch('/opt/homebrew/bin/opencode', ['acp'], 'linux')
   assert.equal(posix.command, '/opt/homebrew/bin/opencode')
   assert.deepEqual(posix.args, ['acp'])
+})
+
+// ---------------------------------------------------------------------------
+// Process-tree cleanup for daemonized helpers (#27724 checkpoint 3).
+//
+// These tests track only processes they own: the launched mock adapter and
+// the detached helper it spawns from a dedicated fixture, identified by a
+// unique per-run marker in the command line. Nothing is matched by process
+// name and no pid is acted on after its identity changed.
+// ---------------------------------------------------------------------------
+
+/** Builds a fake /proc view: stat lines keyed by pid. */
+function fakeProc(statByPid) {
+  return {
+    readdir: (dir) => (dir === '/proc' ? Object.keys(statByPid) : []),
+    readFile: (file) => {
+      const match = /^\/proc\/(\d+)\/stat$/.exec(file)
+      const stat = match ? statByPid[match[1]] : undefined
+      if (stat === undefined) {
+        throw new Error(`ENOENT: ${file}`)
+      }
+      return stat
+    },
+  }
+}
+
+/** A /proc/<pid>/stat line with the given comm, ppid, and start time. */
+function statLine(pid, comm, ppid, startTime) {
+  // Field 22 (starttime) lands at index 19 after the comm field; the exact
+  // values of the fields in between do not matter to the parser.
+  const tail = ['S', ppid, 300, 300, 0, -1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, startTime, 0, 0]
+  return `${pid} (${comm}) ${tail.join(' ')}`
+}
+
+test('collectDescendantPids walks /proc parent chains, even with tricky comm fields', () => {
+  const proc = fakeProc({
+    1: statLine(1, 'systemd', 0, 10),
+    300: statLine(300, 'mock agent', 1, 20),
+    10: statLine(10, 'helper (weird) name', 300, 30),
+    11: statLine(11, 'nested daemon', 10, 40),
+    21: statLine(21, 'deep daemon', 11, 50),
+    20: statLine(20, 'unrelated child of init', 1, 60),
+  })
+  assert.deepEqual(collectDescendantPids(300, proc.readdir, proc.readFile).sort((a, b) => a - b), [10, 11, 21])
+  assert.deepEqual(collectDescendantPids(10, proc.readdir, proc.readFile), [11, 21])
+  assert.deepEqual(collectDescendantPids(20, proc.readdir, proc.readFile), [])
+  // Unavailable /proc (non-Linux): no descendants, callers fall back to
+  // process-group signaling.
+  assert.deepEqual(
+    collectDescendantPids(300, () => {
+      throw new Error('ENOENT: /proc')
+    }, proc.readFile),
+    [],
+  )
+})
+
+test('process identity tracking detects PID reuse before a delayed kill', () => {
+  const beforeReuse = fakeProc({ 4242: statLine(4242, 'daemon helper', 300, 111) })
+  const afterReuse = fakeProc({ 4242: statLine(4242, 'someone else', 1, 999) })
+  assert.equal(readProcessStartTime(4242, beforeReuse.readFile), 111)
+  assert.equal(isSameOwnedProcess({ pid: 4242, startTime: 111 }, beforeReuse.readFile), true)
+  assert.equal(
+    isSameOwnedProcess({ pid: 4242, startTime: 111 }, afterReuse.readFile),
+    false,
+    'a reused pid with a new start time is never signaled',
+  )
+  assert.equal(
+    readProcessStartTime(4243, beforeReuse.readFile),
+    undefined,
+    'a dead pid has no start time',
+  )
+  assert.equal(
+    isSameOwnedProcess({ pid: 4242 }, afterReuse.readFile),
+    true,
+    'without a start time (non-Linux) the check stays best effort',
+  )
+})
+
+/**
+ * Finds the detached helper's readiness line: the helper itself writes it
+ * once its script runs and any signal trap is armed. Tests must not dispose
+ * before it appears — a SIGTERM during Node startup kills the helper before
+ * a trap exists, which would make trap coverage a race.
+ */
+async function waitForReadyDaemon(logPath) {
+  let daemon
+  await waitFor(
+    () => {
+      daemon = readLog(logPath).find((entry) => entry.daemon && entry.ready)
+      return Boolean(daemon)
+    },
+    'detached helper readiness',
+  )
+  const spawned = readLog(logPath).find((entry) => entry.daemon && entry.pid === daemon.pid)
+  assert.equal(
+    typeof spawned?.marker, 'string',
+    'the mock logged the spawn of the helper that reported readiness',
+  )
+  assert.equal(spawned.marker, daemon.marker, 'marker agreement between mock and helper')
+  return daemon
+}
+
+test('normal close kills a daemonized helper that left the process group', async () => {
+  await withTempLog(async (logPath, cwd) => {
+    const record = makeRecord(cwd)
+    const adapter = new AcpAgentAdapter(mockLaunch('daemonize', logPath), record, () => {})
+    try {
+      await adapter.send('hello')
+      await waitFor(() => record.session.status === 'ready', 'turn completion')
+      const daemon = await waitForReadyDaemon(logPath)
+      const mockPid = readLog(logPath).find((entry) => !entry.daemon).pid
+      assert.equal(isOwnedMarkerAlive(daemon.pid, daemon.marker), true, 'the helper runs detached')
+
+      adapter.dispose()
+
+      // The SIGTERM at close time reaches the helper through /proc
+      // enumeration; a process-group signal alone could not.
+      await waitFor(
+        () => !isOwnedMarkerAlive(daemon.pid, daemon.marker),
+        'daemonized helper killed by graceful close',
+      )
+      await waitFor(() => isDead(mockPid), 'mock agent killed by graceful close')
+    } finally {
+      adapter.dispose()
+    }
+  })
+})
+
+test('a daemon that traps SIGTERM is killed by the bounded follow-up', async () => {
+  await withTempLog(async (logPath, cwd) => {
+    const record = makeRecord(cwd)
+    const adapter = new AcpAgentAdapter(mockLaunch('daemonize', logPath), record, () => {})
+    try {
+      // "ignore-term" makes the mock spawn a helper that traps SIGTERM; the
+      // prompt must not contain "hold", which would keep the turn running.
+      await adapter.send('please ignore-term entirely')
+      await waitFor(() => record.session.status === 'ready', 'turn completion')
+      const daemon = await waitForReadyDaemon(logPath)
+      assert.equal(isOwnedMarkerAlive(daemon.pid, daemon.marker), true)
+
+      adapter.dispose()
+
+      // The helper ignores the initial SIGTERM; the identity-verified SIGKILL
+      // after the close grace period must still end it.
+      await waitFor(
+        () => !isOwnedMarkerAlive(daemon.pid, daemon.marker),
+        'trapping helper killed by the bounded follow-up',
+        5000,
+      )
+    } finally {
+      adapter.dispose()
+    }
+  })
+})
+
+test('the synchronous shutdown kill reaches daemonized helpers', async () => {
+  await withTempLog(async (logPath, cwd) => {
+    const record = makeRecord(cwd)
+    const adapter = new AcpAgentAdapter(mockLaunch('daemonize', logPath), record, () => {})
+    try {
+      await adapter.send('hello')
+      await waitFor(() => record.session.status === 'ready', 'turn completion')
+      const daemon = await waitForReadyDaemon(logPath)
+      const mockPid = readLog(logPath).find((entry) => !entry.daemon).pid
+      assert.equal(isOwnedMarkerAlive(daemon.pid, daemon.marker), true)
+
+      adapter.disposeForShutdown()
+
+      await waitFor(() => isDead(mockPid), 'mock agent killed synchronously')
+      await waitFor(
+        () => !isOwnedMarkerAlive(daemon.pid, daemon.marker),
+        'daemonized helper killed synchronously',
+      )
+    } finally {
+      adapter.disposeForShutdown()
+    }
+  })
 })

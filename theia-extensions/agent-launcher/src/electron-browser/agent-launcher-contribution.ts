@@ -598,14 +598,8 @@ export class AgentLauncherContribution implements MenuContribution, CommandContr
     if (this.workspaceService.tryGetRoots().length === 0) {
       return false
     }
-    if (agentId === 'claude') {
-      // Transitional until #27724 checkpoint 3 moves Claude to its installed
-      // ACP adapter: embedded Claude still launches through the SDK path,
-      // whose availability follows the detected Claude CLI.
-      return sharedAvailableAgents.has(agentId)
-    }
-    // Every other provider's embedded chat requires the backend to have
-    // detected its usable local ACP entry point (bundled Codex always is).
+    // Every provider's embedded chat requires the backend to have detected
+    // its usable local ACP entry point (bundled Codex always is).
     return this.acpAvailability.get(agentId) === true
   }
 
@@ -629,28 +623,22 @@ export class AgentLauncherContribution implements MenuContribution, CommandContr
   ): Promise<void> {
     const directoryUri = await this.resolveDirectoryUri(uri)
     const cwd = FileUri.fsPath(directoryUri)
-    // ACP providers receive the RO-Crate MCP server through ACP session
-    // setup. Claude keeps its existing user-level MCP configuration until
-    // #27724 checkpoint 3 migrates it to the installed ACP adapter.
-    const usesAcpSessionSetup = agentId !== 'claude'
+    // Every embedded chat, Claude included, receives the RO-Crate MCP server
+    // through ACP session setup; the user-level MCP configuration stays a
+    // terminal-launch concern.
     let mcpServer: { name: string; command: string; args: string[]; env: Record<string, string> } | undefined
-    if (usesAcpSessionSetup) {
-      try {
-        const mcpLaunch = await this.resolveRocrateMcpLaunchConfig()
-        mcpServer = {
-          name: 'rocrate',
-          command: mcpLaunch.command,
-          args: mcpLaunch.args,
-          env: mcpLaunch.env,
-        }
-      } catch (error) {
-        this.messageService.error(
-          error instanceof Error ? error.message : String(error),
-        )
-        return
+    try {
+      const mcpLaunch = await this.resolveRocrateMcpLaunchConfig()
+      mcpServer = {
+        name: 'rocrate',
+        command: mcpLaunch.command,
+        args: mcpLaunch.args,
+        env: mcpLaunch.env,
       }
-    }
-    if (!usesAcpSessionSetup && !(await this.ensureAgentMcpConfigured(agentId, directoryUri))) {
+    } catch (error) {
+      this.messageService.error(
+        error instanceof Error ? error.message : String(error),
+      )
       return
     }
     if (this.shouldCopyAgentInstructions()) {

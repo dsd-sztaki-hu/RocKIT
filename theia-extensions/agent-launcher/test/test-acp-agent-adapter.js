@@ -334,3 +334,61 @@ test('v1 resume reuses the stored provider session id', async () => {
     await shutdown(adapter, logPath)
   })
 })
+
+test('permission round trip through a real subprocess', async () => {
+  await withTempLog(async (logPath, cwd) => {
+    const record = makeRecord(cwd)
+    const adapter = new AcpAgentAdapter(mockLaunch('request-permission', logPath), record, () => {})
+    await adapter.send('hello')
+    await waitFor(
+      () => record.session.pendingPermission?.options?.length === 3,
+      'permission request surfaced',
+    )
+    const permission = record.session.pendingPermission
+    assert.deepEqual(
+      permission.options.map((option) => option.name),
+      ['Allow once', 'Always allow', 'Reject'],
+    )
+    adapter.respondToPermission('once')
+    await waitFor(() => record.session.status === 'ready', 'turn completion after approval')
+    assert.equal(record.session.pendingPermission, undefined)
+    const assistant = record.session.messages.find((message) => message.role === 'assistant')
+    assert.equal(assistant.text, 'Hello, world')
+    await shutdown(adapter, logPath)
+  })
+})
+
+test('declining the permission cancels the turn without an error', async () => {
+  await withTempLog(async (logPath, cwd) => {
+    const record = makeRecord(cwd)
+    const adapter = new AcpAgentAdapter(mockLaunch('request-permission', logPath), record, () => {})
+    await adapter.send('hello')
+    await waitFor(
+      () => record.session.pendingPermission !== undefined,
+      'permission request surfaced',
+    )
+    adapter.respondToPermission()
+    await waitFor(() => record.session.status === 'ready', 'turn cancelled')
+    assert.equal(errorMessages(record).length, 0)
+    await shutdown(adapter, logPath)
+  })
+})
+
+test('authentication failures append the provider sign-in instructions', async () => {
+  await withTempLog(async (logPath, cwd) => {
+    const record = makeRecord(cwd)
+    const adapter = new AcpAgentAdapter(
+      mockLaunch('auth-error', logPath, {
+        loginInstructions: 'Sign in to OpenCode with `opencode auth login` in a terminal.',
+      }),
+      record,
+      () => {},
+    )
+    await assert.rejects(adapter.send('hello'), (error) => {
+      assert.match(error.message, /Authentication required/)
+      assert.match(error.message, /opencode auth login/)
+      return true
+    })
+    await shutdown(adapter, logPath)
+  })
+})

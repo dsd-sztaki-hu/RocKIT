@@ -2,6 +2,16 @@
 # yarn lockfile v1
 
 
+"7zip-bin@~5.2.0":
+  version "5.2.0"
+  resolved "https://registry.npmjs.org/7zip-bin/-/7zip-bin-5.2.0.tgz"
+  integrity sha512-ukTPVhqG4jNzMro2qA9HSCSSVJN3aN7tlb+hfqYCt3ER0yWroeA2VR38MNrOHLQ/cVj+DaIMad0kFCtWWowh/A==
+
+"@adobe/css-tools@^4.4.0":
+  version "4.5.0"
+  resolved "https://registry.npmjs.org/@adobe/css-tools/-/css-tools-4.5.0.tgz"
+  integrity sha512-6OzddxPio9UiWTCemp4N8cYLV2ZN1ncRnV1cVGtve7dhPOtRkleRyx32GQCYSwDYgaHU3USMm84tNsvKzRCa1Q==
+
 "@agentclientprotocol/codex-acp@2.12.1":
   version "2.12.1"
   resolved "https://registry.yarnpkg.com/@agentclientprotocol/codex-acp/-/codex-acp-2.12.1.tgz#2bc5f13263684dd714aa1bcb1923d3b6f04bdb0f"
@@ -19,86 +29,6 @@
   version "2.9.1"
   resolved "https://registry.yarnpkg.com/@agentclientprotocol/sdk/-/sdk-2.9.1.tgz#dbfc3b7182def3d6df0678db634726023fd33527"
   integrity sha512-8iJdxGa3SunLfzqLLb3RfQFmr4hnmWeAyeAK6MbkJiXJbrRlMRgKsVnDl/7Hu48yu/30gAlytNDzh5W77rv5SA==
-
-"@openai/codex-darwin-arm64@npm:@openai/codex@0.172.0-darwin-arm64":
-  version "0.172.0-darwin-arm64"
-  resolved "https://registry.yarnpkg.com/@openai/codex/-/codex-0.172.0-darwin-arm64.tgz#f0fe17fb19a9a329498af13c37a291eda990fdb0"
-  integrity sha512-B239wE7pGeOmjylfqLymDIwuL4QgQR7pQZc5phHpZ3t8UVkno9AS3dNPEprm7AzZHw3kf2I6Uf+uOFfjGegELQ==
-
-"@openai/codex-darwin-x64@npm:@openai/codex@0.172.0-darwin-x64":
-  version "0.172.0-darwin-x64"
-  resolved "https://registry.yarnpkg.com/@openai/codex/-/codex-0.172.0-darwin-x64.tgz#0087020b49f85af03e60142a446c5e854a46821c"
-  integrity sha512-hrL9NQwH9E0WqK8Yofqe6fipE1XDSXx/C2fwSOagXdTRcjYXOrfQ9fSCKaKZXr/xm43ATdsRSjGGAn8IJhGmhA==
-
-"@openai/codex-linux-arm64@npm:@openai/codex@0.172.0-linux-arm64":
-  version "0.172.0-linux-arm64"
-  resolved "https://registry.yarnpkg.com/@openai/codex/-/codex-0.172.0-linux-arm64.tgz#b67ecb0e32853088f3d859976d869aac08a21f64"
-  integrity sha512-qLH5VdeTkPlknWgKkU11IlGMyyxKXp9vcj65libT3Zp4P3Kt7gEbK4YDXlDBqWtA09+fGnIUpWERs6BaNo86DA==
-
-"@openai/codex-linux-x64@npm:@openai/codex@0.172.0-linux-x64":
-  version "0.172.0-linux-x64"
-  resolved "https://registry.yarnpkg.com/@openai/codex/-/codex-0.172.0-linux-x64.tgz#6dda2a46fc80e01086ea4b0a1c18d384e603ea1b"
-  integrity sha512-YJq6Wz3PFXV5LZ0OQc3/o+gpM3pLmQ/8n8uM2zF/m0O/8zED+uSPT8Ln1KGRrqR8Q6eon9YdWlhueAunVTZ+eg==
-
-"@openai/codex-win32-arm64@npm:@openai/codex@0.172.0-win32-arm64":
-  version "0.172.0-win32-arm64"
-  resolved "https://registry.yarnpkg.com/@openai/codex/-/codex-0.172.0-win32-arm64.tgz#61d3005795a7527b08b98cb716d91ced05e05981"
-  integrity sha512-lO+hS8rLV3xS5ZZZCBVfPTAqpI1VENId12qhzZ1jNPUBSzKQBOGKs+GHNplak1RHXXXpgK9UHkPQ3A2IvQ8lJg==
-
-"@openai/codex-win32-x64@npm:@openai/codex@0.172.0-win32-x64":
-  version "0.172.0-win32-x64"
-  resolved "https://registry.yarnpkg.com/@openai/codex/-/codex-0.172.0-win32-x64.tgz#01058db3d5c92e26c8593540a7fa2a89fb6fd251"
-  integrity sha512-48pULjlTwpBZ/TfbOnpnmloHaTQAYELbaiKHEX7qmrtLFIcnPigaNN3omyetPdAuvrRXrmNFRlKfvQme19ZmRA==
-
-"@openai/codex@^0.172.0":
-  version "0.172.0"
-  resolved "https://registry.yarnpkg.com/@openai/codex/-/codex-0.172.0.tgz#f05d7240f6c8063c0b5853ae1269b2aaf5f62233"
-  integrity sha512-yHf/6wbw4Zvha2M2ylDhDrU9FgfKLYgV6xSzSjlz3gxQNsiVLkXo+fPGwBqvP0A5geLtZs9wAbq+1v7+ZVWJ0g==
-  optionalDependencies:
-    "@openai/codex-darwin-arm64" "npm:@openai/codex@0.172.0-darwin-arm64"
-    "@openai/codex-darwin-x64" "npm:@openai/codex@0.172.0-darwin-x64"
-    "@openai/codex-linux-arm64" "npm:@openai/codex@0.172.0-linux-arm64"
-    "@openai/codex-linux-x64" "npm:@openai/codex@0.172.0-linux-x64"
-    "@openai/codex-win32-arm64" "npm:@openai/codex@0.172.0-win32-arm64"
-    "@openai/codex-win32-x64" "npm:@openai/codex@0.172.0-win32-x64"
-
-diff@^9.0.0:
-  version "9.0.0"
-  resolved "https://registry.yarnpkg.com/diff/-/diff-9.0.0.tgz#297c31cd7c280f13dfe335791ec2063bd4a73a6f"
-  integrity sha512-svtcdpS8CgJyqAjEQIXdb3OjhFVVYjzGAPO8WGCmRbrml64SPw/jJD4GoE98aR7r25A0XcgrK3F02yw9R/vhQw==
-
-open@^11.0.1:
-  version "11.0.4"
-  resolved "https://registry.npmjs.org/open/-/open-11.0.4.tgz"
-  integrity sha512-++Zlftm0kVLPmzC06t6epuWmcRMDbI4z5P3NNX979WA/k23+NtSOynEGzsVfZwguKw2mi5umVgnBlJQMwRz4Pg==
-  dependencies:
-    default-browser "^5.5.1"
-    define-lazy-prop "^3.0.0"
-    is-in-ssh "^1.0.0"
-    is-inside-container "^1.0.0"
-    powershell-utils "^0.2.1"
-    wsl-utils "^1.0.0"
-
-vscode-jsonrpc@^9.0.1:
-  version "9.0.3"
-  resolved "https://registry.yarnpkg.com/vscode-jsonrpc/-/vscode-jsonrpc-9.0.3.tgz#98c7c2873de7824402ee5785851e33149bb4fd3a"
-  integrity sha512-qETYf9PCl1lVfwR+oBmMfc4vP2nqLNA35ABxorw3j06+xlKRgDVxbLgKm4Y/xPL0YWdeDjLoI4ImICIT3nB0zQ==
-
-zod@^4.0.0:
-  version "4.6.7"
-  resolved "https://registry.yarnpkg.com/zod/-/zod-4.6.7.tgz#e806cf64a7f4e37635ce9f2f52c04c3766f75e5b"
-  integrity sha512-g8W2D2kU6a8untc053fX1uVBKzM7yqAxW/3zwk83+6RyF2+SKOuV+c0wBDhUwzV1PaGapmZH+rmcUzPf+3CGwg==
-
-
-"7zip-bin@~5.2.0":
-  version "5.2.0"
-  resolved "https://registry.npmjs.org/7zip-bin/-/7zip-bin-5.2.0.tgz"
-  integrity sha512-ukTPVhqG4jNzMro2qA9HSCSSVJN3aN7tlb+hfqYCt3ER0yWroeA2VR38MNrOHLQ/cVj+DaIMad0kFCtWWowh/A==
-
-"@adobe/css-tools@^4.4.0":
-  version "4.5.0"
-  resolved "https://registry.npmjs.org/@adobe/css-tools/-/css-tools-4.5.0.tgz"
-  integrity sha512-6OzddxPio9UiWTCemp4N8cYLV2ZN1ncRnV1cVGtve7dhPOtRkleRyx32GQCYSwDYgaHU3USMm84tNsvKzRCa1Q==
 
 "@alloc/quick-lru@^5.2.0":
   version "5.2.0"
@@ -168,69 +98,46 @@ zod@^4.0.0:
     resize-observer-polyfill "^1.5.1"
     throttle-debounce "^5.0.0"
 
-"@anthropic-ai/claude-agent-sdk-darwin-arm64@0.2.126":
-  version "0.2.126"
-  resolved "https://registry.yarnpkg.com/@anthropic-ai/claude-agent-sdk-darwin-arm64/-/claude-agent-sdk-darwin-arm64-0.2.126.tgz#bc2425971350a3b3e9284787a7a31e2a8bbb0911"
-  integrity sha512-JFlJBbeAlx7Ic5s4lGUN9SppobryXk/lIqPCvhp6KrJTQIerh3MIBzxsVIJ0MaDut7jVni/oYgsvDni7NIyqHA==
-
-"@anthropic-ai/claude-agent-sdk-darwin-x64@0.2.126":
-  version "0.2.126"
-  resolved "https://registry.npmjs.org/@anthropic-ai/claude-agent-sdk-darwin-x64/-/claude-agent-sdk-darwin-x64-0.2.126.tgz"
-  integrity sha512-J8BpMj16NK9FUaG3HnHSivyp4Xww9DKWHiC8QSHT9oiT8pH5IG7nl0jxyjIq/lY79evlTY+ubgDVWlMUhUAN/g==
-
-"@anthropic-ai/claude-agent-sdk-linux-arm64-musl@0.2.126":
-  version "0.2.126"
-  resolved "https://registry.yarnpkg.com/@anthropic-ai/claude-agent-sdk-linux-arm64-musl/-/claude-agent-sdk-linux-arm64-musl-0.2.126.tgz#11135c5100837c5fde2affeacd7647fe5d5c997e"
-  integrity sha512-GO0BnIUw3LQ3XAy+nipAabkN0GwQGPhHB6ITI4XLoR99fLHB3TA6WfyvTf0fnpxd25A+c/+UsAoxz4zBQaHlhA==
-
-"@anthropic-ai/claude-agent-sdk-linux-arm64@0.2.126":
-  version "0.2.126"
-  resolved "https://registry.yarnpkg.com/@anthropic-ai/claude-agent-sdk-linux-arm64/-/claude-agent-sdk-linux-arm64-0.2.126.tgz#01278e55e7a48e2801c89c98d5726a2ea37490ac"
-  integrity sha512-LM+mnfQsgI+1i5mYZwIPDDf14NGBu5wbhzm5U8P11dCa2p8sXmKoWpkbO16BFM2NxeW44I/RXCxE5qFsbz4zcg==
-
-"@anthropic-ai/claude-agent-sdk-linux-x64-musl@0.2.126":
-  version "0.2.126"
-  resolved "https://registry.yarnpkg.com/@anthropic-ai/claude-agent-sdk-linux-x64-musl/-/claude-agent-sdk-linux-x64-musl-0.2.126.tgz#d12cc019cdc9af134972a5f0a2e31bb3ba6b5c97"
-  integrity sha512-ByJGO0+mu7EplxSFSCIHd7QWsXdrF3qgtzQ177o/j+oSppLoqR1ot5ktf8aw5oR3CC5lFHg4tqd6TnneQpEoIg==
-
-"@anthropic-ai/claude-agent-sdk-linux-x64@0.2.126":
-  version "0.2.126"
-  resolved "https://registry.yarnpkg.com/@anthropic-ai/claude-agent-sdk-linux-x64/-/claude-agent-sdk-linux-x64-0.2.126.tgz#2143cf5d747016cc0191906a3e3aec9229c67988"
-  integrity sha512-yaOTDcYCdscxC0LKg9w8IwSa5g+993WggFZJBTZpqvflA2+WMQeTarDnKlsFTCw9XUZkL8XZeBALYJGx0HutuA==
-
-"@anthropic-ai/claude-agent-sdk-win32-arm64@0.2.126":
-  version "0.2.126"
-  resolved "https://registry.yarnpkg.com/@anthropic-ai/claude-agent-sdk-win32-arm64/-/claude-agent-sdk-win32-arm64-0.2.126.tgz#bf89136f430f7dd7b2d4511515f580a671de02e3"
-  integrity sha512-gv3MOsOBkCx3LajOOIjD7AKsOtz/qNHsS2oshGt2GVoy7JA3XbCDeCetDjM6SorV4SE+7F/IH0UJdXe5ejI/Zg==
-
-"@anthropic-ai/claude-agent-sdk-win32-x64@0.2.126":
-  version "0.2.126"
-  resolved "https://registry.yarnpkg.com/@anthropic-ai/claude-agent-sdk-win32-x64/-/claude-agent-sdk-win32-x64-0.2.126.tgz#2399395ace50ea3c5380989a2544a523b0191c46"
-  integrity sha512-oRV75HwyoOd1/t5+kipAM2g62CaElpKGvSBx3Ys4lCwCiFUyOnmet/O+hRXENsY6ShDeQZEcJL2UWljr2d5NQw==
-
-"@anthropic-ai/claude-agent-sdk@^0.2.111":
-  version "0.2.126"
-  resolved "https://registry.npmjs.org/@anthropic-ai/claude-agent-sdk/-/claude-agent-sdk-0.2.126.tgz"
-  integrity sha512-4ZrVu0XUEwNG6wxvsLgppRAmSfAf3oeEMEUPhgazb0AXUUe/7W8MxwZKJWOffqSLWaNYzOt3ZCIL7NJY6toqWw==
+"@arpproject/recrate@0.1.63":
+  version "0.1.63"
+  resolved "https://registry.yarnpkg.com/@arpproject/recrate/-/recrate-0.1.63.tgz#302a1ccbeb03c7a9f597023b59fb880f53cd8f26"
+  integrity sha512-VfIJoAuhU3dbHFcA5pbzkoBQAtQvCGvXKw4iEKu07VmGDVOmYRkAOw7pgP5aJf6KtEK9tcvHv7OGxL0V9S1KTg==
   dependencies:
-    "@anthropic-ai/sdk" "^0.81.0"
-    "@modelcontextprotocol/sdk" "^1.29.0"
-  optionalDependencies:
-    "@anthropic-ai/claude-agent-sdk-darwin-arm64" "0.2.126"
-    "@anthropic-ai/claude-agent-sdk-darwin-x64" "0.2.126"
-    "@anthropic-ai/claude-agent-sdk-linux-arm64" "0.2.126"
-    "@anthropic-ai/claude-agent-sdk-linux-arm64-musl" "0.2.126"
-    "@anthropic-ai/claude-agent-sdk-linux-x64" "0.2.126"
-    "@anthropic-ai/claude-agent-sdk-linux-x64-musl" "0.2.126"
-    "@anthropic-ai/claude-agent-sdk-win32-arm64" "0.2.126"
-    "@anthropic-ai/claude-agent-sdk-win32-x64" "0.2.126"
-
-"@anthropic-ai/sdk@^0.81.0":
-  version "0.81.0"
-  resolved "https://registry.npmjs.org/@anthropic-ai/sdk/-/sdk-0.81.0.tgz"
-  integrity sha512-D4K5PvEV6wPiRtVlVsJHIUhHAmOZ6IT/I9rKlTf84gR7GyyAurPJK7z9BOf/AZqC5d1DhYQGJNKRmV+q8dGhgw==
-  dependencies:
-    json-schema-to-ts "^3.1.1"
+    "@codemirror/lang-javascript" "^6.2.3"
+    "@codemirror/state" "^6.5.2"
+    "@codemirror/theme-one-dark" "^6.1.2"
+    "@emotion/cache" "^11.14.0"
+    "@emotion/react" "^11.14.0"
+    "@emotion/styled" "^11.14.0"
+    "@fortawesome/fontawesome-free" "^6.7.2"
+    "@fortawesome/fontawesome-svg-core" "^6.7.2"
+    "@fortawesome/free-brands-svg-icons" "^6.7.2"
+    "@fortawesome/free-regular-svg-icons" "^6.7.2"
+    "@fortawesome/free-solid-svg-icons" "^6.7.2"
+    "@fortawesome/react-fontawesome" "^0.2.2"
+    "@frogcat/ttl2jsonld" "^0.0.10"
+    "@mui/icons-material" "^7.1.0"
+    "@mui/material" "^7.1.0"
+    "@mui/system" "^7.1.0"
+    "@mui/x-date-pickers" "^8.2.0"
+    "@terraformer/wkt" "^2.2.1"
+    ajv "^8.17.1"
+    allotment "^1.20.5"
+    antd "^5.27.4"
+    chance "^1.1.12"
+    codemirror "^6.0.1"
+    dayjs "^1.11.13"
+    i18next "^22.5.0"
+    leaflet "^1.9.4"
+    leaflet-area-select "^1.1.1"
+    lodash "^4.17.21"
+    react-i18next "^12.3.1"
+    react-window "^2.1.1"
+    tailwindcss "^4.1.16"
+    uuid "^11.1.0"
+    validate-iri "^1.0.1"
+    validator "^13.15.0"
+    zustand "^5.0.4"
 
 "@azure/abort-controller@^2.0.0", "@azure/abort-controller@^2.1.2":
   version "2.2.0"
@@ -3331,7 +3238,7 @@ zod@^4.0.0:
   resolved "https://registry.npmjs.org/@microsoft/tsdoc/-/tsdoc-0.16.0.tgz"
   integrity sha512-xgAyonlVVS+q7Vc7qLW0UrJU7rSFcETRWsqdXZtjzRU8dF+6CkozTK4V4y1LwOX7j8r/vHphjDeMeGI4tNGeGA==
 
-"@modelcontextprotocol/sdk@^1.27.1", "@modelcontextprotocol/sdk@^1.29.0":
+"@modelcontextprotocol/sdk@^1.27.1":
   version "1.29.0"
   resolved "https://registry.npmjs.org/@modelcontextprotocol/sdk/-/sdk-1.29.0.tgz"
   integrity sha512-zo37mZA9hJWpULgkRpowewez1y6ML5GsXJPY8FI0tBBCd77HEvza4jDqRKOXgHNn867PVGCyTdzqpz0izu5ZjQ==
@@ -3960,6 +3867,48 @@ zod@^4.0.0:
   integrity sha512-eJ2jbzjdijiL3B4PrSQaSjuF2sPEQPVCPzBvTHJD9Nz+9dw2SGH4K4xeQJ77YfTq5bRQ+bD8wT11JbeDPmxmGg==
   dependencies:
     "@octokit/openapi-types" "^12.11.0"
+
+"@openai/codex-darwin-arm64@npm:@openai/codex@0.172.0-darwin-arm64":
+  version "0.172.0-darwin-arm64"
+  resolved "https://registry.yarnpkg.com/@openai/codex/-/codex-0.172.0-darwin-arm64.tgz#f0fe17fb19a9a329498af13c37a291eda990fdb0"
+  integrity sha512-B239wE7pGeOmjylfqLymDIwuL4QgQR7pQZc5phHpZ3t8UVkno9AS3dNPEprm7AzZHw3kf2I6Uf+uOFfjGegELQ==
+
+"@openai/codex-darwin-x64@npm:@openai/codex@0.172.0-darwin-x64":
+  version "0.172.0-darwin-x64"
+  resolved "https://registry.yarnpkg.com/@openai/codex/-/codex-0.172.0-darwin-x64.tgz#0087020b49f85af03e60142a446c5e854a46821c"
+  integrity sha512-hrL9NQwH9E0WqK8Yofqe6fipE1XDSXx/C2fwSOagXdTRcjYXOrfQ9fSCKaKZXr/xm43ATdsRSjGGAn8IJhGmhA==
+
+"@openai/codex-linux-arm64@npm:@openai/codex@0.172.0-linux-arm64":
+  version "0.172.0-linux-arm64"
+  resolved "https://registry.yarnpkg.com/@openai/codex/-/codex-0.172.0-linux-arm64.tgz#b67ecb0e32853088f3d859976d869aac08a21f64"
+  integrity sha512-qLH5VdeTkPlknWgKkU11IlGMyyxKXp9vcj65libT3Zp4P3Kt7gEbK4YDXlDBqWtA09+fGnIUpWERs6BaNo86DA==
+
+"@openai/codex-linux-x64@npm:@openai/codex@0.172.0-linux-x64":
+  version "0.172.0-linux-x64"
+  resolved "https://registry.yarnpkg.com/@openai/codex/-/codex-0.172.0-linux-x64.tgz#6dda2a46fc80e01086ea4b0a1c18d384e603ea1b"
+  integrity sha512-YJq6Wz3PFXV5LZ0OQc3/o+gpM3pLmQ/8n8uM2zF/m0O/8zED+uSPT8Ln1KGRrqR8Q6eon9YdWlhueAunVTZ+eg==
+
+"@openai/codex-win32-arm64@npm:@openai/codex@0.172.0-win32-arm64":
+  version "0.172.0-win32-arm64"
+  resolved "https://registry.yarnpkg.com/@openai/codex/-/codex-0.172.0-win32-arm64.tgz#61d3005795a7527b08b98cb716d91ced05e05981"
+  integrity sha512-lO+hS8rLV3xS5ZZZCBVfPTAqpI1VENId12qhzZ1jNPUBSzKQBOGKs+GHNplak1RHXXXpgK9UHkPQ3A2IvQ8lJg==
+
+"@openai/codex-win32-x64@npm:@openai/codex@0.172.0-win32-x64":
+  version "0.172.0-win32-x64"
+  resolved "https://registry.yarnpkg.com/@openai/codex/-/codex-0.172.0-win32-x64.tgz#01058db3d5c92e26c8593540a7fa2a89fb6fd251"
+  integrity sha512-48pULjlTwpBZ/TfbOnpnmloHaTQAYELbaiKHEX7qmrtLFIcnPigaNN3omyetPdAuvrRXrmNFRlKfvQme19ZmRA==
+
+"@openai/codex@^0.172.0":
+  version "0.172.0"
+  resolved "https://registry.yarnpkg.com/@openai/codex/-/codex-0.172.0.tgz#f05d7240f6c8063c0b5853ae1269b2aaf5f62233"
+  integrity sha512-yHf/6wbw4Zvha2M2ylDhDrU9FgfKLYgV6xSzSjlz3gxQNsiVLkXo+fPGwBqvP0A5geLtZs9wAbq+1v7+ZVWJ0g==
+  optionalDependencies:
+    "@openai/codex-darwin-arm64" "npm:@openai/codex@0.172.0-darwin-arm64"
+    "@openai/codex-darwin-x64" "npm:@openai/codex@0.172.0-darwin-x64"
+    "@openai/codex-linux-arm64" "npm:@openai/codex@0.172.0-linux-arm64"
+    "@openai/codex-linux-x64" "npm:@openai/codex@0.172.0-linux-x64"
+    "@openai/codex-win32-arm64" "npm:@openai/codex@0.172.0-win32-arm64"
+    "@openai/codex-win32-x64" "npm:@openai/codex@0.172.0-win32-x64"
 
 "@parcel/watcher-android-arm64@2.6.0":
   version "2.6.0"
@@ -6203,7 +6152,7 @@ zod@^4.0.0:
   resolved "https://registry.npmjs.org/@types/range-parser/-/range-parser-1.2.7.tgz"
   integrity sha512-hKormJbkJqzQGhziax5PItDUTMAM9uE2XXQmM37dyd4hVM+5aVl7oVxMVUiVQn2oCQFN/LKCZdvSM0pFRqbSmQ==
 
-"@types/react-dom@18.3.7", "@types/react-dom@19.3.0", "@types/react-dom@^19.0.0":
+"@types/react-dom@18.3.7", "@types/react-dom@^19.0.0", "@types/react-dom@^19.1.3":
   version "19.3.0"
   resolved "https://registry.npmjs.org/@types/react-dom/-/react-dom-19.3.0.tgz"
   integrity sha512-ZI7bU42mZXXKHn/qNLEw2IrbiINU7X5+vfgdixBHkCNpYWXjKgfQ/P+uyGb5CjOLB9UcnTeg3rylQtV2hym44Q==
@@ -6213,7 +6162,7 @@ zod@^4.0.0:
   resolved "https://registry.npmjs.org/@types/react-transition-group/-/react-transition-group-4.4.12.tgz"
   integrity sha512-8TV6R3h2j7a91c+1DXdJi3Syo69zzIZbz7Lg5tORM5LEJG7X/E6a1V3drRyBRZq7/utz7A+c4OgYLiLcYGHG6w==
 
-"@types/react@18.3.27", "@types/react@19.3.0", "@types/react@^19.0.0":
+"@types/react@18.3.27", "@types/react@^19.0.0", "@types/react@^19.1.3":
   version "19.3.0"
   resolved "https://registry.npmjs.org/@types/react/-/react-19.3.0.tgz"
   integrity sha512-N0rFCuH9YoxG9/m61l9MfpJKfmLOVU0em7ipIz6TRgSSkvReLB9vL85GB+yr8Bs5leqpvg96JSwF4ZS1s4viQg==
@@ -9731,6 +9680,11 @@ diff@^7.0.0:
   resolved "https://registry.npmjs.org/diff/-/diff-7.0.0.tgz"
   integrity sha512-PJWHUb1RFevKCwaFA9RlG5tCd+FO5iRh9A8HEtkmBH2Li03iJriB6m6JIN4rGz3K3JLawI7/veA1xzRKP6ISBw==
 
+diff@^9.0.0:
+  version "9.0.0"
+  resolved "https://registry.yarnpkg.com/diff/-/diff-9.0.0.tgz#297c31cd7c280f13dfe335791ec2063bd4a73a6f"
+  integrity sha512-svtcdpS8CgJyqAjEQIXdb3OjhFVVYjzGAPO8WGCmRbrml64SPw/jJD4GoE98aR7r25A0XcgrK3F02yw9R/vhQw==
+
 diff@~8.0.2:
   version "8.0.4"
   resolved "https://registry.npmjs.org/diff/-/diff-8.0.4.tgz"
@@ -13139,14 +13093,6 @@ json-parse-even-better-errors@^3.0.0:
   resolved "https://registry.npmjs.org/json-parse-even-better-errors/-/json-parse-even-better-errors-3.0.2.tgz"
   integrity sha512-fi0NG4bPjCHunUJffmLd0gxssIgkNmArMvis4iNah6Owg1MCJjWhEcDLmsK6iGkJq3tHwbDkTlce70/tmXN4cQ==
 
-json-schema-to-ts@^3.1.1:
-  version "3.1.1"
-  resolved "https://registry.npmjs.org/json-schema-to-ts/-/json-schema-to-ts-3.1.1.tgz"
-  integrity sha512-+DWg8jCJG2TEnpy7kOm/7/AxaYoaRbjVB4LFZLySZlWn8exGs3A4OLJR966cVvU26N7X9TWxl+Jsw7dzAqKT6g==
-  dependencies:
-    "@babel/runtime" "^7.18.3"
-    ts-algebra "^2.0.0"
-
 json-schema-traverse@^0.4.1:
   version "0.4.1"
   resolved "https://registry.npmjs.org/json-schema-traverse/-/json-schema-traverse-0.4.1.tgz"
@@ -15051,7 +14997,7 @@ onetime@^5.1.0, onetime@^5.1.2:
   dependencies:
     mimic-fn "^2.1.0"
 
-open@^11.0.0:
+open@^11.0.0, open@^11.0.1:
   version "11.0.4"
   resolved "https://registry.npmjs.org/open/-/open-11.0.4.tgz"
   integrity sha512-++Zlftm0kVLPmzC06t6epuWmcRMDbI4z5P3NNX979WA/k23+NtSOynEGzsVfZwguKw2mi5umVgnBlJQMwRz4Pg==
@@ -17119,7 +17065,7 @@ react-docgen@^7.0.0:
     resolve "^1.22.1"
     strip-indent "^4.0.0"
 
-react-dom@19.3.1, "react-dom@^16.8.0 || ^17.0.0 || ^18.0.0 || ^19.0.0", react-dom@^19.0.0:
+"react-dom@^16.8.0 || ^17.0.0 || ^18.0.0 || ^19.0.0", react-dom@^18.2.0, react-dom@^19.0.0:
   version "19.3.1"
   resolved "https://registry.npmjs.org/react-dom/-/react-dom-19.3.1.tgz"
   integrity sha512-Y0bARz53lhEC1NMCASs0/j+faB/zqt3R8hpvg1e8+61ZVJ4UL0UdC4cBbXfZMcIuhrfgeILTLe+ZeBCavQPtKQ==
@@ -17220,7 +17166,7 @@ react-window@^2.1.1:
   resolved "https://registry.npmjs.org/react-window/-/react-window-2.2.7.tgz"
   integrity sha512-SH5nvfUQwGHYyriDUAOt7wfPsfG9Qxd6OdzQxl5oQ4dsSsUicqQvjV7dR+NqZ4coY0fUn3w1jnC5PwzIUWEg5w==
 
-react@19.3.1, "react@^16.8.0 || ^17.0.0 || ^18.0.0 || ^19.0.0", react@^19.0.0:
+"react@^16.8.0 || ^17.0.0 || ^18.0.0 || ^19.0.0", react@^18.2.0, react@^19.0.0:
   version "19.3.1"
   resolved "https://registry.npmjs.org/react/-/react-19.3.1.tgz"
   integrity sha512-QNhWdt7nrgVWWQG58QuGsAR3jv3Hbe4mb4vz7w2csnHavciZJgda1CPNaldF6eVxv90ud3jUXpKlHL69gO38yw==
@@ -19334,11 +19280,6 @@ truncate-utf8-bytes@^1.0.0:
   dependencies:
     utf8-byte-length "^1.0.1"
 
-ts-algebra@^2.0.0:
-  version "2.0.0"
-  resolved "https://registry.npmjs.org/ts-algebra/-/ts-algebra-2.0.0.tgz"
-  integrity sha512-FPAhNPFMrkwz76P7cdjdmiShwMynZYN6SgOujD1urY4oNm80Ou9oMdmbR45LotcKOXoy7wSmHkRFE6Mxbrhefw==
-
 ts-api-utils@^1.0.1:
   version "1.4.3"
   resolved "https://registry.npmjs.org/ts-api-utils/-/ts-api-utils-1.4.3.tgz"
@@ -20041,6 +19982,11 @@ vscode-jsonrpc@8.2.0:
   resolved "https://registry.npmjs.org/vscode-jsonrpc/-/vscode-jsonrpc-8.2.0.tgz"
   integrity sha512-C+r0eKJUIfiDIfwJhria30+TYWPtuHJXHtI7J0YlOmKAo7ogxP20T0zxB7HZQIFhIyvoBPwWskjxrvAtfjyZfA==
 
+vscode-jsonrpc@^9.0.1:
+  version "9.0.3"
+  resolved "https://registry.yarnpkg.com/vscode-jsonrpc/-/vscode-jsonrpc-9.0.3.tgz#98c7c2873de7824402ee5785851e33149bb4fd3a"
+  integrity sha512-qETYf9PCl1lVfwR+oBmMfc4vP2nqLNA35ABxorw3j06+xlKRgDVxbLgKm4Y/xPL0YWdeDjLoI4ImICIT3nB0zQ==
+
 vscode-languageserver-protocol@3.17.5:
   version "3.17.5"
   resolved "https://registry.npmjs.org/vscode-languageserver-protocol/-/vscode-languageserver-protocol-3.17.5.tgz"
@@ -20708,6 +20654,11 @@ zod@^3.24.1:
   version "4.4.3"
   resolved "https://registry.npmjs.org/zod/-/zod-4.4.3.tgz"
   integrity sha512-ytENFjIJFl2UwYglde2jchW2Hwm4GJFLDiSXWdTrJQBIN9Fcyp7n4DhxJEiWNAJMV1/BqWfW/kkg71UDcHJyTQ==
+
+zod@^4.0.0:
+  version "4.6.7"
+  resolved "https://registry.yarnpkg.com/zod/-/zod-4.6.7.tgz#e806cf64a7f4e37635ce9f2f52c04c3766f75e5b"
+  integrity sha512-g8W2D2kU6a8untc053fX1uVBKzM7yqAxW/3zwk83+6RyF2+SKOuV+c0wBDhUwzV1PaGapmZH+rmcUzPf+3CGwg==
 
 zustand@^5.0.4:
   version "5.0.12"

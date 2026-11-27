@@ -36,6 +36,8 @@ export interface Adapter {
    */
   cancel(): Promise<boolean>
   dispose(): void
+  /** Answers the session's pending permission request, if any. */
+  respondToPermission?(optionId?: string): void
   /**
    * Synchronous teardown for backend shutdown: hard-kills the owned process
    * tree without waiting for protocol close. Optional because not every

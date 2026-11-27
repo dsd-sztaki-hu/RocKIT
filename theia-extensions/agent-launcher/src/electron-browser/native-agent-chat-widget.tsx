@@ -81,6 +81,7 @@ type NativeAgentChatViewProps = {
   onShowHistory: () => void
   onSearchPromptHistory: () => Promise<string | undefined>
   onCancel: () => void
+  onRespondToPermission: (optionId?: string) => void
   onSend: (text: string) => Promise<void>
   onError: (error: unknown) => void
   promptHistory: string[]
@@ -303,6 +304,7 @@ class NativeAgentChatView extends React.Component<
             </div>
           )}
         </div>
+        {this.renderPermissionCard(session?.pendingPermission)}
         <form className="native-agent-chat-composer" onSubmit={this.handleSubmit}>
           <textarea
             value={draft}
@@ -330,6 +332,47 @@ class NativeAgentChatView extends React.Component<
             </button>
           </div>
         </form>
+      </div>
+    )
+  }
+
+  /**
+   * One generic permission surface for every provider: the agent's own
+   * options as buttons plus an explicit decline. Nothing is ever approved
+   * without the user's click.
+   */
+  protected renderPermissionCard(permission: NativeAgentSession['pendingPermission']): React.ReactNode {
+    if (!permission) {
+      return undefined
+    }
+    return (
+      <div className="native-agent-permission-card">
+        <div className="native-agent-permission-title">
+          {nls.localize(
+            'rockit/agentChat/permissionTitle',
+            '{0} requests permission',
+            NATIVE_AGENT_PROVIDER_LABELS[this.props.provider],
+          )}
+        </div>
+        <div className="native-agent-permission-options">
+          {permission.options.map((option) => (
+            <button
+              key={option.optionId}
+              type="button"
+              className={`native-agent-permission-option kind-${option.kind}`}
+              onClick={() => this.props.onRespondToPermission(option.optionId)}
+            >
+              {option.name}
+            </button>
+          ))}
+          <button
+            type="button"
+            className="native-agent-permission-option native-agent-permission-decline"
+            onClick={() => this.props.onRespondToPermission()}
+          >
+            {nls.localize('rockit/agentChat/permissionDecline', 'Decline')}
+          </button>
+        </div>
       </div>
     )
   }
@@ -1460,6 +1503,7 @@ export class NativeAgentChatWidget extends ReactWidget {
         onShowHistory={this.handleShowHistory}
         onSearchPromptHistory={this.handleSearchPromptHistory}
         onCancel={this.handleCancel}
+        onRespondToPermission={this.handleRespondToPermission}
         onSend={this.handleSend}
         onError={this.handleError}
         promptHistory={this.promptHistory}
@@ -2132,6 +2176,12 @@ export class NativeAgentChatWidget extends ReactWidget {
   protected readonly handleCancel = (): void => {
     if (this.session) {
       void this.nativeAgentService.cancel(this.session.id)
+    }
+  }
+
+  protected readonly handleRespondToPermission = (optionId?: string): void => {
+    if (this.session) {
+      void this.nativeAgentService.respondToPermission(this.session.id, optionId)
     }
   }
 

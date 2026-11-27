@@ -86,3 +86,111 @@ The checkpoint 0 harness itself was disposable (kept outside the repository);
 the negotiation behavior it verified is encoded in the shared client
 (`src/node/acp-agent-adapter.ts`) and covered by mock-peer tests
 (`test/test-acp-agent-adapter.js`).
+
+## Checkpoint 3 round · 2026-11-27
+
+- **Date:** 2026-11-27 · **OS:** Linux x64 (`linux 6.x`, Node v24.22.3) ·
+  **Scope:** live acceptance for the migrated Claude path and the OpenCode v1
+  path through the shared client (with the bundled Codex path re-checked
+  against the new teardown), plus the bounded process-tree cleanup.
+- **Method:** a disposable harness (kept outside the repository, in
+  `/tmp/opencode`) drove the real `AcpAgentAdapter` from the compiled
+  extension against the locally detected entry points, with the real
+  RO-Crate MCP server passed through ACP session setup (stdio local mode
+  replaces the app's `--connect` socket only because no dashboard runs in a
+  headless probe; the ACP-side session setup is identical). The fixture crate
+  path contains spaces (`ACP Checkpoint 3 Fixture Crate`), its root dataset
+  name is `ACP Checkpoint 3 Fixture Crate`, and every process assertion
+  tracked only descendants of the launched adapter, identified by pid plus
+  `/proc` start time so a reused pid can never count. No `pkill`/`killall`,
+  no global installs, no user configuration changes; a hard watchdog bounded
+  every run.
+
+### Codex (bundled `@agentclientprotocol/codex-acp` 2.12.1, ChatGPT login)
+
+Ran once through the same harness using the real `codexAcpLaunchConfig()`,
+`7/7` checks: **v2** negotiation, completed turns with 39 streaming growth
+events, `session/cancel` acknowledged mid-turn, another prompt in the same
+chat, a real `read_crate` MCP call returning the fixture title, and close
+killing all three descendants (two `@openai/codex-linux-x64` core processes
+and the RO-Crate MCP server node process).
+
+### OpenCode (installed `~/.opencode/bin/opencode acp`, v2.4.2)
+
+Ran twice, `7/7` checks both times:
+
+| Check | Result |
+| --- | --- |
+| Negotiation + session setup | **v1** (v2 request answered `protocolVersion: 1`; fresh v1 connection used) |
+| First turn (numbers 1–20) | completed; reply correct |
+| Incremental streaming | 2+ text growth events while running |
+| Cancel mid-turn (numbers 1–500 in words) | streaming observed, `session/cancel` acknowledged, status ready after |
+| Same chat accepts another prompt | completed |
+| RO-Crate MCP tool call | real `read_crate` activity through session setup; reply contains the fixture root title |
+| Close kills the owned process tree | entry point, the private `opencode serve --stdio --port 0`, and the MCP server node process all exited |
+
+Auth state during the round: `opencode auth list` → “No authenticated
+integrations”; the anonymous/local model path of this installation still
+completed every turn. The descendant cleanup result is the fix for the
+orphaned private `opencode serve` processes observed in the earlier
+checkpoint 3 work: OpenCode starts that server detached in its own process
+group, so the previous group-only signal could not reach it. The transport
+now enumerates descendants from `/proc` parent chains and signals them
+individually, with an identity-verified follow-up kill (see
+`src/node/json-rpc-child-process.ts`); the behavior is covered by the
+`daemonize` mock-agent tests in `test/test-acp-lifecycle.js`.
+
+### Claude Code (isolated probe install `claude-agent-acp` 0.100.3)
+
+`claude-agent-acp` is not installed on this VM, so the probe installed it
+into a throwaway npm prefix (no global install, isolated cache) and ran it
+with an empty throwaway `HOME`/`CLAUDE_CONFIG_DIR` and no credentials:
+
+- **Wire version 2** accepted directly (capabilities include
+  `session.prompt{image,embeddedContext}`, `mcp{stdio,http}`,
+  `systemPrompt{mode{override}}`, `additionalDirectories`, `delete`,
+  `fork`, plus an auth-status capability); no v1 fallback needed.
+- `session/new` succeeded in the spaced crate directory and returned
+  permission modes with **`default` = “Manual — always ask before making
+  changes”**, matching RocKIT's non-automatic permission flow.
+- Through the shared client, the unauthenticated turn ended with the
+  decorated error `Authentication required` + the `claude login`
+  instructions from the provider registry; the SDK-spawned `claude` CLI
+  child and the MCP server process were both killed on close.
+- **Blocker for real model acceptance:** no Claude credentials on this VM
+  and secrets are out of scope, so streaming, cancel-during-turn, and the
+  MCP tool call could not be exercised against a live model. The wire path,
+  session setup, auth error surfacing, and cleanup are verified above.
+- Adapter limitation observed while probing: `session/cancel` answers
+  `-32601 Method not found` in claude-agent-acp 0.100.3, so RocKIT's Stop
+  button cannot end a running Claude turn through this adapter version; the
+  bounded cancel wait keeps the chat honest and the limitation is recorded
+  for the checkpoint 4 review.
+
+### Process cleanup model and limits (checkpoint 3)
+
+Normal chat close SIGTERMs the process group plus every `/proc`-enumerated
+descendant, then after 2s re-signals the tree while the root lives and kills
+captured descendants whose start time still matches (a reused pid is never
+signaled). Backend shutdown uses a synchronous SIGKILL of the enumerated
+tree. Limits, by design:
+
+- Linux: full descendant enumeration via `/proc`.
+- macOS: no `/proc`; only the process group is signaled, so a daemonized
+  helper whose parent already exited cannot be reached.
+- Windows: `taskkill /T` walks parentage; a detached process whose parent
+  already exited is not reachable.
+- A descendant spawned after the SIGTERM snapshot, or one that traps SIGTERM
+  after its parent exited, can survive a graceful close (the synchronous
+  shutdown kill is the harder bound).
+- A force-quit (SIGKILL) of the RocKIT backend itself runs no user-space
+  cleanup, so owned agent processes outlive it, like any child process.
+
+### Prior checkpoint 3 evidence
+
+The earlier (interrupted) checkpoint 3 run reported 9/9 live checks with
+real OpenCode but left orphaned private `opencode serve` processes. That
+harness is gone, so its exact 9-check list cannot be re-run as stated; the
+substance is re-verified above with a repeatable 7-check harness whose
+cleanup check now asserts the previously orphaned server exits. The orphan
+condition itself was reproduced and fixed (see the OpenCode table).

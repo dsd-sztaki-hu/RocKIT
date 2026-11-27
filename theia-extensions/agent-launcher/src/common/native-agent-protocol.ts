@@ -92,6 +92,25 @@ export interface NativeAgentSession {
   updatedAt: string
   messages: NativeAgentMessage[]
   lastError?: string
+  /**
+   * A permission request from the agent awaiting the user's choice.
+   * RocKIT never silently approves; the pending request is not persisted.
+   */
+  pendingPermission?: NativeAgentPermissionRequest
+}
+
+export interface NativeAgentPermissionOption {
+  optionId: string
+  name: string
+  kind: string
+}
+
+export interface NativeAgentPermissionRequest {
+  /** Opaque id of the underlying protocol request. */
+  requestId: string
+  /** Human-readable summary of what the agent wants to do. */
+  title: string
+  options: NativeAgentPermissionOption[]
 }
 
 export interface StartNativeAgentSessionInput {
@@ -165,6 +184,11 @@ export interface NativeAgentServer {
   renameChatSession(sessionId: string, title: string): Promise<NativeChatSessionIndex | undefined>
   listPromptHistory(input: { cwd: string; provider: NativeAgentProvider; query?: string; limit?: number }): Promise<NativePromptHistoryEntry[]>
   sendMessage(input: SendNativeAgentMessageInput): Promise<NativeAgentSession>
+  /**
+   * Answers the session's pending permission request. An omitted option
+   * declines it; RocKIT never approves on the user's behalf.
+   */
+  respondToPermission(sessionId: string, optionId?: string): Promise<NativeAgentSession | undefined>
   cancel(sessionId: string): Promise<NativeAgentSession | undefined>
   closeSession(sessionId: string): Promise<void>
 }
@@ -181,6 +205,7 @@ export interface NativeAgentService {
   renameChatSession(sessionId: string, title: string): Promise<NativeChatSessionIndex | undefined>
   listPromptHistory(input: { cwd: string; provider: NativeAgentProvider; query?: string; limit?: number }): Promise<NativePromptHistoryEntry[]>
   sendMessage(input: SendNativeAgentMessageInput): Promise<NativeAgentSession>
+  respondToPermission(sessionId: string, optionId?: string): Promise<NativeAgentSession | undefined>
   cancel(sessionId: string): Promise<NativeAgentSession | undefined>
   closeSession(sessionId: string): Promise<void>
 }

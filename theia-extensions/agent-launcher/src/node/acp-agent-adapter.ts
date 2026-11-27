@@ -7,6 +7,7 @@
 import type {
   NativeAgentMessage,
   NativeAgentMcpServer,
+  NativeAgentPermissionOption,
 } from '../common/native-agent-protocol'
 import { JsonRpcChildProcess, JsonRpcMessage, JsonRpcResponseError } from './json-rpc-child-process'
 import {
@@ -52,6 +53,11 @@ export interface AcpAgentLaunchConfig {
   readonly processCwd?: string
   /** Label used in user-facing diagnostics, e.g. `Codex ACP adapter`. */
   readonly label: string
+  /**
+   * Provider-specific sign-in instructions appended to authentication
+   * failures so they stay actionable.
+   */
+  readonly loginInstructions?: string
 }
 
 /** How long to wait for the peer's `session/close` response before killing it. */
@@ -86,6 +92,17 @@ function recordedError(message: string): Error {
   return error
 }
 
+const AUTH_ERROR_PATTERN =
+  /(auth|login|log in|sign in|credential|api[_ ]?key|unauthorized|forbidden|401|403)/i
+
+/** True when an error text (or negotiated error name) is about credentials. */
+function looksLikeAuthFailure(message: string, errorName?: unknown): boolean {
+  if (typeof errorName === 'string' && /auth/i.test(errorName)) {
+    return true
+  }
+  return AUTH_ERROR_PATTERN.test(message)
+}
+
 export class AcpAgentAdapter implements Adapter {
   /** Test seam: bounded waits, overridable to keep tests fast. */
   protected static initializeTimeoutMs = ACP_INITIALIZE_TIMEOUT_MS
@@ -111,6 +128,11 @@ export class AcpAgentAdapter implements Adapter {
   protected readonly toolMessages = new Map<string, NativeAgentMessage>()
   protected readonly toolStates = new Map<string, Record<string, unknown>>()
   protected pendingCancel: (() => void) | undefined
+  /** A permission request from the agent awaiting the user's answer. */
+  protected pendingPermission: {
+    id: string | number
+    options: NativeAgentPermissionOption[]
+  } | undefined
   protected turnActive = false
   /** Last runtime death message (launch failure or process exit). */
   protected runtimeFailure: string | undefined
@@ -161,6 +183,10 @@ export class AcpAgentAdapter implements Adapter {
       if (this.runtimeFailure) {
         throw recordedError(this.describeRuntimeFailure())
       }
+      if (error instanceof JsonRpcResponseError) {
+        const data = error.data as { errorName?: unknown } | undefined
+        throw new Error(this.decorateAuthError(error.message, data?.errorName))
+      }
       throw error
     }
   }
@@ -183,11 +209,77 @@ export class AcpAgentAdapter implements Adapter {
     return completion
   }
 
+  /**
+   * Surfaces one permission request in the chat session. The agent keeps
+   * waiting until the user picks an option (or the chat closes, which
+   * declines it).
+   */
+  protected handlePermissionRequest(id: string | number, params: unknown): void {
+    const request = (params ?? {}) as {
+      options?: Array<Record<string, any>>
+    }
+    const options: NativeAgentPermissionOption[] = []
+    for (const option of Array.isArray(request.options) ? request.options : []) {
+      if (typeof option?.optionId === 'string' && typeof option?.name === 'string') {
+        options.push({
+          optionId: option.optionId,
+          name: option.name,
+          kind: String(option.kind ?? ''),
+        })
+      }
+    }
+    if (this.pendingPermission) {
+      // One request at a time; a stale or duplicate request is declined so
+      // the agent is never left hanging on it.
+      this.rpc?.respond(this.pendingPermission.id, { outcome: { outcome: 'cancelled' } })
+    }
+    this.pendingPermission = { id, options }
+    this.record.session.pendingPermission = {
+      requestId: String(id),
+      title: `${this.launchConfig.label} requests permission`,
+      options,
+    }
+    appendActivity(
+      this.record.session,
+      'Permission requested',
+      'Permission request',
+      { requestId: String(id), options },
+    )
+    this.publish()
+  }
+
+  /** Answers the pending permission request; omitted option declines it. */
+  respondToPermission(optionId?: string): void {
+    const pending = this.pendingPermission
+    this.pendingPermission = undefined
+    this.record.session.pendingPermission = undefined
+    if (!pending) {
+      return
+    }
+    if (optionId && pending.options.some((option) => option.optionId === optionId)) {
+      this.rpc?.respond(pending.id, { outcome: { outcome: 'selected', optionId } })
+    } else {
+      this.rpc?.respond(pending.id, { outcome: { outcome: 'cancelled' } })
+    }
+    this.publish()
+  }
+
+  /** Declines a pending permission request without user interaction. */
+  protected declinePendingPermission(): void {
+    const pending = this.pendingPermission
+    this.pendingPermission = undefined
+    this.record.session.pendingPermission = undefined
+    if (pending) {
+      this.rpc?.respond(pending.id, { outcome: { outcome: 'cancelled' } })
+    }
+  }
+
   dispose(): void {
     if (this.closed) {
       return
     }
     this.closed = true
+    this.declinePendingPermission()
     this.pendingCancel?.()
     this.pendingCancel = undefined
     this.turnActive = false
@@ -206,6 +298,7 @@ export class AcpAgentAdapter implements Adapter {
    */
   disposeForShutdown(): void {
     this.closed = true
+    this.declinePendingPermission()
     this.pendingCancel?.()
     this.pendingCancel = undefined
     this.turnActive = false
@@ -431,14 +524,14 @@ export class AcpAgentAdapter implements Adapter {
   }
 
   protected handleMessage(message: JsonRpcMessage): void {
-    if (message.id !== undefined && message.method) {
+    if (message.id !== undefined && message.id !== null && message.method) {
       if (message.method === 'session/request_permission') {
-        // RocKIT never silently approves agent permission requests; pending
-        // requests are declined so the agent reports them as cancelled.
-        this.rpc?.respond(message.id, { outcome: { outcome: 'cancelled' } })
-      } else {
-        this.rpc?.respondError(message.id, -32601, `Unsupported client method: ${message.method}`)
+        // RocKIT never silently approves agent permission requests; they
+        // are surfaced in the chat until the user answers.
+        this.handlePermissionRequest(message.id, message.params)
+        return
       }
+      this.rpc?.respondError(message.id, -32601, `Unsupported client method: ${message.method}`)
       return
     }
     if (message.method !== 'session/update') {
@@ -494,10 +587,14 @@ export class AcpAgentAdapter implements Adapter {
     }
     if (kind === 'state_update' && update.state === 'idle' && this.turnActive) {
       // v2 reports turn completion through foreground state updates.
+      const error = update.error as { message?: string; name?: string; data?: { errorName?: unknown } } | undefined
       this.completeTurn(
         update.stopReason,
         update.stopReason === 'error'
-          ? String(update.error?.message ?? `The ${this.launchConfig.label} turn failed.`)
+          ? this.decorateAuthError(
+              String(error?.message ?? `The ${this.launchConfig.label} turn failed.`),
+              error?.data?.errorName ?? error?.name,
+            )
           : undefined,
       )
       return
@@ -506,7 +603,9 @@ export class AcpAgentAdapter implements Adapter {
       appendMessage(
         this.record.session,
         'error',
-        String(update.description ?? update.title ?? `${this.launchConfig.label} error`),
+        this.decorateAuthError(
+          String(update.description ?? update.title ?? `${this.launchConfig.label} error`),
+        ),
       )
       this.publish()
     }
@@ -561,6 +660,7 @@ export class AcpAgentAdapter implements Adapter {
 
   protected handleRuntimeFailure(message: string): void {
     this.runtimeFailure = message
+    this.declinePendingPermission()
     this.turnActive = false
     this.pendingCancel?.()
     this.pendingCancel = undefined
@@ -580,6 +680,18 @@ export class AcpAgentAdapter implements Adapter {
 
   protected describeRuntimeFailure(): string {
     return this.runtimeFailure ?? `The ${this.launchConfig.label} failed.`
+  }
+
+  /**
+   * Appends the provider's sign-in instructions to authentication failures
+   * so the error stays actionable (for example OpenCode's `auth_required`
+   * prompt errors).
+   */
+  protected decorateAuthError(message: string, errorName?: unknown): string {
+    if (this.launchConfig.loginInstructions && looksLikeAuthFailure(message, errorName)) {
+      return `${message}\n\n${this.launchConfig.loginInstructions}`
+    }
+    return message
   }
 
   /** True when the negotiated version supports the protocol close operation. */
