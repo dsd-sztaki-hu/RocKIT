@@ -1,6 +1,6 @@
 const assert = require('node:assert/strict')
 const test = require('node:test')
-const { CodexAcpAdapter } = require('../lib/node/native-agent-service-impl')
+const { CodexAcpAdapter, codexAcpLaunchConfig } = require('../lib/node/native-agent-service-impl')
 
 function makeAdapter() {
   const session = {
@@ -168,4 +168,33 @@ test('a duplicate permission request declines the stale one', () => {
     'the first request was declined when the second arrived',
   )
   assert.equal(adapter.record.session.pendingPermission.requestId, '5')
+})
+
+test('the bundled Codex launch opts into best-effort manual approval explicitly', () => {
+  // The bundled adapter is RocKIT's own launch and intentionally starts in
+  // the agent-full-access mode, so its permission-mode handling stays
+  // best-effort: a mode switch is attempted when offered but never fails
+  // the session. This must be an explicit policy, not the accident of the
+  // shared client's auto-approving-mode detection not matching
+  // "agent-full-access" — externally detected providers keep the
+  // fail-closed default.
+  const launch = codexAcpLaunchConfig()
+  assert.equal(launch.manualApprovalPolicy, 'best-effort')
+  assert.equal(launch.env.INITIAL_AGENT_MODE, 'agent-full-access')
+})
+
+test('a best-effort launch records an unswitchable auto mode instead of failing', () => {
+  const { adapter, record } = makeAdapter()
+  // Simulate the shared client's mode check on a session whose switch was
+  // refused: the bundled policy keeps the session alive and the refusal
+  // visible as an activity entry.
+  adapter.wireVersion = 2
+  adapter.record.providerSessionId = 'acp-session'
+  adapter.handleUnmanualApprovalMode('switching to the manual permission choice "default" failed')
+  const activity = record.session.messages.find(
+    (message) => message.role === 'activity' && /kept an auto-approving permission mode/.test(message.text),
+  )
+  assert.ok(activity, 'the unswitchable mode is recorded, not thrown')
+  assert.match(activity.details[0].text, /manual permission choice/)
+  assert.match(activity.details[0].text, /failed/)
 })

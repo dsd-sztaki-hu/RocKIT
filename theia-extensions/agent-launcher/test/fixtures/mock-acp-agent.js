@@ -36,6 +36,22 @@
 //                      permission mode and offers a manual choice
 //   v1-yolo-mode       v1 peer whose session starts in mode "yolo"
 //   v2-manual-mode     v2 peer already starting in the manual mode
+//   v2-auto-mode-reject v2 auto-mode peer whose set_config_option fails
+//                      with -32603
+//   v2-auto-mode-no-choice v2 auto-mode peer offering no manual choice
+//                      (only auto/bypass values)
+//   v2-auto-mode-ineffective v2 auto-mode peer that answers the switch
+//                      with the auto mode still current
+//   v2-resume-auto-mode v2 peer whose session/resume returns the auto
+//                      mode state (switch works, like v2-auto-mode)
+//   v2-resume-auto-mode-reject v2 peer whose session/resume returns the
+//                      auto mode state and whose set_config_option fails
+//   v1-resume-yolo     v1 peer whose session/resume returns modes with
+//                      currentModeId "yolo" (v1 spec field); set_mode works
+//   trust-refused      v2 peer that logs Gemini-style untrusted-folder
+//                      stderr lines but otherwise behaves like v2
+//   trust-fatal        v2 peer that logs an untrusted-workspace stderr line
+//                      and exits before answering initialize
 //
 // Prompt text containing "hold" keeps the turn running until session/cancel.
 
@@ -92,6 +108,7 @@ const V1_MODES = new Set([
   'reject-v2',
   'v1-exit-during-turn',
   'v1-yolo-mode',
+  'v1-resume-yolo',
 ])
 const IS_V1_PEER = V1_MODES.has(mode)
 
@@ -136,7 +153,7 @@ let daemonSpawned = false
 let modeOptions = null
 
 function sessionNewResult() {
-  if (mode === 'v2-auto-mode') {
+  if (mode === 'v2-auto-mode' || mode === 'v2-auto-mode-reject') {
     modeOptions = [
       {
         configId: 'mode',
@@ -146,6 +163,34 @@ function sessionNewResult() {
           { value: 'default', name: 'Manual', description: 'Always ask before making changes' },
           { value: 'auto', name: 'Auto', description: 'Agent handles permission decisions' },
           { value: 'bypassPermissions', name: 'Bypass permissions' },
+        ],
+      },
+    ]
+    return { sessionId, configOptions: modeOptions }
+  }
+  if (mode === 'v2-auto-mode-no-choice') {
+    modeOptions = [
+      {
+        configId: 'mode',
+        type: 'select',
+        currentValue: 'auto',
+        options: [
+          { value: 'auto', name: 'Auto', description: 'Agent handles permission decisions' },
+          { value: 'bypassPermissions', name: 'Bypass permissions' },
+        ],
+      },
+    ]
+    return { sessionId, configOptions: modeOptions }
+  }
+  if (mode === 'v2-auto-mode-ineffective') {
+    modeOptions = [
+      {
+        configId: 'mode',
+        type: 'select',
+        currentValue: 'auto',
+        options: [
+          { value: 'default', name: 'Manual', description: 'Always ask before making changes' },
+          { value: 'auto', name: 'Auto', description: 'Agent handles permission decisions' },
         ],
       },
     ]
@@ -177,7 +222,41 @@ function sessionNewResult() {
       },
     }
   }
+  if (mode === 'v1-resume-yolo') {
+    return { sessionId }
+  }
   return { sessionId }
+}
+
+/** Mode state a `session/resume` response returns for the resume tests. */
+function sessionResumeResult() {
+  if (mode === 'v2-resume-auto-mode' || mode === 'v2-resume-auto-mode-reject') {
+    modeOptions = [
+      {
+        configId: 'mode',
+        type: 'select',
+        currentValue: 'auto',
+        options: [
+          { value: 'default', name: 'Manual', description: 'Always ask before making changes' },
+          { value: 'auto', name: 'Auto', description: 'Agent handles permission decisions' },
+        ],
+      },
+    ]
+    return { configOptions: modeOptions }
+  }
+  if (mode === 'v1-resume-yolo') {
+    return {
+      modes: {
+        availableModes: [
+          { id: 'default', name: 'Default', description: 'Prompts for approval' },
+          { id: 'yolo', name: 'YOLO', description: 'Auto-approves all tools' },
+        ],
+        // The v1 spec field name.
+        currentModeId: 'yolo',
+      },
+    }
+  }
+  return {}
 }
 
 function spawnDaemonHelper(ignoreTerm) {
@@ -354,6 +433,22 @@ function handleMessage(message) {
         replyError(message.id, -32022, 'Unsupported protocol version')
         return
       }
+      if (mode === 'trust-fatal') {
+        // Gemini-style fatal trust refusal: report the untrusted workspace
+        // on stderr, then die before answering.
+        process.stderr.write(
+          'FatalUntrustedWorkspaceError: Gemini CLI is not running in a trusted directory. To proceed, either use `--skip-trust`, set the `GEMINI_CLI_TRUST_WORKSPACE=true` environment variable, or trust this directory in interactive mode.\n',
+        )
+        process.exit(1)
+      }
+      if (mode === 'trust-refused') {
+        // Gemini CLI 0.71.1-style non-fatal trust refusal: the session runs
+        // in a restricted mode and logs why crate capabilities are skipped.
+        process.stderr.write(
+          'Skipping project agents due to untrusted folder. To enable, ensure that the project root is trusted.\n',
+        )
+        process.stderr.write('Project hooks disabled because the folder is not trusted.\n')
+      }
       reply(message.id, initializeResult())
       return
     }
@@ -372,12 +467,20 @@ function handleMessage(message) {
         replyError(message.id, -32601, 'Method not found')
         return
       }
+      if (mode === 'v2-auto-mode-reject' || mode === 'v2-resume-auto-mode-reject') {
+        replyError(message.id, -32603, 'mode switch rejected by policy')
+        return
+      }
       const option = modeOptions.find((entry) => entry.configId === message.params.configId)
       if (!option) {
         replyError(message.id, -32602, 'Unknown config option')
         return
       }
-      option.currentValue = message.params.value
+      // The ineffective variant answers successfully but keeps reporting
+      // the auto-approving mode as current.
+      if (mode !== 'v2-auto-mode-ineffective') {
+        option.currentValue = message.params.value
+      }
       notify('session/update', {
         sessionId,
         update: { sessionUpdate: 'config_option_update', configOptions: modeOptions },
@@ -386,7 +489,7 @@ function handleMessage(message) {
       return
     }
     case 'session/set_mode': {
-      if (mode !== 'v1-yolo-mode') {
+      if (mode !== 'v1-yolo-mode' && mode !== 'v1-resume-yolo') {
         replyError(message.id, -32601, 'Method not found')
         return
       }
@@ -399,7 +502,7 @@ function handleMessage(message) {
         return
       }
       sessionId = (message.params && message.params.sessionId) || sessionId
-      reply(message.id, {})
+      reply(message.id, sessionResumeResult())
       return
     case 'session/prompt':
       runTurn(message)

@@ -74,6 +74,15 @@ export function codexAcpLaunchConfig(): AcpAgentLaunchConfig {
     env,
     label: 'Codex ACP adapter',
     loginInstructions: 'Sign in to Codex with `codex login` in a terminal.',
+    // Explicit, not accidental: the bundled adapter is RocKIT's own launch
+    // and intentionally starts in the `agent-full-access` mode (a value the
+    // shared client's auto-approving-mode detection does not match), with
+    // Codex's own permission prompts still surfacing in the chat. Its
+    // permission-mode handling therefore stays best-effort — a mode switch
+    // is attempted when offered but never fails the session — while every
+    // externally detected provider keeps the fail-closed default
+    // (`require-manual`).
+    manualApprovalPolicy: 'best-effort',
   }
 }
 

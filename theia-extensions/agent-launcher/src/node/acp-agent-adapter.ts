@@ -58,6 +58,34 @@ export interface AcpAgentLaunchConfig {
    * failures so they stay actionable.
    */
   readonly loginInstructions?: string
+  /**
+   * How strictly a session that starts in (or resumes into) an
+   * auto-approving permission mode (auto/bypass/yolo) must be switched to
+   * its manual choice before RocKIT sends any prompt:
+   *
+   * - `require-manual` (the default): a mode that cannot be transitioned
+   *   fails session setup with an actionable error. RocKIT never sends
+   *   prompts to an agent that approves work on its own.
+   * - `best-effort`: the switch is attempted, but a session that keeps
+   *   auto-approving still runs. Reserved for launches whose permission
+   *   mode RocKIT itself picked (the bundled Codex adapter), never for
+   *   externally detected providers.
+   *
+   * Agents that advertise no permission-mode state keep their ordinary
+   * defaults under both policies: RocKIT does not pretend it can force an
+   * agent without a mode surface to be safe.
+   */
+  readonly manualApprovalPolicy?: 'require-manual' | 'best-effort'
+  /**
+   * Instructions surfaced when the agent reports the workspace is not
+   * trusted. Gemini CLI, for example, runs untrusted folders in a
+   * restricted mode that skips crate-local settings, commands, hooks, and
+   * the stdio MCP servers passed in ACP session setup. RocKIT never grants
+   * workspace trust itself — no environment injection, no writes to the
+   * agent's trust store — so the hint tells the user how to grant it with
+   * the agent's own mechanism.
+   */
+  readonly workspaceTrustHint?: string
 }
 
 /** How long to wait for the peer's `session/close` response before killing it. */
@@ -103,6 +131,17 @@ function looksLikeAuthFailure(message: string, errorName?: unknown): boolean {
   return AUTH_ERROR_PATTERN.test(message)
 }
 
+/**
+ * Matches agent output that reports the workspace was not trusted: Gemini
+ * CLI, for example, logs "Skipping project agents due to untrusted folder"
+ * and "Project hooks disabled because the folder is not trusted" while it
+ * silently skips the MCP servers passed in session setup, and newer
+ * releases exit with FatalUntrustedWorkspaceError ("not running in a
+ * trusted directory").
+ */
+const WORKSPACE_TRUST_REFUSAL_PATTERN =
+  /(untrusted (workspace|folder|directory)|folder is not trusted|not running in a trusted|folder trust|trustedFolders|FatalUntrustedWorkspaceError)/i
+
 export class AcpAgentAdapter implements Adapter {
   /** Test seam: bounded waits, overridable to keep tests fast. */
   protected static initializeTimeoutMs = ACP_INITIALIZE_TIMEOUT_MS
@@ -136,6 +175,8 @@ export class AcpAgentAdapter implements Adapter {
   protected turnActive = false
   /** Last runtime death message (launch failure or process exit). */
   protected runtimeFailure: string | undefined
+  /** Set once a workspace-trust refusal was reported to the user. */
+  protected trustRefusalReported = false
 
   constructor(
     protected readonly launchConfig: AcpAgentLaunchConfig,
@@ -326,7 +367,11 @@ export class AcpAgentAdapter implements Adapter {
           // The process failed to launch or died before answering. This is a
           // launch failure, not a negotiation result; retrying with v1 would
           // only duplicate the crash, so report it directly.
-          throw new Error(`The ${this.launchConfig.label} failed to start: ${this.runtimeFailure}`)
+          throw new Error(
+            this.decorateTrustRefusal(
+              `The ${this.launchConfig.label} failed to start: ${this.runtimeFailure}`,
+            ),
+          )
         }
         if (!(error instanceof JsonRpcResponseError)) {
           // Timeouts and transport deaths say nothing about the wire version;
@@ -405,6 +450,7 @@ export class AcpAgentAdapter implements Adapter {
     // A fresh connection re-arms runtime failure handling so a previous
     // crash cannot shadow errors from the new connection.
     this.runtimeFailure = undefined
+    this.trustRefusalReported = false
     const env: NodeJS.ProcessEnv = { ...process.env, ...this.launchConfig.env }
     const rpc = new JsonRpcChildProcess(
       this.launchConfig.command,
@@ -437,10 +483,32 @@ export class AcpAgentAdapter implements Adapter {
     rpc.on('stderr', (line: string) => {
       if (line.trim()) {
         appendActivity(this.record.session, `${this.launchConfig.label} output`, 'stderr', line.trim())
+        this.reportWorkspaceTrustRefusal(line.trim())
         this.publish()
       }
     })
     return rpc
+  }
+
+  /**
+   * Surfaces the launch's workspace-trust hint when the agent reports the
+   * crate folder is not trusted. The raw stderr line already landed as an
+   * activity entry; the hint is the actionable part (how to trust the
+   * folder through the agent's own mechanism), so it gets its own visible
+   * message instead of staying buried in agent output. Reported once per
+   * connection; a fresh connection may report it again.
+   */
+  protected reportWorkspaceTrustRefusal(line: string): void {
+    const hint = this.launchConfig.workspaceTrustHint
+    if (!hint || this.trustRefusalReported || !WORKSPACE_TRUST_REFUSAL_PATTERN.test(line)) {
+      return
+    }
+    this.trustRefusalReported = true
+    appendMessage(
+      this.record.session,
+      'error',
+      `${this.launchConfig.label} reports this workspace is not trusted, so its crate-local settings and the RO-Crate MCP tools stay disabled.\n\n${hint}`,
+    )
   }
 
   /** Session capabilities of the negotiated wire version. */
@@ -480,14 +548,21 @@ export class AcpAgentAdapter implements Adapter {
     const resumeSupported = this.wireVersion === 2 || Boolean(capabilities?.resume)
     if (this.record.providerSessionId && resumeSupported) {
       try {
-        await rpc.request(
+        const resumed = (await rpc.request(
           'session/resume',
           {
             ...setup,
             sessionId: this.record.providerSessionId,
           },
           setupTimeout,
-        )
+        )) as Record<string, any> | undefined
+        // A resumed session re-enters the same manual-approval rule as a
+        // new one: v2 peers return the session's `configOptions` and v1
+        // peers its `modes` in the resume response when they advertise
+        // permission-mode state, so the check runs on whatever the peer
+        // reports instead of silently trusting the stored session.
+        await this.applyManualApprovalMode(resumed ?? {})
+        this.publish()
         return
       } catch (error) {
         if (!(error instanceof JsonRpcResponseError) || error.code !== -32002) {
@@ -516,50 +591,102 @@ export class AcpAgentAdapter implements Adapter {
    * must surface in the chat, never be answered silently. When the session
    * advertises a permission-mode option that is currently auto-approving and
    * offers a manual choice, the client switches to it right after setup —
-   * the same choice a user makes in the agent's own mode picker. Best
-   * effort: an agent that rejects the switch keeps running, and every
-   * permission request still surfaces either way.
+   * the same choice a user makes in the agent's own mode picker.
+   *
+   * Fail-closed by default (`require-manual`): when the transition cannot
+   * happen — no manual choice offered, the switch rejected, or the peer
+   * still reporting an auto-approving mode afterwards — session setup fails
+   * with an actionable error and no prompt is ever sent. Launches whose
+   * permission mode RocKIT itself picked (the bundled Codex adapter) opt
+   * into `best-effort`, which keeps the historical behavior of running on
+   * with the prompts still surfacing. Agents that advertise no mode state
+   * are left on their ordinary defaults under both policies.
    */
   protected async applyManualApprovalMode(started: Record<string, any>): Promise<void> {
     const mode = this.permissionModeOption(started)
-    if (!mode || !mode.autoApproving || !mode.manualValue) {
+    if (!mode || !mode.autoApproving) {
       return
     }
     const sessionId = this.record.providerSessionId!
+    const manualValue = mode.manualValue
+    if (!manualValue) {
+      this.handleUnmanualApprovalMode(
+        `it started in the auto-approving permission mode "${mode.currentValue}" and offers no manual permission choice`,
+      )
+      return
+    }
     try {
+      let switched: Record<string, any> | undefined
       if (this.wireVersion === 2) {
-        await this.rpc!.request(
+        switched = (await this.rpc!.request(
           'session/set_config_option',
           // v2 select values carry the `id` type discriminator.
-          { sessionId, configId: mode.configId, value: mode.manualValue, type: 'id' },
+          { sessionId, configId: mode.configId, value: manualValue, type: 'id' },
           { timeoutMs: AcpAgentAdapter.sessionSetupTimeoutMs },
-        )
+        )) as Record<string, any> | undefined
       } else {
         await this.rpc!.request(
           'session/set_mode',
-          { sessionId, modeId: mode.manualValue },
+          { sessionId, modeId: manualValue },
           { timeoutMs: AcpAgentAdapter.sessionSetupTimeoutMs },
         )
       }
+      // v2 answers with the complete option list: a peer that still reports
+      // an auto-approving current mode has not actually transitioned.
+      const after = switched ? this.permissionModeOption(switched) : undefined
+      if (after?.autoApproving) {
+        this.handleUnmanualApprovalMode(
+          `the switch to "${manualValue}" was answered with the auto-approving permission mode "${after.currentValue}" still active`,
+        )
+        return
+      }
       appendActivity(
         this.record.session,
-        `${this.launchConfig.label} approval mode set to ${mode.manualValue}`,
+        `${this.launchConfig.label} approval mode set to ${manualValue}`,
         'Approval mode',
-        { configId: mode.configId, value: mode.manualValue },
+        { configId: mode.configId, value: manualValue },
       )
-    } catch {
-      // The agent refused the switch; its permission prompts still surface.
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error)
+      this.handleUnmanualApprovalMode(
+        `switching its auto-approving permission mode "${mode.currentValue}" to the manual permission choice "${manualValue}" failed: ${reason}`,
+      )
     }
   }
 
   /**
+   * Reacts to a session that stays in an auto-approving permission mode:
+   * `best-effort` launches keep running (the mode choice is RocKIT's own),
+   * every other launch fails with an actionable setup error so no prompt is
+   * sent to an agent that approves work on its own.
+   */
+  protected handleUnmanualApprovalMode(reason: string): void {
+    if (this.launchConfig.manualApprovalPolicy === 'best-effort') {
+      appendActivity(
+        this.record.session,
+        `${this.launchConfig.label} kept an auto-approving permission mode`,
+        'Approval mode',
+        { reason },
+      )
+      return
+    }
+    throw new Error(
+      `The ${this.launchConfig.label} session cannot run with manual approvals: ${reason}. ` +
+        'RocKIT only sends prompts to agents that ask before acting; ' +
+        'switch the agent\u2019s default permission mode to manual in its own settings and start a new chat.',
+    )
+  }
+
+  /**
    * Reads the session's permission-mode state: v2 carries `configOptions`
-   * with a `mode` entry, v1 a `modes` object. Returns the option's id, its
-   * current auto-approving state, and the manual value it offers.
+   * with a `mode` entry, v1 a `modes` object (`currentModeId` per the spec,
+   * `currentMode` accepted for older peers). Returns the option's id, its
+   * current value, whether that value auto-approves, and the manual value
+   * it offers.
    */
   protected permissionModeOption(
     started: Record<string, any>,
-  ): { configId: string; autoApproving: boolean; manualValue?: string } | undefined {
+  ): { configId: string; currentValue: string; autoApproving: boolean; manualValue?: string } | undefined {
     const autoApprovingValue = (value: unknown): boolean =>
       typeof value === 'string' && /bypass|yolo|^auto$/i.test(value.trim())
     const choiceId = (choice: Record<string, any>): string => String(choice.value ?? choice.id ?? '')
@@ -576,9 +703,10 @@ export class AcpAgentAdapter implements Adapter {
       if (!option) {
         return undefined
       }
-      const current = option.currentValue ?? option.current
+      const current = String(option.currentValue ?? option.current ?? '')
       return {
         configId: String(option.configId ?? option.id ?? 'mode'),
+        currentValue: current,
         autoApproving: autoApprovingValue(current),
         manualValue: autoApprovingValue(current)
           ? manualChoice(Array.isArray(option.options) ? option.options : [])
@@ -587,10 +715,12 @@ export class AcpAgentAdapter implements Adapter {
     }
     const modes = started.modes
     if (modes && typeof modes === 'object') {
+      const current = String(modes.currentModeId ?? modes.currentMode ?? '')
       return {
         configId: 'mode',
-        autoApproving: autoApprovingValue(modes.currentMode),
-        manualValue: autoApprovingValue(modes.currentMode)
+        currentValue: current,
+        autoApproving: autoApprovingValue(current),
+        manualValue: autoApprovingValue(current)
           ? manualChoice(Array.isArray(modes.availableModes) ? modes.availableModes : [])
           : undefined,
       }
@@ -768,7 +898,22 @@ export class AcpAgentAdapter implements Adapter {
   }
 
   protected describeRuntimeFailure(): string {
-    return this.runtimeFailure ?? `The ${this.launchConfig.label} failed.`
+    const base = this.runtimeFailure ?? `The ${this.launchConfig.label} failed.`
+    return this.decorateTrustRefusal(base)
+  }
+
+  /**
+   * Appends the launch's workspace-trust hint to a failure whose agent
+   * output reported an untrusted workspace (for example a Gemini CLI that
+   * exits with FatalUntrustedWorkspaceError before answering), so the
+   * startup error stays actionable.
+   */
+  protected decorateTrustRefusal(message: string): string {
+    const hint = this.launchConfig.workspaceTrustHint
+    if (hint && this.trustRefusalReported) {
+      return `${message}\n\n${hint}`
+    }
+    return message
   }
 
   /**
@@ -828,7 +973,11 @@ export class AcpAgentAdapter implements Adapter {
 
   protected describeNegotiationFailure(v2Failure: unknown, v1Failure: unknown): Error {
     if (this.runtimeFailure) {
-      return new Error(`The ${this.launchConfig.label} failed to start: ${this.runtimeFailure}`)
+      return new Error(
+        this.decorateTrustRefusal(
+          `The ${this.launchConfig.label} failed to start: ${this.runtimeFailure}`,
+        ),
+      )
     }
     const describe = (error: unknown): string =>
       error instanceof Error ? error.message : String(error)

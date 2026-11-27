@@ -352,6 +352,230 @@ test('a v1 session starting in yolo mode is switched via session/set_mode', asyn
   })
 })
 
+test('an auto mode whose switch is rejected fails setup and never prompts', async () => {
+  await withTempLog(async (logPath, cwd) => {
+    const record = makeRecord(cwd)
+    const adapter = new AcpAgentAdapter(mockLaunch('v2-auto-mode-reject', logPath), record, () => {})
+    await assert.rejects(
+      adapter.send('hello'),
+      (error) => {
+        assert.match(error.message, /cannot run with manual approvals/)
+        assert.match(error.message, /auto-approving permission mode "auto"/)
+        assert.match(error.message, /manual permission choice "default"/)
+        assert.match(error.message, /mode switch rejected by policy/)
+        assert.match(error.message, /start a new chat/)
+        return true
+      },
+    )
+    assert.equal(
+      received(logPath, 'session/prompt').length,
+      0,
+      'no prompt is sent to an auto-approving session',
+    )
+    // The failed setup releases the connection, so the agent process is gone.
+    const pids = [...new Set(readLog(logPath).map((entry) => entry.pid))]
+    await waitFor(() => pids.every(isDead), 'failed-setup connection release')
+  })
+})
+
+test('an auto mode offering no manual choice fails setup and never prompts', async () => {
+  await withTempLog(async (logPath, cwd) => {
+    const record = makeRecord(cwd)
+    const adapter = new AcpAgentAdapter(
+      mockLaunch('v2-auto-mode-no-choice', logPath),
+      record,
+      () => {},
+    )
+    await assert.rejects(
+      adapter.send('hello'),
+      (error) => {
+        assert.match(error.message, /offers no manual permission choice/)
+        assert.match(error.message, /auto-approving permission mode "auto"/)
+        return true
+      },
+    )
+    assert.equal(received(logPath, 'session/prompt').length, 0)
+    assert.equal(
+      received(logPath, 'session/set_config_option').length,
+      0,
+      'without a manual choice there is nothing to switch to',
+    )
+    const pids = [...new Set(readLog(logPath).map((entry) => entry.pid))]
+    await waitFor(() => pids.every(isDead), 'failed-setup connection release')
+  })
+})
+
+test('a switch answered with the auto mode still active fails setup', async () => {
+  await withTempLog(async (logPath, cwd) => {
+    const record = makeRecord(cwd)
+    const adapter = new AcpAgentAdapter(
+      mockLaunch('v2-auto-mode-ineffective', logPath),
+      record,
+      () => {},
+    )
+    await assert.rejects(
+      adapter.send('hello'),
+      (error) => {
+        assert.match(error.message, /still active/)
+        assert.match(error.message, /auto-approving permission mode "auto"/)
+        return true
+      },
+    )
+    assert.equal(received(logPath, 'session/prompt').length, 0)
+    const pids = [...new Set(readLog(logPath).map((entry) => entry.pid))]
+    await waitFor(() => pids.every(isDead), 'failed-setup connection release')
+  })
+})
+
+test('a best-effort launch keeps running when the mode switch is rejected', async () => {
+  await withTempLog(async (logPath, cwd) => {
+    const record = makeRecord(cwd)
+    // The bundled-Codex policy: the launch's mode is RocKIT's own choice,
+    // so a rejected switch logs an activity and the prompts keep flowing.
+    const adapter = new AcpAgentAdapter(
+      mockLaunch('v2-auto-mode-reject', logPath, { manualApprovalPolicy: 'best-effort' }),
+      record,
+      () => {},
+    )
+    await adapter.send('hello')
+    await waitFor(() => record.session.status === 'ready', 'turn completion')
+    await shutdown(adapter, logPath)
+    assert.equal(received(logPath, 'session/prompt').length, 1, 'the prompt was sent')
+    const activity = record.session.messages
+      .filter((message) => message.role === 'activity')
+      .map((message) => message.text)
+      .join('\n')
+    assert.match(activity, /kept an auto-approving permission mode/)
+  })
+})
+
+test('a v2 resume returning the auto mode is switched before any prompt', async () => {
+  await withTempLog(async (logPath, cwd) => {
+    const record = makeRecord(cwd, { providerSessionId: 'sess-prev' })
+    const adapter = new AcpAgentAdapter(mockLaunch('v2-resume-auto-mode', logPath), record, () => {})
+    await adapter.send('hello')
+    await waitFor(() => record.session.status === 'ready', 'turn completion')
+    await shutdown(adapter, logPath)
+
+    assert.equal(received(logPath, 'session/new').length, 0, 'the stored session was resumed')
+    assert.equal(received(logPath, 'session/resume').length, 1)
+    const switchRequest = received(logPath, 'session/set_config_option')[0]
+    assert.ok(switchRequest, 'the resumed session mode was checked and switched')
+    assert.equal(switchRequest.params.configId, 'mode')
+    assert.equal(switchRequest.params.value, 'default')
+    // The switch happens before the first prompt reaches the agent.
+    const log = readLog(logPath).map((entry) => entry.message)
+    const switchIndex = log.findIndex((message) => message.method === 'session/set_config_option')
+    const promptIndex = log.findIndex((message) => message.method === 'session/prompt')
+    assert.ok(switchIndex >= 0 && promptIndex > switchIndex, 'switch precedes the prompt')
+  })
+})
+
+test('a v1 resume reporting yolo in the spec field is switched before any prompt', async () => {
+  await withTempLog(async (logPath, cwd) => {
+    const record = makeRecord(cwd, { providerSessionId: 'sess-prev' })
+    const adapter = new AcpAgentAdapter(mockLaunch('v1-resume-yolo', logPath), record, () => {})
+    await adapter.send('hello')
+    await waitFor(() => record.session.status === 'ready', 'turn completion')
+    await shutdown(adapter, logPath)
+
+    assert.equal(received(logPath, 'session/new').length, 0)
+    const switchRequest = received(logPath, 'session/set_mode')[0]
+    assert.ok(switchRequest, 'the resumed yolo mode was switched away')
+    assert.equal(switchRequest.params.modeId, 'default')
+    assert.equal(received(logPath, 'session/prompt').length, 1)
+  })
+})
+
+test('a resume returning an unswitchable auto mode fails and never prompts', async () => {
+  await withTempLog(async (logPath, cwd) => {
+    const record = makeRecord(cwd, { providerSessionId: 'sess-prev' })
+    const adapter = new AcpAgentAdapter(
+      mockLaunch('v2-resume-auto-mode-reject', logPath),
+      record,
+      () => {},
+    )
+    await assert.rejects(
+      adapter.send('hello'),
+      (error) => {
+        assert.match(error.message, /cannot run with manual approvals/)
+        assert.match(error.message, /auto-approving permission mode "auto"/)
+        assert.match(error.message, /mode switch rejected by policy/)
+        return true
+      },
+    )
+    assert.equal(received(logPath, 'session/new').length, 0, 'the stored session was resumed')
+    assert.equal(
+      received(logPath, 'session/prompt').length,
+      0,
+      'no prompt is sent to a resumed auto-approving session',
+    )
+    const pids = [...new Set(readLog(logPath).map((entry) => entry.pid))]
+    await waitFor(() => pids.every(isDead), 'failed-setup connection release')
+  })
+})
+
+test('an agent reporting an untrusted workspace surfaces the launch trust hint', async () => {
+  await withTempLog(async (logPath, cwd) => {
+    const record = makeRecord(cwd)
+    const adapter = new AcpAgentAdapter(
+      mockLaunch('trust-refused', logPath, {
+        workspaceTrustHint: 'Run `gemini` in the crate directory once and choose "Trust folder".',
+      }),
+      record,
+      () => {},
+    )
+    await adapter.send('hello')
+    await waitFor(() => record.session.status === 'ready', 'turn completion')
+    await shutdown(adapter, logPath)
+    // The turn itself still completes: an untrusted folder is a restricted
+    // mode, not a crash — the hint is the actionable feedback.
+    const trustMessages = record.session.messages.filter(
+      (message) =>
+        message.role === 'error' && /reports this workspace is not trusted/.test(message.text),
+    )
+    assert.equal(trustMessages.length, 1, 'exactly one trust notice')
+    assert.match(trustMessages[0].text, /Trust folder/)
+    assert.match(trustMessages[0].text, /RO-Crate MCP tools stay disabled/)
+  })
+})
+
+test('a fatal untrusted-workspace exit decorates the startup error with the hint', async () => {
+  await withTempLog(async (logPath, cwd) => {
+    const record = makeRecord(cwd)
+    const adapter = new AcpAgentAdapter(
+      mockLaunch('trust-fatal', logPath, {
+        workspaceTrustHint: 'Run `gemini` in the crate directory once and choose "Trust folder".',
+      }),
+      record,
+      () => {},
+    )
+    await assert.rejects(
+      adapter.send('hello'),
+      (error) => {
+        assert.match(error.message, /failed to start/)
+        assert.match(error.message, /Trust folder/, 'the trust hint rides the startup failure')
+        return true
+      },
+    )
+  })
+})
+
+test('trust-refusal output without a launch hint stays a plain activity entry', async () => {
+  await withTempLog(async (logPath, cwd) => {
+    const record = makeRecord(cwd)
+    const adapter = new AcpAgentAdapter(mockLaunch('trust-refused', logPath), record, () => {})
+    await adapter.send('hello')
+    await waitFor(() => record.session.status === 'ready', 'turn completion')
+    await shutdown(adapter, logPath)
+    assert.equal(
+      record.session.messages.filter((message) => message.role === 'error').length,
+      0,
+      'no trust notice without a provider hint',
+    )
+  })
+})
+
 test('windows cmd shims launch through cmd.exe with explicit quoting', () => {
   const shim = resolveJsonRpcLaunch(
     'C:\\Program Files\\My Agents\\opencode.cmd',

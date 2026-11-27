@@ -265,10 +265,12 @@ condition itself was reproduced and fixed (see the OpenCode table).
   and an untrusted crate folder makes it silently skip the stdio MCP
   servers passed in ACP session setup — the first probe round failed the
   MCP check exactly this way (no rocrate tools in the model request, no
-  error). The registry's Gemini launch therefore sets
-  `GEMINI_CLI_TRUST_WORKSPACE=true`: the crate is the directory RocKIT
-  already opened for the user, and the agent's tool-level approval
-  prompts stay active (observed above). Covered by a registry test.
+  error). Checkpoint 4 answered this by setting
+  `GEMINI_CLI_TRUST_WORKSPACE=true` in the registry launch; the supervisor
+  review reversed that (the variable bypasses the user's explicit trust
+  decision and loads crate-local hooks, settings, commands, and extra MCP
+  servers before consent) — see "Supervisor review fixes" below for the
+  replacement mechanism and the re-run evidence.
 - **Auth:** `GEMINI_API_KEY`/OAuth per its own flow; the probe used
   `GEMINI_API_KEY` (dummy) plus `GOOGLE_GEMINI_BASE_URL` pointed at the
   fixture, which the CLI accepts for `gemini-api-key` auth.
@@ -324,6 +326,9 @@ condition itself was reproduced and fixed (see the OpenCode table).
   (v2 `session/set_config_option` with the `type: "id"` discriminator,
   v1 `session/set_mode`); covered by mock-agent tests. Claude then asks
   real Yes/No permission requests for MCP tools, which the chat surfaces.
+  (The supervisor review later closed this switch's fail-open: a mode that
+  cannot be transitioned now fails setup — resumed sessions included —
+  instead of receiving prompts; see "Supervisor review fixes" below.)
 - **Auth:** `ANTHROPIC_API_KEY` (dummy) plus `ANTHROPIC_BASE_URL` at the
   fixture and an isolated `CLAUDE_CONFIG_DIR`; real hosted auth remains
   user-provided.
@@ -438,3 +443,90 @@ with an actionable error instead of silently loading one provider's
 transcript through another provider's launch. Matching resumes (including
 legacy Codex and SDK-era Claude history) are unchanged. Covered by
 service tests.
+
+## Supervisor review fixes · 2026-11-27
+
+- **Date:** 2026-11-27 · **OS:** Linux x64 (`linux 6.x`, Node v24.22.3) ·
+  **Scope:** the two focused fixes from the checkpoint 4 supervisor review —
+  removing the automatic Gemini workspace-trust bypass, and closing the
+  fail-open manual-approval mode handling (new sessions, resumed sessions,
+  and the bundled Codex policy).
+- **Method:** same ground rules as checkpoint 4 — isolated throwaway npm
+  installs (`@google/gemini-cli` 0.71.1,
+  `@agentclientprotocol/claude-agent-acp` 0.113.0), the scripted model
+  fixture, the real registry detection, the real shared client
+  (`AcpAgentAdapter`), and the real RO-Crate MCP server through ACP session
+  setup, from disposable crate directories with spaces. No global installs,
+  no user configuration touched (the one `trustedFolders.json` written for
+  the trusted-crate run lived in a disposable isolated `HOME`), and
+  `GEMINI_CLI_TRUST_WORKSPACE` was never set by the probes.
+
+### Fix 1: Gemini workspace trust is the user's decision
+
+The registry no longer injects `GEMINI_CLI_TRUST_WORKSPACE=true` into the
+Gemini launch. Per Gemini CLI's own trusted-folders documentation, that
+variable bypasses the explicit trust dialog and its restricted safe mode,
+loading crate-local hooks, settings, commands, and extra MCP servers before
+the user consented. The launch now leaves the inherited environment exactly
+as the user supplied it, and Gemini's own trusted-folders mechanism
+(`~/.gemini/trustedFolders.json`, written by the interactive trust dialog)
+governs. When the agent's output reports an untrusted folder — Gemini CLI
+0.71.1 logs "Skipping project agents due to untrusted folder" and "Project
+hooks disabled because the folder is not trusted" while it silently skips
+the ACP-passed MCP servers — the chat surfaces the registry's setup hint
+(run `gemini` in the crate directory once and choose "Trust folder", or set
+`GEMINI_CLI_TRUST_WORKSPACE=true` in the environment RocKIT inherits). The
+hint also rides fatal startup failures whose output matches a trust
+refusal, and the provider's availability detail carries it as a setup note.
+RocKIT never writes Gemini's trust store and never sets the variable
+itself.
+
+Live evidence (real adapter, real Gemini CLI 0.71.1, real RO-Crate MCP
+server, scripted model):
+
+| Run | Trust state | Result |
+| --- | --- | --- |
+| Untrusted crate, no env var | no rule anywhere | Turn completes; the MCP round trip **fails exactly as Gemini itself decides** (no `read_crate` activity, no title — the servers are skipped, **no default trust bypass**); the actionable trust hint surfaces in the chat from the agent's own untrusted-folder output |
+| Trusted crate | `trustedFolders.json` entry written the way the interactive dialog writes it | First turn, streaming, a real `session/request_permission` (proceed_once) for the MCP tool, and the real `read_crate` round trip returning the fixture root title all pass |
+
+So Gemini keeps working for already trusted crates through Gemini's own
+mechanism, and untrusted crates stay untrusted until the user decides.
+Covered by registry tests (no env injection, hint present, no hint for
+providers without a trust mechanism) and mock-agent tests (the hint
+surfaces from trust-refusing output, decorates fatal exits, and stays
+silent for launches without a hint).
+
+### Fix 2: manual approval is enforced, not hoped for
+
+`applyManualApprovalMode` no longer fails open. A session that reports an
+auto-approving permission mode (auto/bypass/yolo) must reach its manual
+choice before RocKIT sends any prompt: no manual choice offered, a rejected
+switch, or a v2 switch response still reporting an auto-approving current
+mode all fail session setup with an actionable error, and the failed setup
+releases the connection so no prompt is ever sent. The rule now also runs
+on **resume**: the `session/resume` response is checked through the same
+path (v2 `configOptions`, v1 `modes` — including the v1-spec
+`currentModeId` field, which the previous code missed), so a stored session
+that returns to an auto-approving mode is switched or refused instead of
+silently trusted. The bundled Codex adapter keeps its historical behavior
+through an explicit `manualApprovalPolicy: 'best-effort'` on its launch
+config — its `agent-full-access` start mode is RocKIT's own choice — rather
+than the accident of the auto-approving-value detection not matching that
+string; every externally detected provider keeps the fail-closed default.
+Agents that advertise no permission-mode state keep their ordinary
+defaults under both policies.
+
+Live evidence against real `claude-agent-acp` 0.113.0 (scripted Anthropic
+model fixture; Claude starts sessions in its auto-approving "auto" mode):
+
+| Run | Result |
+| --- | --- |
+| New session | mode `auto` detected and switched to the manual `default` (with the switch response verified); turn completed |
+| Reopen a switched session (resume) | resume response's mode state re-checked; the persisted manual mode completes another turn, zero errors |
+| Reopen a session deliberately left in `auto` (raw client reverted it, as a user or the agent's own mode picker could) | the resume check engages, switches the mode back to `default` **before** the prompt, and the turn completes |
+
+Mock-agent tests cover the failure matrix end to end: rejected switch, no
+manual choice offered, ineffective switch (response still auto), resumed
+auto mode with a rejected switch (all fail setup with zero `session/prompt`
+requests), the best-effort Codex policy recording instead of failing, and
+the v1 resume path reporting `yolo` through the spec field.

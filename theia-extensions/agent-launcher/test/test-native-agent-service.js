@@ -280,6 +280,14 @@ test('starting a chat with a locally detected provider uses the detected entry p
       const adapter = service.sessions.get(session.id).adapter
       assert.equal(adapter.launchConfig.command, opencode)
       assert.deepEqual(adapter.launchConfig.args, ['acp'])
+      // Externally detected providers keep the fail-closed default: an
+      // auto-approving permission mode that cannot be switched to manual
+      // fails the session instead of silently receiving prompts.
+      assert.equal(
+        adapter.launchConfig.manualApprovalPolicy,
+        undefined,
+        'external launches default to require-manual',
+      )
       const statuses = await service.listAcpProviders()
       assert.equal(statuses.find((status) => status.provider === 'opencode').available, true)
     })

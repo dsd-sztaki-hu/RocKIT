@@ -216,19 +216,40 @@ test('launch arguments stay separate from executable paths', () => {
   assert.ok(!launch.command.includes('--acp'))
 })
 
-test('the Gemini launch trusts the workspace so ACP MCP servers start', () => {
-  // Gemini CLI enables folder trust by default and silently skips the
-  // stdio MCP servers passed in ACP session setup for untrusted folders;
-  // the embedded-chat launch must trust the crate directory RocKIT opens.
+test('the Gemini launch leaves workspace trust to the user and their agent', () => {
+  // Gemini CLI gates crate-local settings, commands, hooks, and the
+  // ACP-passed stdio MCP servers behind its own folder trust. RocKIT must
+  // not inject GEMINI_CLI_TRUST_WORKSPACE=true: that bypasses the user's
+  // explicit trust decision and loads crate-local hooks, settings,
+  // commands, and extra MCP servers before the user consented. The user's
+  // own environment still flows through (inherited, explicitly supplied),
+  // and the launch carries the actionable trust hint instead.
   const dir = '/opt/gemini/bin'
-  const launch = detectAcpProviderLaunch(
-    'gemini',
-    makeContext({
-      env: { PATH: dir },
-      exists: (candidate) => candidate === path.join(dir, 'gemini'),
-    }),
-  )
-  assert.deepEqual(launch.env, { GEMINI_CLI_TRUST_WORKSPACE: 'true' })
+  const context = makeContext({
+    env: { PATH: dir },
+    exists: (candidate) => candidate === path.join(dir, 'gemini'),
+  })
+  const launch = detectAcpProviderLaunch('gemini', context)
+  assert.equal(launch.env, undefined, 'no environment variable forces workspace trust')
+  assert.match(launch.workspaceTrustHint ?? '', /Trust folder/)
+  assert.match(launch.workspaceTrustHint ?? '', /GEMINI_CLI_TRUST_WORKSPACE/)
+  const statuses = detectAcpProviderStatuses(context)
+  const gemini = statuses.find((status) => status.provider === 'gemini')
+  assert.equal(gemini.available, true)
+  assert.match(gemini.detail, /Folder trust: .*Trust folder/)
+})
+
+test('providers without a trust mechanism carry no trust hint', () => {
+  const dir = '/opt/agents'
+  const context = makeContext({
+    env: { PATH: dir },
+    exists: (candidate) => candidate === path.join(dir, 'opencode'),
+  })
+  const launch = detectAcpProviderLaunch('opencode', context)
+  assert.equal(launch.workspaceTrustHint, undefined)
+  const statuses = detectAcpProviderStatuses(context)
+  const opencode = statuses.find((status) => status.provider === 'opencode')
+  assert.doesNotMatch(opencode.detail, /Folder trust/)
 })
 
 test('an installed but acceptance-blocked provider stays unavailable with its blocker', () => {

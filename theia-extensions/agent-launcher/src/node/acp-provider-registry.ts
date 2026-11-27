@@ -59,10 +59,14 @@ export interface AcpProviderDescriptor {
   readonly args: readonly string[]
   /**
    * Environment merged over the backend environment for the provider
-   * process. Reserved for launch requirements of the embedded chat itself
-   * (for example Gemini CLI needs the workspace trusted before it starts
-   * the ACP-passed stdio MCP servers); tool-level approval prompts stay
-   * active and user credentials are never set here.
+   * process. Reserved for launch requirements of the embedded chat itself;
+   * tool-level approval prompts stay active and user credentials are never
+   * set here. Workspace trust is deliberately not injected: a variable
+   * like Gemini CLI's `GEMINI_CLI_TRUST_WORKSPACE` bypasses the user's
+   * explicit trust decision and loads crate-local hooks, settings,
+   * commands, and extra MCP servers before the user consented, so agents
+   * keep their own trust mechanism and the inherited environment as the
+   * user supplied it.
    */
   readonly env?: Readonly<Record<string, string>>
   /** Additional directories searched after PATH. */
@@ -77,6 +81,14 @@ export interface AcpProviderDescriptor {
   readonly loginInstructions: string
   /** Install hint surfaced when the entry point is not detected. */
   readonly installHint: string
+  /**
+   * Setup hint for agents that gate crate-local capabilities behind their
+   * own workspace-trust mechanism. Appended to the provider's availability
+   * detail and to launch failures or agent output that report an untrusted
+   * workspace. RocKIT itself never grants the trust — the hint explains
+   * how the user grants it with the agent's own mechanism.
+   */
+  readonly workspaceTrustHint?: string
   /**
    * False while the provider has not passed the live acceptance checks
    * (streamed turn, cancellation, RO-Crate MCP round trip, close cleanup)
@@ -217,12 +229,17 @@ export const ACP_PROVIDER_DESCRIPTORS: readonly AcpProviderDescriptor[] = [
     label: NATIVE_AGENT_PROVIDER_LABELS.gemini,
     executables: ['gemini', 'gemini-cli'],
     args: ['--acp'],
-    // Gemini CLI enables folder trust by default, and an untrusted crate
-    // folder silently skips the stdio MCP servers passed in ACP session
-    // setup — so embedded chat launches it with the workspace trusted. The
-    // crate is the directory RocKIT already opened for the user, and the
-    // agent's tool-level approval prompts stay active.
-    env: { GEMINI_CLI_TRUST_WORKSPACE: 'true' },
+    // Gemini CLI gates crate-local settings, commands, hooks, and the
+    // stdio MCP servers passed in ACP session setup behind its own folder
+    // trust (enabled by default in the observed release): an untrusted
+    // crate runs in a restricted mode that silently skips them. RocKIT
+    // never grants that trust itself — no GEMINI_CLI_TRUST_WORKSPACE
+    // injection, no trustedFolders.json writes — so the user's own trust
+    // decision (or an explicitly supplied environment variable, inherited
+    // from the environment RocKIT runs in) governs, and agent output that
+    // reports an untrusted folder is answered with the hint below.
+    workspaceTrustHint:
+      'Run `gemini` in the crate directory once and choose "Trust folder" (Gemini CLI saves the decision in ~/.gemini/trustedFolders.json), or set GEMINI_CLI_TRUST_WORKSPACE=true in the environment RocKIT inherits, then reopen the chat.',
     extraBinDirs: npmGlobalBinDirs,
     loginInstructions:
       'Sign in to Gemini CLI with `gemini` in a terminal and finish the OAuth flow, or set GEMINI_API_KEY.',
@@ -420,6 +437,9 @@ export function detectAcpProviderLaunch(
     command,
     args: [...descriptor.args],
     ...(descriptor.env ? { env: { ...descriptor.env } } : {}),
+    ...(descriptor.workspaceTrustHint
+      ? { workspaceTrustHint: descriptor.workspaceTrustHint }
+      : {}),
     label: `${descriptor.label} ACP entry point`,
     source: 'path',
     loginInstructions: descriptor.loginInstructions,
@@ -508,9 +528,15 @@ export function detectAcpProviderStatuses(
       provider,
       label: descriptor.label,
       available: true,
-      detail: `Detected ${launch.source === 'configured' ? 'configured ' : ''}entry point: ${
-        launch.command
-      }${launch.args.length ? ` ${launch.args.join(' ')}` : ''}`,
+      detail: [
+        `Detected ${launch.source === 'configured' ? 'configured ' : ''}entry point: ${
+          launch.command
+        }${launch.args.length ? ` ${launch.args.join(' ')}` : ''}`,
+        // Providers with their own workspace-trust mechanism carry their
+        // setup hint here: the crate stays untrusted until the user grants
+        // it, and the hint says how.
+        ...(descriptor.workspaceTrustHint ? [`Folder trust: ${descriptor.workspaceTrustHint}`] : []),
+      ].join(' '),
     }
   })
 }
