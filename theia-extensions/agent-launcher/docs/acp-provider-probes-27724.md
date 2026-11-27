@@ -194,3 +194,247 @@ harness is gone, so its exact 9-check list cannot be re-run as stated; the
 substance is re-verified above with a repeatable 7-check harness whose
 cleanup check now asserts the previously orphaned server exits. The orphan
 condition itself was reproduced and fixed (see the OpenCode table).
+
+## Checkpoint 4 round · 2026-11-27
+
+- **Date:** 2026-11-27 · **OS:** Linux x64 (`linux 6.x`, Node v24.22.3) ·
+  **Scope:** the remaining five providers (Gemini CLI, Qwen Code, DeepSeek
+  Harness, ZCode, Pi) plus the Claude cancel blocker from checkpoint 3,
+  the enablement policy, and the `startSession` restore-scope fix.
+- **Method:** every observed published release was installed into a
+  throwaway npm prefix whose path contains spaces (for example
+  `/tmp/opencode/acp-cp4/Gemini CLI Install 27724`), pinned to the version
+  below, with an isolated npm cache — no global installs, no user
+  configuration touched (the one file the ZCode bridge wrote outside its
+  isolated dirs, `~/.config/zcode-acp/sandbox.json`, was removed again and
+  is recorded as a packaging observation). Each provider's bin directory
+  was put on `PATH` and the entry point resolved through the real registry
+  detection, then driven through the real shared client
+  (`AcpAgentAdapter`) with the real RO-Crate MCP server passed in ACP
+  session setup, from the fixture crate
+  `ACP Checkpoint 4 Fixture Crate` (spaced path, root dataset name
+  `ACP Checkpoint 4 Fixture Crate`). Every process assertion tracked only
+  descendants of the launched adapter (pid + `/proc` start time); no
+  `pkill`/`killall`; a hard watchdog bounded every run.
+- **Model fixture:** where the provider supports configuring a local
+  model endpoint, a deterministic scripted fixture
+  (`/tmp/opencode/acp-cp4/model-fixture.js`, kept outside the repository)
+  stood in as the provider's model API — it speaks the Anthropic Messages
+  API (Claude Code, DeepSeek Harness), OpenAI chat completions (Qwen Code,
+  Pi), and the Google Generative Language API (Gemini CLI), and answers
+  scripted prompts including real tool-call round trips. The provider
+  binary, its ACP protocol, streaming, cancellation, permission prompts,
+  and the RO-Crate MCP round trip are all real; only the model weights are
+  scripted, with a dummy API key. **This is fixture-based verification,
+  not real hosted auth/platform verification** — hosted-model behavior
+  (quality, quota, OAuth flows) remains unverified for every provider
+  below, and would need user-provided credentials to exercise.
+- **Harness:** `/tmp/opencode/acp-cp4/live-acp-check-27724-cp4.js`
+  (kept outside the repository, like the checkpoint 3 harness), running
+  the same seven checks: negotiation + session setup, first turn with
+  incremental streaming, cancel mid-turn, another prompt in the same
+  chat, a real `read_crate` MCP round trip, and close killing the owned
+  process tree. Permission requests that the agents raise for MCP tool
+  use are answered explicitly (allow-once) and logged by the harness —
+  the interactive chat surfaces them to the user instead.
+
+### Results
+
+| Provider | Release (isolated install) | Wire | Checks | Outcome |
+| --- | --- | --- | --- | --- |
+| Gemini CLI | `@google/gemini-cli` 0.71.1 | **1** | **7/7** | **Verified.** Enabled. |
+| Qwen Code | `@qwen-code/qwen-code` 0.28.7 | **1** | **7/7** | **Verified.** Enabled. |
+| Claude Code | `@agentclientprotocol/claude-agent-acp` 0.113.0 | **2** | **7/7** | **Verified** (checkpoint 3 blocker resolved). Enabled. |
+| DeepSeek Harness | `@deepseek-ai/dsh` 0.2.2-rc.5 (npm release of the plan's source-evidence tag) | **1** | 5/7 | **Blocked: streaming.** Disabled. |
+| ZCode | `zcode-acp-server` 0.96.3 | 1 (initialize) | 0/2 turns | **Blocked: platform.** Disabled. |
+| Pi | `pi-acp` 0.0.35 + `@earendil-works/pi-coding-agent` 1.7.0 | **1** | 6/7 | **Blocked: MCP wiring.** Disabled. |
+
+### Gemini CLI (`@google/gemini-cli` 0.71.1) — 7/7
+
+| Check | Result |
+| --- | --- |
+| Negotiation + session setup | **v1** (v2 request answered `protocolVersion: 1`; fresh v1 connection used); `session/new` OK in the spaced crate directory |
+| First turn (numbers 1–20) | completed; reply correct |
+| Incremental streaming | 20 text growth events while running |
+| Cancel mid-turn | streaming observed, `session/cancel` acknowledged, status ready after |
+| Same chat accepts another prompt | completed ("again") |
+| RO-Crate MCP tool call | real `read_crate` activity through session setup; reply contains the fixture root title; the agent asks `session/request_permission` for the MCP server tool (answered allow-once by the harness) |
+| Close kills the owned process tree | the entry point and the RO-Crate MCP server node process exited |
+
+- **Launch requirement found:** Gemini CLI enables folder trust by default,
+  and an untrusted crate folder makes it silently skip the stdio MCP
+  servers passed in ACP session setup — the first probe round failed the
+  MCP check exactly this way (no rocrate tools in the model request, no
+  error). The registry's Gemini launch therefore sets
+  `GEMINI_CLI_TRUST_WORKSPACE=true`: the crate is the directory RocKIT
+  already opened for the user, and the agent's tool-level approval
+  prompts stay active (observed above). Covered by a registry test.
+- **Auth:** `GEMINI_API_KEY`/OAuth per its own flow; the probe used
+  `GEMINI_API_KEY` (dummy) plus `GOOGLE_GEMINI_BASE_URL` pointed at the
+  fixture, which the CLI accepts for `gemini-api-key` auth.
+
+### Qwen Code (`@qwen-code/qwen-code` 0.28.7) — 7/7
+
+| Check | Result |
+| --- | --- |
+| Negotiation + session setup | **v1**; `session/new` OK in the spaced crate directory |
+| First turn (numbers 1–20) | completed; reply correct |
+| Incremental streaming | 21 text growth events while running |
+| Cancel mid-turn | streaming observed, `session/cancel` acknowledged, status ready after |
+| Same chat accepts another prompt | completed (the recorded reply text can reflect Qwen's background memory/suggestion model calls, which the fixture also answers; the turn itself completes) |
+| RO-Crate MCP tool call | real `mcp__rocrate__read_crate` activity; reply contains the fixture root title; the agent asks `session/request_permission` (proceed_once) for the MCP tool |
+| Close kills the owned process tree | the entry point, its `--expose-gc` worker, the RO-Crate MCP server, **and a `systemd-inhibit` helper Qwen spawns** all exited |
+
+- **Deferred tools:** Qwen's non-interactive/ACP mode exposes MCP tools
+  through its `tool_search` meta-tool rather than listing them eagerly;
+  the round trip works (search → load → call). Folder trust is **off** by
+  default in Qwen Code, so no launch env is needed.
+- **Auth:** `/auth` (Qwen account or API-key provider) or environment
+  variables alone (`OPENAI_API_KEY` selects OpenAI-compatible auth; the
+  probe used `OPENAI_BASE_URL`/`OPENAI_MODEL`/`OPENAI_API_KEY` against
+  the fixture).
+- **Probe artifact, not a defect:** Qwen persists auto-memory under its
+  home directory, so repeated probe runs with the same isolated home see
+  earlier runs' prompts in memory-model calls.
+
+### Claude Code (`@agentclientprotocol/claude-agent-acp` 0.113.0) — 7/7, checkpoint 3 blocker resolved
+
+| Check | Result |
+| --- | --- |
+| Negotiation + session setup | **v2** (capabilities incl. `session.prompt{embeddedContext,image}`, `mcp{stdio,http}`) |
+| First turn (numbers 1–20) | completed; reply correct |
+| Incremental streaming | 20 text growth events while running |
+| Cancel mid-turn | **streaming observed, `session/cancel` acknowledged, status ready after** — the checkpoint 3 blocker is gone in the current release (the fix landed in 0.100.0, "align session/cancel … with the ACP v2 spec") |
+| Same chat accepts another prompt | completed ("again") |
+| RO-Crate MCP tool call | real `mcp__rocrate__read_crate` activity via Claude Code's `ToolSearch` deferred-tool flow; reply contains the fixture root title; the agent asks `session/request_permission` (Yes/No) for the tool |
+| Close kills the owned process tree | the SDK-spawned `claude` CLI child and the RO-Crate MCP server exited |
+
+- **Scope move:** the current published release lives in the
+  `@agentclientprotocol` scope; the unscoped `claude-agent-acp` npm
+  package is frozen at 0.100.3 (the version with the cancel limitation).
+  The registry's install hint now names
+  `npm install -g @agentclientprotocol/claude-agent-acp`.
+- **Permission mode:** the adapter starts sessions in Claude Code's
+  **Auto** mode, whose model-based safety check decides tool approvals
+  itself — that contradicts RocKIT's approval policy (and in the probe it
+  refused to run the MCP tool outright: "Auto mode is unavailable: its
+  safety check does not run for this session"). The shared client now
+  switches any session that starts in an auto-approving permission mode
+  (auto/bypass/yolo) to its manual choice right after setup, generically
+  (v2 `session/set_config_option` with the `type: "id"` discriminator,
+  v1 `session/set_mode`); covered by mock-agent tests. Claude then asks
+  real Yes/No permission requests for MCP tools, which the chat surfaces.
+- **Auth:** `ANTHROPIC_API_KEY` (dummy) plus `ANTHROPIC_BASE_URL` at the
+  fixture and an isolated `CLAUDE_CONFIG_DIR`; real hosted auth remains
+  user-provided.
+
+### DeepSeek Harness (`@deepseek-ai/dsh` 0.2.2-rc.5) — 5/7, blocked on streaming
+
+Probed against the published npm release of the same version as the plan's
+source-evidence tag `dsh-v0.2.2-rc.5` (the npm package bundles the same
+`dsh-acp` server the source checkout launches via `pnpm dsh --profile
+acp`).
+
+| Check | Result |
+| --- | --- |
+| Negotiation + session setup | **v1** (`session/list`/`resume`/`close` advertised; stdio MCP accepted); `session/new` OK in the spaced crate directory, run with the process cwd distinct from the crate cwd |
+| First turn (numbers 1–20) | completed; reply correct |
+| Incremental streaming | **FAIL by design: 1 text growth event** — the ACP server reports whole committed messages ("committed assistant messages and thoughts … raw provider deltas stay off the wire", per its README), so there is no incremental `agent_message_chunk` stream to observe |
+| Cancel mid-turn | the turn was genuinely running (the model stream paces ~60 s) and `session/cancel` ended it within the 5 s acknowledgement bound, status ready after; the check still records FAIL because no streaming could be observed first — same committed-messages limitation |
+| Same chat accepts another prompt | completed ("again") |
+| RO-Crate MCP tool call | real `read_crate` activity through session setup; reply contains the fixture root title (the provider calls the model non-streaming for tool turns — the fixture answers those with a JSON body) |
+| Close kills the owned process tree | the entry point and the RO-Crate MCP server exited |
+
+- **Blocker (acceptance):** the plan's live check 2 requires observing
+  incremental text; dsh's automation-only ACP surface cannot provide it
+  in 0.2.2-rc.5. Everything else — including cancellation of a genuinely
+  running turn and the full MCP round trip — passes. DeepSeek stays
+  disabled until upstream streams incrementally or the acceptance rule is
+  renegotiated.
+- **Blocker (this VM, source recipe):** the registry launches DeepSeek
+  from a configured source checkout. A shallow clone of the tag (244 MB)
+  resolves and its `pnpm dsh` script, workspace layout, and engines check
+  out (Node v24.22.3 ≥ 24.9), but the monorepo install (1755 lockfile
+  packages plus `pnpm run build`) does not fit this VM's disk (~3 GB free
+  on tmpfs-backed `/tmp`, ~2.5 GB on `/`), so checkout dependency
+  readiness is recorded unverified, not failed. The npm-release probe
+  above covers the same server version's protocol behavior.
+- **Auth:** `DEEPSEEK_API_KEY` (dummy) plus `DEEPSEEK_BASE_URL` at the
+  fixture (the provider appends `/v1/messages`); real hosted auth remains
+  user-provided.
+
+### ZCode (`zcode-acp-server` 0.96.3) — blocked on platform
+
+The npm bridge installs and negotiates: `initialize` answers **ACP v1**
+with capabilities, and `session/new` is accepted lazily. Every turn then
+dies because the bridge cannot spawn its backend:
+
+```
+[zcode-acp] backend: reader exited (spawn failed: zcode not found —
+  install the zcode CLI, put it on PATH, or set ZCODE_BIN)
+```
+
+- **Blocker:** the bridge requires the proprietary ZCode CLI (`zcode
+  app-server --stdio`), which only ships inside the Zhipu ZCode desktop
+  app (bundle path, `ZCODE_BIN`, or PATH) plus GLM credentials
+  (`~/.zcode/v2/config.json` written by the app). Neither is installable
+  from npm, and no local model endpoint can be configured into the
+  backend, so no fixture-based verification is possible. Only
+  user-provided ZCode desktop installations could get farther.
+- **Policy blocker:** the bridge's default new-session mode is `yolo`
+  (unrestricted auto-approval). Even with a real backend, enabling would
+  require launching it in a guarded/manual mode and verifying that
+  against a real installation.
+- **Packaging observation:** on first run the bridge writes a
+  machine-global `~/.config/zcode-acp/sandbox.json` (Seatbelt template)
+  outside any XDG isolation — removed after the probe; worth reviewing if
+  ZCode is ever enabled.
+
+### Pi (`pi-acp` 0.0.35 + Pi 1.7.0) — 6/7, blocked on MCP wiring
+
+| Check | Result |
+| --- | --- |
+| Negotiation + session setup | **v1**; `session/new` OK in the spaced crate directory |
+| First turn (numbers 1–20) | completed; reply correct |
+| Incremental streaming | 20 text growth events while running |
+| Cancel mid-turn | streaming observed, `session/cancel` acknowledged, status ready after |
+| Same chat accepts another prompt | completed ("again") |
+| RO-Crate MCP tool call | **FAIL: no `read_crate` activity, no title** — the model requests carry only Pi's built-in tools (`read`, `bash`, `edit`, `write`); the rocrate server passed in session setup never reaches the model |
+| Close kills the owned process tree | the entry point and its `pi` child exited |
+
+- **Blocker:** pi-acp 0.0.35 accepts the ACP `mcpServers` and stores them
+  in session state but does not wire them to the Pi agent — its README
+  documents the same limitation ("MCP servers are accepted in ACP params
+  and stored in session state, but not wired through to pi in this
+  adapter"), and the probe reproduces it on the wire. The RO-Crate MCP
+  acceptance check cannot pass; Pi stays disabled until the adapter wires
+  MCP through (its README points at the separate `pi-mcp-adapter`).
+- **Auth:** Pi model providers are configured in the agent directory
+  (`~/.pi/agent/models.json`, relocated with `PI_CODING_AGENT_DIR`); the
+  probe used an OpenAI-compatible fixture provider with `defaultModel`
+  set. Real provider credentials remain user-provided.
+- **Launch requirement found:** `pi-acp` only bridges `pi --mode rpc`, so
+  the Pi coding agent must be installed next to the adapter; the registry
+  now requires the `pi` companion executable and names it in the hint
+  when missing.
+
+### Enablement policy (checkpoint 4)
+
+A provider's embedded chat is enabled only when its ACP entry point is
+detected **and** its live acceptance checks have passed against an
+observed published release (`acceptanceReady` in the registry; Codex and
+OpenCode carry their checkpoint 3 verification). A detected-but-blocked
+provider is reported unavailable with its named blocker, and the backend
+refuses to start it with the same message — the UI gate and the launch
+path enforce one rule. Gemini and Qwen are enabled; Claude is enabled
+with the checkpoint 4 verification; DeepSeek, ZCode, and Pi stay disabled
+with the blockers above. Covered by registry and service tests.
+
+### `startSession` restore scope (checkpoint 4)
+
+Resuming a stored chat is now scoped to its provider and crate: a resume
+request whose provider or cwd differs from the stored session is rejected
+with an actionable error instead of silently loading one provider's
+transcript through another provider's launch. Matching resumes (including
+legacy Codex and SDK-era Claude history) are unchanged. Covered by
+service tests.

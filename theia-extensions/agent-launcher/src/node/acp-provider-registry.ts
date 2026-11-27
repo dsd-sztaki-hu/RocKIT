@@ -57,12 +57,37 @@ export interface AcpProviderDescriptor {
   readonly executables: readonly string[]
   /** Fixed arguments appended after the resolved executable. */
   readonly args: readonly string[]
+  /**
+   * Environment merged over the backend environment for the provider
+   * process. Reserved for launch requirements of the embedded chat itself
+   * (for example Gemini CLI needs the workspace trusted before it starts
+   * the ACP-passed stdio MCP servers); tool-level approval prompts stay
+   * active and user credentials are never set here.
+   */
+  readonly env?: Readonly<Record<string, string>>
   /** Additional directories searched after PATH. */
   readonly extraBinDirs?: (context: AcpDetectionContext) => string[]
+  /**
+   * Companion executables the entry point needs at runtime (for example
+   * `pi-acp` launches `pi`). When one cannot be resolved, detection reports
+   * the entry point as unusable and the install hint names the companion.
+   */
+  readonly requiredCompanions?: readonly string[]
   /** Sign-in instructions surfaced on authentication failures. */
   readonly loginInstructions: string
   /** Install hint surfaced when the entry point is not detected. */
   readonly installHint: string
+  /**
+   * False while the provider has not passed the live acceptance checks
+   * (streamed turn, cancellation, RO-Crate MCP round trip, close cleanup)
+   * against an observed published release through the shared ACP client.
+   * The plan's rule: a blocked provider has no enabled embedded chat entry
+   * until its acceptance checks pass, so a detected-but-blocked provider is
+   * reported unavailable with {@link blocker} as the reason.
+   */
+  readonly acceptanceReady?: boolean
+  /** Named, reproducible blocker while {@link acceptanceReady} is false. */
+  readonly blocker?: string
   /**
    * Explicitly configured local launch (for example a source checkout).
    * When present it takes precedence over executable search.
@@ -168,11 +193,15 @@ export const ACP_PROVIDER_DESCRIPTORS: readonly AcpProviderDescriptor[] = [
     id: 'claude',
     label: NATIVE_AGENT_PROVIDER_LABELS.claude,
     // The installed ACP adapter, not the Claude CLI and not ~/.claude.
+    // The current published release lives in the @agentclientprotocol
+    // scope; the unscoped `claude-agent-acp` package stopped at 0.100.3,
+    // whose session/cancel handling predates the ACP v2 alignment fix.
     executables: ['claude-agent-acp'],
     args: [],
     extraBinDirs: npmGlobalBinDirs,
     loginInstructions: 'Sign in to Claude with `claude login` in a terminal.',
-    installHint: 'Install the Claude ACP adapter: npm install -g claude-agent-acp',
+    installHint:
+      'Install the Claude ACP adapter: npm install -g @agentclientprotocol/claude-agent-acp',
   },
   {
     id: 'opencode',
@@ -188,8 +217,15 @@ export const ACP_PROVIDER_DESCRIPTORS: readonly AcpProviderDescriptor[] = [
     label: NATIVE_AGENT_PROVIDER_LABELS.gemini,
     executables: ['gemini', 'gemini-cli'],
     args: ['--acp'],
+    // Gemini CLI enables folder trust by default, and an untrusted crate
+    // folder silently skips the stdio MCP servers passed in ACP session
+    // setup — so embedded chat launches it with the workspace trusted. The
+    // crate is the directory RocKIT already opened for the user, and the
+    // agent's tool-level approval prompts stay active.
+    env: { GEMINI_CLI_TRUST_WORKSPACE: 'true' },
     extraBinDirs: npmGlobalBinDirs,
-    loginInstructions: 'Sign in to Gemini CLI with `gemini` in a terminal and finish the OAuth flow.',
+    loginInstructions:
+      'Sign in to Gemini CLI with `gemini` in a terminal and finish the OAuth flow, or set GEMINI_API_KEY.',
     installHint: 'Install Gemini CLI: npm install -g @google/gemini-cli',
   },
   {
@@ -198,7 +234,8 @@ export const ACP_PROVIDER_DESCRIPTORS: readonly AcpProviderDescriptor[] = [
     executables: ['qwen', 'qwen-code'],
     args: ['--acp'],
     extraBinDirs: npmGlobalBinDirs,
-    loginInstructions: 'Configure Qwen Code credentials as described in its README.',
+    loginInstructions:
+      'Run `qwen` in a terminal and use /auth (Qwen account or an API-key provider), or export the provider credentials your settings.json modelProviders entry names.',
     installHint: 'Install Qwen Code: npm install -g @qwen-code/qwen-code',
   },
   {
@@ -207,8 +244,18 @@ export const ACP_PROVIDER_DESCRIPTORS: readonly AcpProviderDescriptor[] = [
     executables: [],
     args: [],
     resolveConfigured: resolveDeepSeekConfigured,
-    loginInstructions: 'Configure the DeepSeek API key in the harness checkout as described in its README.',
-    installHint: `Set ${DEEPSEEK_CHECKOUT_ENV_VAR} to a DeepSeek Harness source checkout (launch: pnpm dsh --profile acp).`,
+    loginInstructions:
+      'Configure the DeepSeek API key in the harness checkout as described in its README (DEEPSEEK_API_KEY, or the provider route your profile composes).',
+    installHint: `Set ${DEEPSEEK_CHECKOUT_ENV_VAR} to a DeepSeek Harness source checkout with dependencies installed and built (launch: pnpm dsh --profile acp).`,
+    // #27724 checkpoint 4: the ACP server (verified against the published
+    // @deepseek-ai/dsh 0.2.2-rc.5 release) negotiates v1, sets up sessions
+    // with the RO-Crate MCP server, cancels running turns, and completes a
+    // real read_crate round trip — but its automation-only surface reports
+    // committed messages, not incremental agent_message_chunk updates, so
+    // the plan's streaming acceptance check cannot pass.
+    acceptanceReady: false,
+    blocker:
+      'its ACP server reports whole committed messages instead of incremental streaming updates, so the live streaming acceptance check cannot pass (probed against @deepseek-ai/dsh 0.2.2-rc.5; see docs/acp-provider-probes-27724.md)',
   },
   {
     id: 'zcode',
@@ -216,8 +263,18 @@ export const ACP_PROVIDER_DESCRIPTORS: readonly AcpProviderDescriptor[] = [
     executables: ['zcode-acp-server'],
     args: [],
     extraBinDirs: npmGlobalBinDirs,
-    loginInstructions: 'Configure ZCode credentials as described in the zcode-acp README.',
-    installHint: 'Install the ZCode ACP server: npm install -g zcode-acp-server',
+    loginInstructions:
+      'Sign in to the ZCode desktop app once so ~/.zcode/v2/config.json exists; the bridge reads its credentials from there.',
+    installHint:
+      'Install the ZCode ACP server: npm install -g zcode-acp-server (it also needs the ZCode CLI from the ZCode desktop app, found via ZCODE_BIN, PATH, or the app bundle).',
+    // #27724 checkpoint 4: the npm bridge installs and negotiates ACP v1,
+    // but every turn dies without the proprietary ZCode CLI (`zcode
+    // app-server`), which only ships inside the Zhipu ZCode desktop app and
+    // needs GLM credentials; its default session mode is also the
+    // unrestricted "yolo" mode.
+    acceptanceReady: false,
+    blocker:
+      'the bridge requires the proprietary ZCode CLI from the ZCode desktop app plus its GLM credentials (probe: `spawn failed: zcode not found`), and its default session mode is the unrestricted yolo mode; see docs/acp-provider-probes-27724.md',
   },
   {
     id: 'pi',
@@ -225,8 +282,20 @@ export const ACP_PROVIDER_DESCRIPTORS: readonly AcpProviderDescriptor[] = [
     executables: ['pi-acp'],
     args: [],
     extraBinDirs: npmGlobalBinDirs,
-    loginInstructions: 'Configure Pi Coding Agent credentials as described in the pi-acp README.',
-    installHint: 'Install the Pi ACP adapter: npm install -g pi-acp',
+    // pi-acp is only a bridge: it spawns `pi --mode rpc`, so the Pi coding
+    // agent itself must be installed next to the adapter.
+    requiredCompanions: ['pi'],
+    loginInstructions:
+      'Configure a Pi model provider with credentials (for example an API key in ~/.pi/agent/models.json or the environment); see the Pi coding agent documentation.',
+    installHint:
+      'Install the Pi ACP adapter and the Pi coding agent: npm install -g pi-acp @earendil-works/pi-coding-agent',
+    // #27724 checkpoint 4: negotiation (v1), streaming, cancellation, and
+    // cleanup all pass, but pi-acp 0.0.35 accepts the ACP mcpServers and
+    // never wires them to the model — the RO-Crate MCP round trip cannot
+    // happen (the adapter README documents the same limitation).
+    acceptanceReady: false,
+    blocker:
+      'pi-acp 0.0.35 accepts MCP servers in ACP session setup but does not wire them to the Pi agent, so the RO-Crate MCP tool round trip cannot pass; see docs/acp-provider-probes-27724.md',
   },
 ]
 
@@ -240,6 +309,20 @@ export function getAcpProviderDescriptor(provider: NativeAgentProvider): AcpProv
     throw new Error(`Unknown ACP provider: ${provider}`)
   }
   return descriptor
+}
+
+/**
+ * The provider's named acceptance blocker, or undefined when its embedded
+ * chat is enabled. Shared by the availability scan and the launch path so
+ * the UI gate and the backend refuse a blocked provider for the same
+ * reason.
+ */
+export function getAcpAcceptanceBlocker(provider: NativeAgentProvider): string | undefined {
+  const descriptor = getAcpProviderDescriptor(provider)
+  if (descriptor.acceptanceReady === false) {
+    return descriptor.blocker ?? 'its live acceptance checks have not passed.'
+  }
+  return undefined
 }
 
 function isWindowsPlatform(platform: NodeJS.Platform): boolean {
@@ -304,8 +387,10 @@ function findExecutableInDirs(
 
 /**
  * Detects one provider's usable local ACP entry point. Resolves the exact
- * absolute path (Windows shims and spaced paths included) and keeps the
- * executable path separate from the fixed arguments.
+ * absolute path (Windows shims and spaced paths included), keeps the
+ * executable path separate from the fixed arguments, and requires every
+ * runtime companion executable (`requiredCompanions`) to resolve as well:
+ * an adapter whose underlying agent is missing cannot run a turn.
  */
 export function detectAcpProviderLaunch(
   provider: NativeAgentProvider,
@@ -319,23 +404,57 @@ export function detectAcpProviderLaunch(
   if (!descriptor.executables.length) {
     return undefined
   }
-  const command = findExecutableInDirs(
-    context,
-    descriptor.executables,
-    acpSearchDirs(descriptor, context),
-  )
+  const searchDirs = acpSearchDirs(descriptor, context)
+  const command = findExecutableInDirs(context, descriptor.executables, searchDirs)
   if (!command) {
+    return undefined
+  }
+  if (
+    descriptor.requiredCompanions &&
+    !findExecutableInDirs(context, descriptor.requiredCompanions, searchDirs)
+  ) {
     return undefined
   }
   return {
     provider,
     command,
     args: [...descriptor.args],
+    ...(descriptor.env ? { env: { ...descriptor.env } } : {}),
     label: `${descriptor.label} ACP entry point`,
     source: 'path',
     loginInstructions: descriptor.loginInstructions,
     installHint: descriptor.installHint,
   }
+}
+
+/** True when the provider's entry-point executable itself resolves. */
+function entryPointInstalled(
+  descriptor: AcpProviderDescriptor,
+  context: AcpDetectionContext,
+): boolean {
+  if (!descriptor.executables.length) {
+    return false
+  }
+  return Boolean(
+    findExecutableInDirs(context, descriptor.executables, acpSearchDirs(descriptor, context)),
+  )
+}
+
+/** True when every runtime companion executable resolves. */
+function companionsInstalled(
+  descriptor: AcpProviderDescriptor,
+  context: AcpDetectionContext,
+): boolean {
+  if (!descriptor.requiredCompanions?.length) {
+    return true
+  }
+  return Boolean(
+    findExecutableInDirs(
+      context,
+      descriptor.requiredCompanions,
+      acpSearchDirs(descriptor, context),
+    ),
+  )
 }
 
 /** Detection result for every registered provider, in registry order. */
@@ -351,17 +470,47 @@ export function detectAcpProviderStatuses(
         detail: 'Bundled with RocKIT',
       }
     }
-    const launch = detectAcpProviderLaunch(provider, context)
     const descriptor = getAcpProviderDescriptor(provider)
+    const launch = detectAcpProviderLaunch(provider, context)
+    if (!launch) {
+      // An entry point whose runtime companion is missing stays unusable;
+      // name the companion instead of the adapter the user did install.
+      if (entryPointInstalled(descriptor, context) && !companionsInstalled(descriptor, context)) {
+        return {
+          provider,
+          label: descriptor.label,
+          available: false,
+          detail: `Entry point found, but its runtime is missing: install ${descriptor.requiredCompanions!.join(
+            ', ',
+          )} (${descriptor.installHint})`,
+        }
+      }
+      return {
+        provider,
+        label: descriptor.label,
+        available: false,
+        detail: descriptor.installHint,
+      }
+    }
+    if (descriptor.acceptanceReady === false) {
+      // Detected, but the provider has not passed its live acceptance
+      // checks: no enabled embedded chat entry until it does.
+      return {
+        provider,
+        label: descriptor.label,
+        available: false,
+        detail: `Entry point detected (${launch.command}${
+          launch.args.length ? ` ${launch.args.join(' ')}` : ''
+        }), but embedded chat is disabled: ${getAcpAcceptanceBlocker(provider)}`,
+      }
+    }
     return {
       provider,
       label: descriptor.label,
-      available: Boolean(launch),
-      detail: launch
-        ? `Detected ${launch.source === 'configured' ? 'configured ' : ''}entry point: ${launch.command}${
-            launch.args.length ? ` ${launch.args.join(' ')}` : ''
-          }`
-        : descriptor.installHint,
+      available: true,
+      detail: `Detected ${launch.source === 'configured' ? 'configured ' : ''}entry point: ${
+        launch.command
+      }${launch.args.length ? ` ${launch.args.join(' ')}` : ''}`,
     }
   })
 }

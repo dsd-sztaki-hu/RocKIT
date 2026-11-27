@@ -32,6 +32,10 @@
 //   exit-during-turn   v2 peer that exits mid-prompt (code 3)
 //   v1-exit-during-turn v1 peer that exits while session/prompt is pending
 //   fail-session-new   v2 peer whose session/new fails with -32603
+//   v2-auto-mode       v2 peer whose session starts in the auto-approving
+//                      permission mode and offers a manual choice
+//   v1-yolo-mode       v1 peer whose session starts in mode "yolo"
+//   v2-manual-mode     v2 peer already starting in the manual mode
 //
 // Prompt text containing "hold" keeps the turn running until session/cancel.
 
@@ -87,6 +91,7 @@ const V1_MODES = new Set([
   'v1-no-sysprompt',
   'reject-v2',
   'v1-exit-during-turn',
+  'v1-yolo-mode',
 ])
 const IS_V1_PEER = V1_MODES.has(mode)
 
@@ -127,6 +132,53 @@ let holding = false
 let pendingPromptId = null
 let permissionRequestId = null
 let daemonSpawned = false
+/** The session's permission-mode option state (mode modes). */
+let modeOptions = null
+
+function sessionNewResult() {
+  if (mode === 'v2-auto-mode') {
+    modeOptions = [
+      {
+        configId: 'mode',
+        type: 'select',
+        currentValue: 'auto',
+        options: [
+          { value: 'default', name: 'Manual', description: 'Always ask before making changes' },
+          { value: 'auto', name: 'Auto', description: 'Agent handles permission decisions' },
+          { value: 'bypassPermissions', name: 'Bypass permissions' },
+        ],
+      },
+    ]
+    return { sessionId, configOptions: modeOptions }
+  }
+  if (mode === 'v2-manual-mode') {
+    modeOptions = [
+      {
+        configId: 'mode',
+        type: 'select',
+        currentValue: 'default',
+        options: [
+          { value: 'default', name: 'Manual', description: 'Always ask before making changes' },
+          { value: 'auto', name: 'Auto' },
+        ],
+      },
+    ]
+    return { sessionId, configOptions: modeOptions }
+  }
+  if (mode === 'v1-yolo-mode') {
+    return {
+      sessionId,
+      modes: {
+        availableModes: [
+          { id: 'default', name: 'Default', description: 'Prompts for approval' },
+          { id: 'yolo', name: 'YOLO', description: 'Auto-approves all tools' },
+        ],
+        currentMode: 'yolo',
+      },
+    }
+  }
+  return { sessionId }
+}
 
 function spawnDaemonHelper(ignoreTerm) {
   const marker = `rockit-mock-daemon-${process.pid}-${Date.now()}-${Math.random()
@@ -313,8 +365,34 @@ function handleMessage(message) {
       if (message.params && typeof message.params.cwd === 'string') {
         sessionId = `mock-${process.pid}-${message.params.cwd.includes(' ') ? 'spaced' : 'plain'}`
       }
-      reply(message.id, IS_V1_PEER ? { sessionId } : { sessionId })
+      reply(message.id, sessionNewResult())
       return
+    case 'session/set_config_option': {
+      if (!Array.isArray(modeOptions)) {
+        replyError(message.id, -32601, 'Method not found')
+        return
+      }
+      const option = modeOptions.find((entry) => entry.configId === message.params.configId)
+      if (!option) {
+        replyError(message.id, -32602, 'Unknown config option')
+        return
+      }
+      option.currentValue = message.params.value
+      notify('session/update', {
+        sessionId,
+        update: { sessionUpdate: 'config_option_update', configOptions: modeOptions },
+      })
+      reply(message.id, { configOptions: modeOptions })
+      return
+    }
+    case 'session/set_mode': {
+      if (mode !== 'v1-yolo-mode') {
+        replyError(message.id, -32601, 'Method not found')
+        return
+      }
+      reply(message.id, {})
+      return
+    }
     case 'session/resume':
       if (message.params && message.params.sessionId === 'gone-session') {
         replyError(message.id, -32002, 'Session not found')

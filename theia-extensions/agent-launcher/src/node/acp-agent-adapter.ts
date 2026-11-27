@@ -506,7 +506,96 @@ export class AcpAgentAdapter implements Adapter {
       throw new Error(`The ${this.launchConfig.label} did not return a session ID.`)
     }
     this.record.providerSessionId = started.sessionId
+    await this.applyManualApprovalMode(started)
     this.publish()
+  }
+
+  /**
+   * Agents whose default permission mode approves work on their own (Auto,
+   * Bypass, YOLO) contradict RocKIT's approval policy: permission requests
+   * must surface in the chat, never be answered silently. When the session
+   * advertises a permission-mode option that is currently auto-approving and
+   * offers a manual choice, the client switches to it right after setup —
+   * the same choice a user makes in the agent's own mode picker. Best
+   * effort: an agent that rejects the switch keeps running, and every
+   * permission request still surfaces either way.
+   */
+  protected async applyManualApprovalMode(started: Record<string, any>): Promise<void> {
+    const mode = this.permissionModeOption(started)
+    if (!mode || !mode.autoApproving || !mode.manualValue) {
+      return
+    }
+    const sessionId = this.record.providerSessionId!
+    try {
+      if (this.wireVersion === 2) {
+        await this.rpc!.request(
+          'session/set_config_option',
+          // v2 select values carry the `id` type discriminator.
+          { sessionId, configId: mode.configId, value: mode.manualValue, type: 'id' },
+          { timeoutMs: AcpAgentAdapter.sessionSetupTimeoutMs },
+        )
+      } else {
+        await this.rpc!.request(
+          'session/set_mode',
+          { sessionId, modeId: mode.manualValue },
+          { timeoutMs: AcpAgentAdapter.sessionSetupTimeoutMs },
+        )
+      }
+      appendActivity(
+        this.record.session,
+        `${this.launchConfig.label} approval mode set to ${mode.manualValue}`,
+        'Approval mode',
+        { configId: mode.configId, value: mode.manualValue },
+      )
+    } catch {
+      // The agent refused the switch; its permission prompts still surface.
+    }
+  }
+
+  /**
+   * Reads the session's permission-mode state: v2 carries `configOptions`
+   * with a `mode` entry, v1 a `modes` object. Returns the option's id, its
+   * current auto-approving state, and the manual value it offers.
+   */
+  protected permissionModeOption(
+    started: Record<string, any>,
+  ): { configId: string; autoApproving: boolean; manualValue?: string } | undefined {
+    const autoApprovingValue = (value: unknown): boolean =>
+      typeof value === 'string' && /bypass|yolo|^auto$/i.test(value.trim())
+    const choiceId = (choice: Record<string, any>): string => String(choice.value ?? choice.id ?? '')
+    const manualChoice = (choices: Array<Record<string, any>>): string | undefined => {
+      const preferred =
+        choices.find((choice) => choiceId(choice) === 'default') ??
+        choices.find((choice) => /manual|ask/i.test(String(choice.name ?? '')))
+      return preferred ? choiceId(preferred) : undefined
+    }
+    if (Array.isArray(started.configOptions)) {
+      const option = started.configOptions.find(
+        (entry: Record<string, any>) => entry?.configId === 'mode' || entry?.id === 'mode',
+      )
+      if (!option) {
+        return undefined
+      }
+      const current = option.currentValue ?? option.current
+      return {
+        configId: String(option.configId ?? option.id ?? 'mode'),
+        autoApproving: autoApprovingValue(current),
+        manualValue: autoApprovingValue(current)
+          ? manualChoice(Array.isArray(option.options) ? option.options : [])
+          : undefined,
+      }
+    }
+    const modes = started.modes
+    if (modes && typeof modes === 'object') {
+      return {
+        configId: 'mode',
+        autoApproving: autoApprovingValue(modes.currentMode),
+        manualValue: autoApprovingValue(modes.currentMode)
+          ? manualChoice(Array.isArray(modes.availableModes) ? modes.availableModes : [])
+          : undefined,
+      }
+    }
+    return undefined
   }
 
   protected mcpServerParams(mcpServer: NativeAgentMcpServer): Record<string, unknown> {

@@ -166,6 +166,32 @@ test('starting a chat with an undetected provider fails with its install hint', 
   })
 })
 
+test('starting a chat with an installed but blocked provider fails with the blocker', async () => {
+  const binDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rockit-zcode-acp-'))
+  const zcodeAcp = path.join(binDir, 'zcode-acp-server')
+  fs.writeFileSync(zcodeAcp, '#!/bin/sh\nexit 0\n', { mode: 0o755 })
+  const previousPath = process.env.PATH
+  process.env.PATH = `${binDir}:${previousPath}`
+  try {
+    await withService(async (service) => {
+      // The entry point is detected, but the backend cannot run without
+      // the proprietary ZCode CLI: the same blocker the availability scan
+      // reports, enforced by the launch path too.
+      await assert.rejects(
+        service.startSession({ provider: 'zcode', cwd: '/tmp/crate' }),
+        /ZCode is not enabled for embedded chat: .*ZCode CLI/,
+      )
+      const statuses = await service.listAcpProviders()
+      const zcode = statuses.find((status) => status.provider === 'zcode')
+      assert.equal(zcode.available, false)
+      assert.match(zcode.detail, /embedded chat is disabled/)
+    })
+  } finally {
+    process.env.PATH = previousPath
+    fs.rmSync(binDir, { recursive: true, force: true })
+  }
+})
+
 test('claude launches through the shared ACP client once its adapter is detected', async () => {
   const binDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rockit-claude-acp-'))
   const claudeAcp = path.join(binDir, 'claude-agent-acp')
@@ -263,9 +289,70 @@ test('starting a chat with a locally detected provider uses the detected entry p
   }
 })
 
-test('stored chats keep working for new and legacy provider IDs', async () => {
+test('resuming stays scoped to the stored provider and crate', async () => {
   await withService(async (service) => {
-    const legacyClaude = {
+    const stored = {
+      id: 'session-codex-legacy',
+      provider: 'codex',
+      cwd: '/tmp/crate',
+      title: 'Legacy Codex chat',
+      preview: 'old answer',
+      createdAt: '2026-01-01T00:00:00.000Z',
+      updatedAt: '2026-01-01T00:00:01.000Z',
+      messageCount: 2,
+      messages: [
+        { id: 'm1', role: 'user', text: 'old question', createdAt: '2026-01-01T00:00:00.000Z' },
+        { id: 'm2', role: 'assistant', text: 'old answer', createdAt: '2026-01-01T00:00:01.000Z' },
+      ],
+    }
+    fs.mkdirSync(service.sessionsRoot, { recursive: true })
+    fs.writeFileSync(
+      path.join(service.sessionsRoot, `${stored.id}.json`),
+      JSON.stringify(stored),
+    )
+    fs.writeFileSync(
+      path.join(service.historyRoot, 'sessions-index.json'),
+      JSON.stringify([stored]),
+    )
+
+    // Matching provider and crate: the stored chat resumes through the
+    // bundled Codex adapter.
+    const resumed = await service.startSession({
+      provider: 'codex',
+      cwd: '/tmp/crate',
+      resumeSessionId: 'session-codex-legacy',
+    })
+    assert.equal(resumed.id, 'session-codex-legacy')
+    assert.equal(resumed.provider, 'codex')
+    assert.equal(resumed.messages.length, 2, 'the stored transcript stays readable')
+
+    // Another provider must not adopt the stored transcript: without the
+    // scope check the service would load the Codex history but select the
+    // Claude launch for it.
+    await assert.rejects(
+      service.startSession({
+        provider: 'claude',
+        cwd: '/tmp/crate',
+        resumeSessionId: 'session-codex-legacy',
+      }),
+      /Codex chat for \/tmp\/crate and cannot be resumed as a Claude chat/,
+    )
+    // Another crate must not adopt it either.
+    await assert.rejects(
+      service.startSession({
+        provider: 'codex',
+        cwd: '/tmp/other-crate',
+        resumeSessionId: 'session-codex-legacy',
+      }),
+      /cannot be resumed as a Codex chat for \/tmp\/other-crate/,
+    )
+    // The rejected starts left no live session behind.
+    assert.equal(service.sessions.size, 1)
+  })
+})
+
+test('stored chats keep working for new and legacy provider IDs', async () => {
+  await withService(async (service) => {    const legacyClaude = {
       id: 'session-claude-legacy',
       provider: 'claude',
       cwd: '/tmp/crate',

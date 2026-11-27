@@ -301,6 +301,57 @@ test('the process-exit hook kills every live transport', async () => {
   })
 })
 
+test('an auto-approving permission mode is switched to the manual choice after setup', async () => {
+  await withTempLog(async (logPath, cwd) => {
+    const record = makeRecord(cwd)
+    const adapter = new AcpAgentAdapter(mockLaunch('v2-auto-mode', logPath), record, () => {})
+    await adapter.send('hello')
+    await waitFor(() => record.session.status === 'ready', 'turn completion')
+    await shutdown(adapter, logPath)
+
+    const switchRequest = readLog(logPath)
+      .map((entry) => entry.message)
+      .find((message) => message.method === 'session/set_config_option')
+    assert.ok(switchRequest, 'the client switched the auto mode away')
+    assert.equal(switchRequest.params.configId, 'mode')
+    assert.equal(switchRequest.params.value, 'default')
+    assert.equal(switchRequest.params.type, 'id', 'v2 select values carry the type discriminator')
+    const activity = record.session.messages
+      .filter((message) => message.role === 'activity')
+      .map((message) => message.text)
+      .join('\n')
+    assert.match(activity, /approval mode set to default/)
+  })
+})
+
+test('a session already in the manual permission mode is left alone', async () => {
+  await withTempLog(async (logPath, cwd) => {
+    const record = makeRecord(cwd)
+    const adapter = new AcpAgentAdapter(mockLaunch('v2-manual-mode', logPath), record, () => {})
+    await adapter.send('hello')
+    await waitFor(() => record.session.status === 'ready', 'turn completion')
+    await shutdown(adapter, logPath)
+    assert.equal(
+      received(logPath, 'session/set_config_option').length,
+      0,
+      'no mode switch for a manual session',
+    )
+  })
+})
+
+test('a v1 session starting in yolo mode is switched via session/set_mode', async () => {
+  await withTempLog(async (logPath, cwd) => {
+    const record = makeRecord(cwd)
+    const adapter = new AcpAgentAdapter(mockLaunch('v1-yolo-mode', logPath), record, () => {})
+    await adapter.send('hello')
+    await waitFor(() => record.session.status === 'ready', 'turn completion')
+    await shutdown(adapter, logPath)
+    const switchRequest = received(logPath, 'session/set_mode')[0]
+    assert.ok(switchRequest, 'the client switched the yolo mode away')
+    assert.equal(switchRequest.params.modeId, 'default')
+  })
+})
+
 test('windows cmd shims launch through cmd.exe with explicit quoting', () => {
   const shim = resolveJsonRpcLaunch(
     'C:\\Program Files\\My Agents\\opencode.cmd',

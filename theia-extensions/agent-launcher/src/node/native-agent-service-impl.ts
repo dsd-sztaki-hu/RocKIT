@@ -36,6 +36,7 @@ import {
   DetectedAcpProviderLaunch,
   detectAcpProviderLaunch,
   detectAcpProviderStatuses,
+  getAcpAcceptanceBlocker,
   getAcpProviderDescriptor,
   liveDetectionContext,
 } from './acp-provider-registry'
@@ -134,6 +135,15 @@ export class NativeAgentServiceImpl implements NativeAgentServer {
 
   async startSession(input: StartNativeAgentSessionInput): Promise<NativeAgentSession> {
     const stored = input.resumeSessionId ? this.readStoredSession(input.resumeSessionId) : undefined
+    if (stored && (stored.provider !== input.provider || stored.cwd !== input.cwd)) {
+      // Resumed chats stay scoped to their provider and crate: resuming a
+      // stored transcript through another provider's launch (or in another
+      // crate) would attach the wrong agent session and leak context across
+      // crates, so the mismatch is rejected instead of silently mixed.
+      throw new Error(
+        `Chat ${stored.id} is a ${NATIVE_AGENT_PROVIDER_LABELS[stored.provider]} chat for ${stored.cwd} and cannot be resumed as a ${NATIVE_AGENT_PROVIDER_LABELS[input.provider]} chat for ${input.cwd}.`,
+      )
+    }
     const session: NativeAgentSession = stored
       ? {
           id: stored.id,
@@ -510,7 +520,10 @@ export class NativeAgentServiceImpl implements NativeAgentServer {
    * Resolves the exact launch configuration for a provider's locally
    * detected or explicitly configured ACP entry point. Availability is
    * never inferred from settings folders, and nothing is fetched or
-   * installed at launch time.
+   * installed at launch time. A provider that has not passed its live
+   * acceptance checks is refused here too: the UI gate and the backend
+   * enforce the same rule, so a blocked provider has no enabled embedded
+   * chat entry even when its entry point is installed.
    */
   protected resolveProviderLaunch(provider: NativeAgentProvider): AcpAgentLaunchConfig {
     const launch = this.detectProviderLaunch(provider)
@@ -518,6 +531,13 @@ export class NativeAgentServiceImpl implements NativeAgentServer {
       const descriptor = getAcpProviderDescriptor(provider)
       throw new Error(
         `${descriptor.label} is not available for embedded chat. ${descriptor.installHint}`,
+      )
+    }
+    const blocker = getAcpAcceptanceBlocker(provider)
+    if (blocker) {
+      const descriptor = getAcpProviderDescriptor(provider)
+      throw new Error(
+        `${descriptor.label} is not enabled for embedded chat: ${blocker}`,
       )
     }
     return launch

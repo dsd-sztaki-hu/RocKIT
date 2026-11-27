@@ -215,3 +215,89 @@ test('launch arguments stay separate from executable paths', () => {
   assert.deepEqual(launch.args, ['--acp'])
   assert.ok(!launch.command.includes('--acp'))
 })
+
+test('the Gemini launch trusts the workspace so ACP MCP servers start', () => {
+  // Gemini CLI enables folder trust by default and silently skips the
+  // stdio MCP servers passed in ACP session setup for untrusted folders;
+  // the embedded-chat launch must trust the crate directory RocKIT opens.
+  const dir = '/opt/gemini/bin'
+  const launch = detectAcpProviderLaunch(
+    'gemini',
+    makeContext({
+      env: { PATH: dir },
+      exists: (candidate) => candidate === path.join(dir, 'gemini'),
+    }),
+  )
+  assert.deepEqual(launch.env, { GEMINI_CLI_TRUST_WORKSPACE: 'true' })
+})
+
+test('an installed but acceptance-blocked provider stays unavailable with its blocker', () => {
+  const dir = '/opt/agents'
+  const context = makeContext({
+    env: { PATH: `/usr/bin:${dir}` },
+    exists: (candidate) =>
+      candidate === path.join(dir, 'zcode-acp-server') ||
+      candidate === path.join(dir, 'pi-acp') ||
+      candidate === path.join(dir, 'pi'),
+  })
+  const statuses = detectAcpProviderStatuses(context)
+
+  const zcode = statuses.find((status) => status.provider === 'zcode')
+  assert.equal(zcode.available, false, 'a blocked provider has no enabled embedded chat entry')
+  assert.match(zcode.detail, /Entry point detected/)
+  assert.match(zcode.detail, /embedded chat is disabled: .*ZCode CLI/)
+
+  // A configured DeepSeek checkout is blocked the same way: the launch
+  // resolves, but the streaming acceptance gap keeps it disabled.
+  const deepseekContext = makeContext({
+    env: {
+      PATH: `/usr/bin:${dir}`,
+      [DEEPSEEK_CHECKOUT_ENV_VAR]: '/home/tester/deepseek-harness',
+    },
+    exists: (candidate) =>
+      candidate === '/home/tester/deepseek-harness' || candidate === path.join(dir, 'pnpm'),
+  })
+  const deepseek = detectAcpProviderStatuses(deepseekContext).find(
+    (status) => status.provider === 'deepseek',
+  )
+  assert.equal(deepseek.available, false)
+  assert.match(deepseek.detail, /incremental streaming/)
+})
+
+test('the Pi adapter needs the Pi agent installed next to it', () => {
+  const dir = '/opt/agents'
+  const env = { PATH: `/usr/bin:${dir}` }
+  const piInstalled = (candidate) => candidate === path.join(dir, 'pi-acp')
+
+  // pi-acp without `pi`: the entry point exists but cannot run, so the
+  // companion is named instead of the adapter the user did install.
+  let statuses = detectAcpProviderStatuses(
+    makeContext({ env, exists: piInstalled }),
+  )
+  let pi = statuses.find((status) => status.provider === 'pi')
+  assert.equal(pi.available, false)
+  assert.match(pi.detail, /runtime is missing: install pi/)
+
+  // With both installed the launch resolves (still gated by acceptance).
+  statuses = detectAcpProviderStatuses(
+    makeContext({
+      env,
+      exists: (candidate) => piInstalled(candidate) || candidate === path.join(dir, 'pi'),
+    }),
+  )
+  pi = statuses.find((status) => status.provider === 'pi')
+  assert.equal(pi.available, false, 'Pi stays blocked until its MCP wiring passes acceptance')
+  assert.match(pi.detail, /does not wire them to the Pi agent/)
+})
+
+test('acceptance-ready providers stay available when installed', () => {
+  const dir = '/opt/agents'
+  const context = makeContext({
+    env: { PATH: `/usr/bin:${dir}` },
+    exists: (candidate) =>
+      candidate === path.join(dir, 'opencode') || candidate === path.join(dir, 'qwen'),
+  })
+  const statuses = detectAcpProviderStatuses(context)
+  assert.equal(statuses.find((status) => status.provider === 'opencode').available, true)
+  assert.equal(statuses.find((status) => status.provider === 'qwen').available, true)
+})
