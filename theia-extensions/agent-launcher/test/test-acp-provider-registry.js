@@ -1,0 +1,217 @@
+const assert = require('node:assert/strict')
+const fs = require('node:fs')
+const os = require('node:os')
+const path = require('node:path')
+const test = require('node:test')
+const {
+  ACP_PROVIDER_DESCRIPTORS,
+  DEEPSEEK_CHECKOUT_ENV_VAR,
+  detectAcpProviderLaunch,
+  detectAcpProviderStatuses,
+} = require('../lib/node/acp-provider-registry')
+const {
+  NATIVE_AGENT_PROVIDER_IDS,
+} = require('../lib/common/native-agent-protocol')
+const { resolveJsonRpcLaunch } = require('../lib/node/json-rpc-child-process')
+
+function makeContext(overrides = {}) {
+  return Object.assign(
+    {
+      platform: 'linux',
+      env: { PATH: '/usr/bin:/bin' },
+      homeDir: '/home/tester',
+      exists: () => false,
+    },
+    overrides,
+  )
+}
+
+test('the registry covers exactly the eight provider IDs', () => {
+  assert.deepEqual(
+    ACP_PROVIDER_DESCRIPTORS.map((descriptor) => descriptor.id),
+    [...NATIVE_AGENT_PROVIDER_IDS],
+  )
+})
+
+test('duplicate executable matches resolve deterministically to the first PATH hit', () => {
+  const firstDir = '/opt/first/bin'
+  const secondDir = '/opt/second/bin'
+  const seen = []
+  const context = makeContext({
+    env: { PATH: `${firstDir}:${secondDir}` },
+    exists: (candidate) => {
+      seen.push(candidate)
+      return (
+        candidate === path.join(firstDir, 'opencode') ||
+        candidate === path.join(secondDir, 'opencode')
+      )
+    },
+  })
+  const launch = detectAcpProviderLaunch('opencode', context)
+  assert.equal(launch.command, path.join(firstDir, 'opencode'))
+  assert.deepEqual(launch.args, ['acp'])
+  assert.equal(launch.source, 'path')
+  // The search stops at the first hit.
+  assert.equal(seen.filter((candidate) => candidate.endsWith('opencode')).length, 1)
+})
+
+test('candidate order prefers the documented entry point name', () => {
+  const dir = '/opt/tools'
+  const context = makeContext({
+    env: { PATH: dir },
+    exists: (candidate) =>
+      candidate === path.join(dir, 'qwen') || candidate === path.join(dir, 'qwen-code'),
+  })
+  const launch = detectAcpProviderLaunch('qwen', context)
+  assert.equal(launch.command, path.join(dir, 'qwen'))
+  assert.deepEqual(launch.args, ['--acp'])
+})
+
+test('windows shims and spaced installation paths resolve and quote correctly', () => {
+  const spacedDir = 'C:\\Program Files\\My Agents'
+  const context = makeContext({
+    platform: 'win32',
+    env: { PATH: 'C:\\Windows\\System32', APPDATA: 'C:\\Users\\Test User\\AppData\\Roaming' },
+    exists: (candidate) => candidate === path.join(spacedDir, 'opencode.cmd'),
+  })
+  // The shim lives in an OpenCode-specific directory, not on PATH.
+  context.env.OPENCODE_INSTALL_DIR = spacedDir
+  const launch = detectAcpProviderLaunch('opencode', context)
+  assert.equal(launch.command, path.join(spacedDir, 'opencode.cmd'))
+  assert.deepEqual(launch.args, ['acp'])
+  // The transport routes the shim through cmd.exe with explicit quoting so
+  // the spaced installation path survives.
+  const spawnLine = resolveJsonRpcLaunch(launch.command, launch.args, 'win32')
+  assert.equal(spawnLine.command, 'cmd.exe')
+  assert.equal(spawnLine.args[3], `""${path.join(spacedDir, 'opencode.cmd')}" acp"`)
+})
+
+test('missing or uninstalled entry points are unavailable with an install hint', () => {
+  const context = makeContext()
+  for (const provider of ['claude', 'opencode', 'gemini', 'qwen', 'zcode', 'pi']) {
+    const launch = detectAcpProviderLaunch(provider, context)
+    assert.equal(launch, undefined, `${provider} without an installation is not detected`)
+  }
+  const statuses = detectAcpProviderStatuses(context)
+  const claude = statuses.find((status) => status.provider === 'claude')
+  assert.equal(claude.available, false)
+  assert.match(claude.detail, /claude-agent-acp/)
+})
+
+test('agent settings folders never make a provider available', () => {
+  const home = '/home/tester'
+  // Marker directories exist, but no ACP entry point executable does: the
+  // detection must probe bin-directory candidates, not settings folders.
+  const markers = new Set(
+    ['.claude', '.codex', '.gemini', '.qwen', '.opencode'].map((marker) =>
+      path.join(home, marker),
+    ),
+  )
+  const context = makeContext({
+    env: { PATH: '/usr/bin' },
+    homeDir: home,
+    exists: (candidate) => markers.has(candidate),
+  })
+  const statuses = detectAcpProviderStatuses(context)
+  for (const status of statuses) {
+    if (status.provider === 'codex') {
+      continue
+    }
+    assert.equal(
+      status.available,
+      false,
+      `${status.provider} must not be inferred from config folders`,
+    )
+  }
+})
+
+test('refresh picks up installations and removals', () => {
+  const binDir = '/opt/agents'
+  const env = { PATH: `/usr/bin:${binDir}` }
+  const installed = new Set()
+  const context = makeContext({
+    env,
+    exists: (candidate) => installed.has(candidate),
+  })
+
+  let statuses = detectAcpProviderStatuses(context)
+  assert.equal(statuses.find((status) => status.provider === 'opencode').available, false)
+
+  // Install: the same context shape with a new file flips availability.
+  installed.add(path.join(binDir, 'opencode'))
+  statuses = detectAcpProviderStatuses(context)
+  assert.equal(statuses.find((status) => status.provider === 'opencode').available, true)
+  assert.match(
+    statuses.find((status) => status.provider === 'opencode').detail,
+    new RegExp(path.join(binDir, 'opencode').replace(/\//g, '\\/')),
+  )
+
+  // Remove.
+  installed.delete(path.join(binDir, 'opencode'))
+  statuses = detectAcpProviderStatuses(context)
+  assert.equal(statuses.find((status) => status.provider === 'opencode').available, false)
+})
+
+test('bundled Codex is always available', () => {
+  const statuses = detectAcpProviderStatuses(makeContext())
+  const codex = statuses.find((status) => status.provider === 'codex')
+  assert.equal(codex.available, true)
+  assert.equal(codex.detail, 'Bundled with RocKIT')
+})
+
+test('DeepSeek Harness resolves only from the configured checkout', () => {
+  const checkout = '/home/tester/deepseek-harness'
+  const pnpmDir = '/opt/pnpm'
+  const env = { PATH: `/usr/bin:${pnpmDir}` }
+
+  // Unconfigured: unavailable with the env var hint.
+  let statuses = detectAcpProviderStatuses(makeContext({ env }))
+  let deepseek = statuses.find((status) => status.provider === 'deepseek')
+  assert.equal(deepseek.available, false)
+  assert.match(deepseek.detail, new RegExp(DEEPSEEK_CHECKOUT_ENV_VAR))
+
+  // Configured but missing checkout: still unavailable.
+  statuses = detectAcpProviderStatuses(
+    makeContext({ env: { ...env, [DEEPSEEK_CHECKOUT_ENV_VAR]: checkout } }),
+  )
+  assert.equal(statuses.find((status) => status.provider === 'deepseek').available, false)
+
+  // Configured with an existing checkout and pnpm: launch carries the
+  // checkout as the process cwd, distinct from the session cwd.
+  const launch = detectAcpProviderLaunch(
+    'deepseek',
+    makeContext({
+      env: { ...env, [DEEPSEEK_CHECKOUT_ENV_VAR]: checkout },
+      exists: (candidate) =>
+        candidate === checkout || candidate === path.join(pnpmDir, 'pnpm'),
+    }),
+  )
+  assert.equal(launch.command, path.join(pnpmDir, 'pnpm'))
+  assert.deepEqual(launch.args, ['dsh', '--profile', 'acp'])
+  assert.equal(launch.processCwd, checkout)
+  assert.equal(launch.source, 'configured')
+
+  // pnpm missing: unavailable.
+  const noPnpm = detectAcpProviderLaunch(
+    'deepseek',
+    makeContext({
+      env: { ...env, [DEEPSEEK_CHECKOUT_ENV_VAR]: checkout },
+      exists: (candidate) => candidate === checkout,
+    }),
+  )
+  assert.equal(noPnpm, undefined)
+})
+
+test('launch arguments stay separate from executable paths', () => {
+  const dir = '/opt/gemini/bin'
+  const launch = detectAcpProviderLaunch(
+    'gemini',
+    makeContext({
+      env: { PATH: dir },
+      exists: (candidate) => candidate === path.join(dir, 'gemini'),
+    }),
+  )
+  assert.equal(launch.command, path.join(dir, 'gemini'))
+  assert.deepEqual(launch.args, ['--acp'])
+  assert.ok(!launch.command.includes('--acp'))
+})

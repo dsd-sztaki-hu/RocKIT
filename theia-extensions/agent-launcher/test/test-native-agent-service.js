@@ -113,3 +113,115 @@ test('shutdown falls back to graceful dispose without the hard path', async () =
     assert.equal(adapter.disposed, true)
   })
 })
+
+test('provider statuses cover all eight IDs; Codex is bundled', async () => {
+  await withService(async (service) => {
+    const statuses = await service.listAcpProviders()
+    assert.equal(statuses.length, 8)
+    assert.deepEqual(
+      statuses.map((status) => status.provider),
+      ['codex', 'claude', 'opencode', 'gemini', 'qwen', 'deepseek', 'zcode', 'pi'],
+    )
+    assert.equal(statuses.find((status) => status.provider === 'codex').available, true)
+    const refreshed = await service.refreshAcpProviders()
+    assert.equal(refreshed.length, 8)
+  })
+})
+
+test('starting a chat with an undetected provider fails with its install hint', async () => {
+  await withService(async (service) => {
+    await assert.rejects(
+      service.startSession({ provider: 'zcode', cwd: '/tmp/crate' }),
+      /ZCode is not available for embedded chat\..*zcode-acp-server/,
+    )
+  })
+})
+
+test('starting a chat with a locally detected provider uses the detected entry point', async () => {
+  const binDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rockit-acp-detect-'))
+  const opencode = path.join(binDir, 'opencode')
+  fs.writeFileSync(opencode, '#!/bin/sh\nexit 0\n', { mode: 0o755 })
+  const previousPath = process.env.PATH
+  process.env.PATH = `${binDir}:${previousPath}`
+  try {
+    await withService(async (service) => {
+      const session = await service.startSession({ provider: 'opencode', cwd: '/tmp/crate' })
+      assert.equal(session.provider, 'opencode')
+      assert.match(
+        session.messages[0].text,
+        /Native OpenCode chat started for \/tmp\/crate\./,
+      )
+      const adapter = service.sessions.get(session.id).adapter
+      assert.equal(adapter.launchConfig.command, opencode)
+      assert.deepEqual(adapter.launchConfig.args, ['acp'])
+      const statuses = await service.listAcpProviders()
+      assert.equal(statuses.find((status) => status.provider === 'opencode').available, true)
+    })
+  } finally {
+    process.env.PATH = previousPath
+    fs.rmSync(binDir, { recursive: true, force: true })
+  }
+})
+
+test('stored chats keep working for new and legacy provider IDs', async () => {
+  await withService(async (service) => {
+    const legacyClaude = {
+      id: 'session-claude-legacy',
+      provider: 'claude',
+      cwd: '/tmp/crate',
+      title: 'Legacy Claude chat',
+      preview: 'old answer',
+      createdAt: '2026-01-01T00:00:00.000Z',
+      updatedAt: '2026-01-01T00:00:01.000Z',
+      messageCount: 2,
+      messages: [
+        { id: 'm1', role: 'user', text: 'old question', createdAt: '2026-01-01T00:00:00.000Z' },
+        { id: 'm2', role: 'assistant', text: 'old answer', createdAt: '2026-01-01T00:00:01.000Z' },
+      ],
+    }
+    const modernOpenCode = {
+      ...legacyClaude,
+      id: 'session-opencode-new',
+      provider: 'opencode',
+      title: 'OpenCode chat',
+      providerSessionId: 'ses_oc_1',
+    }
+    fs.mkdirSync(service.sessionsRoot, { recursive: true })
+    for (const stored of [legacyClaude, modernOpenCode]) {
+      fs.writeFileSync(
+        path.join(service.sessionsRoot, `${stored.id}.json`),
+        JSON.stringify(stored),
+      )
+    }
+    fs.writeFileSync(
+      path.join(service.historyRoot, 'sessions-index.json'),
+      JSON.stringify([legacyClaude, modernOpenCode].map(({ messages, ...index }) => index)),
+    )
+
+    const all = await service.listChatSessions({ cwd: '/tmp/crate' })
+    assert.equal(all.length, 2, 'both stored chats remain readable')
+
+    const claudeSessions = await service.listChatSessions({ cwd: '/tmp/crate', provider: 'claude' })
+    assert.deepEqual(claudeSessions.map((entry) => entry.id), ['session-claude-legacy'])
+
+    const opencodeSessions = await service.listChatSessions({
+      cwd: '/tmp/crate',
+      provider: 'opencode',
+    })
+    assert.deepEqual(opencodeSessions.map((entry) => entry.id), ['session-opencode-new'])
+
+    const resumed = await service.startSession({
+      provider: 'opencode',
+      cwd: '/tmp/crate',
+      resumeSessionId: 'session-opencode-new',
+    })
+    assert.equal(resumed.id, 'session-opencode-new')
+    assert.equal(resumed.messages.length, 2)
+    assert.equal(service.sessions.get(resumed.id).providerSessionId, 'ses_oc_1')
+
+    // Prompt history accepts the new IDs too.
+    service.recordPrompt('opencode', '/tmp/crate', 'new provider prompt')
+    const history = await service.listPromptHistory({ cwd: '/tmp/crate', provider: 'opencode' })
+    assert.deepEqual(history.map((entry) => entry.text), ['new provider prompt'])
+  })
+})

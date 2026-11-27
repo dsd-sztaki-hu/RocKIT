@@ -21,12 +21,15 @@ import {
   NativeChatSessionIndex,
   NativeAgentMessage,
   NativeAgentProvider,
+  NativeAgentProviderStatus,
   NativeAgentServer,
   NativeAgentSession,
   NativeAgentSessionEvent,
+  NATIVE_AGENT_PROVIDER_LABELS,
   NativePromptHistoryEntry,
   SendNativeAgentMessageInput,
   StartNativeAgentSessionInput,
+  isNativeAgentProvider,
 } from '../common/native-agent-protocol'
 import {
   Adapter,
@@ -42,6 +45,13 @@ import {
   SessionRecord,
 } from './native-agent-chat-model'
 import { AcpAgentAdapter, AcpAgentLaunchConfig } from './acp-agent-adapter'
+import {
+  DetectedAcpProviderLaunch,
+  detectAcpProviderLaunch,
+  detectAcpProviderStatuses,
+  getAcpProviderDescriptor,
+  liveDetectionContext,
+} from './acp-provider-registry'
 
 type StoredNativeChatSession = NativeChatSessionIndex & {
   messages: NativeAgentMessage[]
@@ -453,6 +463,20 @@ export class NativeAgentServiceImpl implements NativeAgentServer {
     this.client = client
   }
 
+  async listAcpProviders(): Promise<NativeAgentProviderStatus[]> {
+    return detectAcpProviderStatuses(this.detectionContext())
+  }
+
+  async refreshAcpProviders(): Promise<NativeAgentProviderStatus[]> {
+    // Detection is a pure scan of the local machine; a fresh run is the
+    // refresh, so installing or removing an agent changes availability.
+    return detectAcpProviderStatuses(this.detectionContext())
+  }
+
+  protected detectionContext() {
+    return liveDetectionContext()
+  }
+
   /**
    * Backend shutdown hook: tear down every live agent process when the
    * application quits, so detached agent processes and their children do not
@@ -512,7 +536,11 @@ export class NativeAgentServiceImpl implements NativeAgentServer {
     record.adapter = this.createAdapter(input.provider, record)
     this.sessions.set(session.id, record)
     if (!stored) {
-      appendMessage(session, 'system', `Native ${input.provider === 'codex' ? 'Codex' : 'Claude'} chat started for ${input.cwd}.`)
+      appendMessage(
+        session,
+        'system',
+        `Native ${NATIVE_AGENT_PROVIDER_LABELS[input.provider]} chat started for ${input.cwd}.`,
+      )
     }
     this.publish(record)
     return session
@@ -755,7 +783,7 @@ export class NativeAgentServiceImpl implements NativeAgentServer {
     if (firstUser) {
       return this.truncateLine(firstUser.text, 64)
     }
-    return `${session.provider === 'codex' ? 'Codex' : 'Claude'} chat ${session.createdAt}`
+    return `${NATIVE_AGENT_PROVIDER_LABELS[session.provider]} chat ${session.createdAt}`
   }
 
   protected deriveSessionPreview(session: NativeAgentSession): string {
@@ -775,7 +803,7 @@ export class NativeAgentServiceImpl implements NativeAgentServer {
     const record = value as Record<string, unknown>
     return (
       typeof record.id === 'string' &&
-      (record.provider === 'codex' || record.provider === 'claude') &&
+      isNativeAgentProvider(record.provider) &&
       typeof record.cwd === 'string' &&
       typeof record.title === 'string' &&
       typeof record.preview === 'string' &&
@@ -824,7 +852,7 @@ export class NativeAgentServiceImpl implements NativeAgentServer {
     }
     const record = value as Record<string, unknown>
     return (
-      (record.provider === 'codex' || record.provider === 'claude') &&
+      isNativeAgentProvider(record.provider) &&
       typeof record.cwd === 'string' &&
       typeof record.text === 'string' &&
       typeof record.sentAt === 'string'
@@ -832,9 +860,37 @@ export class NativeAgentServiceImpl implements NativeAgentServer {
   }
 
   protected createAdapter(provider: NativeAgentProvider, record: SessionRecord): Adapter {
-    return provider === 'codex'
-      ? new CodexAcpAdapter(record, () => this.publish(record))
-      : new ClaudeNativeAdapter(record, () => this.publish(record))
+    if (provider === 'codex') {
+      return new CodexAcpAdapter(record, () => this.publish(record))
+    }
+    if (provider === 'claude') {
+      // #27724 checkpoint 3 migrates Claude to its installed ACP adapter;
+      // until then the direct SDK path keeps serving embedded Claude chat.
+      return new ClaudeNativeAdapter(record, () => this.publish(record))
+    }
+    const launch = this.resolveProviderLaunch(provider)
+    return new AcpAgentAdapter(launch, record, () => this.publish(record))
+  }
+
+  /**
+   * Resolves the exact launch configuration for a provider's locally
+   * detected or explicitly configured ACP entry point. Availability is
+   * never inferred from settings folders, and nothing is fetched or
+   * installed at launch time.
+   */
+  protected resolveProviderLaunch(provider: NativeAgentProvider): AcpAgentLaunchConfig {
+    const launch = this.detectProviderLaunch(provider)
+    if (!launch) {
+      const descriptor = getAcpProviderDescriptor(provider)
+      throw new Error(
+        `${descriptor.label} is not available for embedded chat. ${descriptor.installHint}`,
+      )
+    }
+    return launch
+  }
+
+  protected detectProviderLaunch(provider: NativeAgentProvider): DetectedAcpProviderLaunch | undefined {
+    return detectAcpProviderLaunch(provider, this.detectionContext())
   }
 
   protected requireSession(sessionId: string): SessionRecord {

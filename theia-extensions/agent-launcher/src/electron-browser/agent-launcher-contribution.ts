@@ -30,6 +30,7 @@ import { inject, injectable, postConstruct } from '@theia/core/shared/inversify'
 import { FileService } from '@theia/filesystem/lib/browser/file-service'
 import { TerminalService } from '@theia/terminal/lib/browser/base/terminal-service'
 import { TerminalWidget } from '@theia/terminal/lib/browser/base/terminal-widget'
+import { MessageService } from '@theia/core/lib/common/message-service'
 import { buildCodexTerminalArgs } from './codex-terminal-args'
 import { WorkspaceService } from '@theia/workspace/lib/browser'
 import {
@@ -41,7 +42,13 @@ import {
   AROMA_AGENT_INSTRUCTIONS_COPY_TO_WORKSPACE,
   AgentLauncherPreferences,
 } from '../common/agent-launcher-preferences'
-import { NativeAgentProvider } from '../common/native-agent-protocol'
+import {
+  NATIVE_AGENT_PROVIDER_IDS,
+  NATIVE_AGENT_PROVIDER_LABELS,
+  NativeAgentProvider,
+  NativeAgentProviderStatus,
+  NativeAgentService,
+} from '../common/native-agent-protocol'
 import type {
   McpKeepSetting,
   OpenCodeMcpConfigFormat,
@@ -330,7 +337,7 @@ function agentChatCommandId(agentId: string): string {
 }
 
 function supportsNativeChat(agentId: string): agentId is NativeAgentProvider {
-  return agentId === 'codex' || agentId === 'claude'
+  return (NATIVE_AGENT_PROVIDER_IDS as readonly string[]).includes(agentId)
 }
 
 function toSerializableLaunchConfig(launchConfig: RocrateMcpLaunchConfig): {
@@ -347,6 +354,8 @@ function toSerializableLaunchConfig(launchConfig: RocrateMcpLaunchConfig): {
 
 @injectable()
 export class AgentLauncherContribution implements MenuContribution, CommandContribution {
+  static readonly REFRESH_ACP_PROVIDERS_COMMAND_ID = 'agentLauncher.refreshAcpProviders'
+
   @inject(SelectionService) protected readonly selectionService: SelectionService
   @inject(WorkspaceService) protected readonly workspaceService: WorkspaceService
   @inject(FileService) protected readonly fileService: FileService
@@ -355,12 +364,20 @@ export class AgentLauncherContribution implements MenuContribution, CommandContr
   @inject(StorageService) protected readonly storageService: StorageService
   @inject(WidgetManager) protected readonly widgetManager: WidgetManager
   @inject(ApplicationShell) protected readonly shell: ApplicationShell
+  @inject(MessageService) protected readonly messageService: MessageService
+  @inject(NativeAgentService)
+  protected readonly nativeAgentService: NativeAgentService
   @inject(AgentLauncherPreferences)
   protected readonly preferences: AgentLauncherPreferences
   @inject('AgentInstructionService')
   protected readonly agentInstructionService: AgentInstructionPort
 
   protected homeDirPath: string | undefined
+  /**
+   * Embedded-chat availability per provider, resolved by the backend from the
+   * locally installed ACP entry points. Bundled Codex is always available.
+   */
+  protected readonly acpAvailability = new Map<NativeAgentProvider, boolean>()
 
   @postConstruct()
   protected init(): void {
@@ -369,7 +386,41 @@ export class AgentLauncherContribution implements MenuContribution, CommandContr
 
   protected async initializeAgentDetection(): Promise<void> {
     await this.loadHomeDirPath()
-    await this.detectAvailableAgents()
+    await Promise.all([
+      this.detectAvailableAgents(),
+      this.loadAcpAvailability(),
+    ])
+  }
+
+  /** Loads provider availability from backend detection. */
+  protected async loadAcpAvailability(): Promise<NativeAgentProviderStatus[]> {
+    try {
+      const statuses = await this.nativeAgentService.listAcpProviders()
+      this.updateAcpAvailability(statuses)
+      return statuses
+    } catch (error) {
+      console.warn('[agent-launcher] failed to load ACP provider availability', error)
+      return []
+    }
+  }
+
+  /** Re-runs backend detection; installing or removing an agent shows here. */
+  protected async refreshAcpAvailability(): Promise<NativeAgentProviderStatus[]> {
+    try {
+      const statuses = await this.nativeAgentService.refreshAcpProviders()
+      this.updateAcpAvailability(statuses)
+      return statuses
+    } catch (error) {
+      console.warn('[agent-launcher] failed to refresh ACP provider availability', error)
+      return []
+    }
+  }
+
+  protected updateAcpAvailability(statuses: NativeAgentProviderStatus[]): void {
+    this.acpAvailability.clear()
+    for (const status of statuses) {
+      this.acpAvailability.set(status.provider, status.available)
+    }
   }
 
   registerCommands(commands: CommandRegistry): void {
@@ -414,26 +465,59 @@ export class AgentLauncherContribution implements MenuContribution, CommandContr
 
       if (supportsNativeChat(spec.id)) {
         const nativeAgentId = spec.id
-        const chatCommand: Command = {
-          id: agentChatCommandId(nativeAgentId),
-          category: nls.localizeByDefault(CommonCommands.FILE_CATEGORY),
-          label: nls.localize('rockit/agentLauncher/chatInRockit', 'Chat in RocKIT'),
-        }
-        commands.registerCommand(
-          chatCommand,
-          {
-            execute: async (uri?: URI) => {
-              const targetUri = this.resolveAgentTargetUri(uri)
-              if (targetUri) {
-                await this.openNativeChatForUri(targetUri, nativeAgentId)
-              }
-            },
-            isEnabled: () => this.canOpenNativeChat(nativeAgentId),
-            isVisible: () => this.canOpenNativeChat(nativeAgentId),
-          },
-        )
+        this.registerNativeChatCommand(commands, nativeAgentId)
       }
     }
+    // Chat-only providers without a terminal command of their own.
+    for (const provider of NATIVE_AGENT_PROVIDER_IDS) {
+      if (!AGENT_SPECS.some((spec) => spec.id === provider)) {
+        this.registerNativeChatCommand(commands, provider)
+      }
+    }
+    commands.registerCommand(
+      {
+        id: AgentLauncherContribution.REFRESH_ACP_PROVIDERS_COMMAND_ID,
+        category: nls.localizeByDefault(CommonCommands.FILE_CATEGORY),
+        label: nls.localize(
+          'rockit/agentLauncher/refreshAgentAvailability',
+          'Refresh AI Agent Availability',
+        ),
+      },
+      {
+        execute: async () => {
+          const statuses = await this.refreshAcpAvailability()
+          const available = statuses.filter((status) => status.available)
+          this.messageService.info(
+            nls.localize(
+              'rockit/agentLauncher/agentAvailabilityRefreshed',
+              'AI agent availability refreshed: {0} available.',
+              available.length ? available.map((status) => status.label).join(', ') : 'none',
+            ),
+          )
+        },
+      },
+    )
+  }
+
+  protected registerNativeChatCommand(commands: CommandRegistry, provider: NativeAgentProvider): void {
+    const chatCommand: Command = {
+      id: agentChatCommandId(provider),
+      category: nls.localizeByDefault(CommonCommands.FILE_CATEGORY),
+      label: nls.localize('rockit/agentLauncher/chatInRockit', 'Chat in RocKIT'),
+    }
+    commands.registerCommand(
+      chatCommand,
+      {
+        execute: async (uri?: URI) => {
+          const targetUri = this.resolveAgentTargetUri(uri)
+          if (targetUri) {
+            await this.openNativeChatForUri(targetUri, provider)
+          }
+        },
+        isEnabled: () => this.canOpenNativeChat(provider),
+        isVisible: () => this.canOpenNativeChat(provider),
+      },
+    )
   }
 
   registerMenus(menus: MenuModelRegistry): void {
@@ -465,13 +549,41 @@ export class AgentLauncherContribution implements MenuContribution, CommandContr
         order: orderPrefix,
       })
     }
+    // Chat-only providers: registered for embedded chat without a terminal
+    // command of their own (DeepSeek Harness, ZCode, Pi Coding Agent).
+    const chatOnlyProviders = NATIVE_AGENT_PROVIDER_IDS.filter(
+      (provider) => !AGENT_SPECS.some((spec) => spec.id === provider),
+    )
+    for (const [offset, provider] of chatOnlyProviders.entries()) {
+      const orderPrefix = `a${String(AGENT_SPECS.length + offset).padStart(2, '0')}`
+      const agentMenuPath = [...RO_CRATE_AI_MENU_PATH, `edit_with_${provider}`]
+      menus.registerSubmenu(agentMenuPath, this.editWithAgentLabel(provider), {
+        sortString: orderPrefix,
+      })
+      menus.registerMenuAction(agentMenuPath, {
+        commandId: agentChatCommandId(provider),
+        label: nls.localize('rockit/agentLauncher/inRockit', 'In RocKIT'),
+        order: 'a',
+      })
+    }
+    menus.registerMenuAction(RO_CRATE_AI_MENU_PATH, {
+      commandId: AgentLauncherContribution.REFRESH_ACP_PROVIDERS_COMMAND_ID,
+      label: nls.localize(
+        'rockit/agentLauncher/refreshAgentAvailability',
+        'Refresh AI Agent Availability',
+      ),
+      order: 'z',
+    })
   }
 
   protected editWithAgentLabel(agentId: string): string {
+    const providerLabel = supportsNativeChat(agentId)
+      ? NATIVE_AGENT_PROVIDER_LABELS[agentId]
+      : undefined
     return nls.localize(
       'rockit/agentLauncher/editWithAgent',
       'Edit with {0}',
-      this.formatAgentName(agentId),
+      providerLabel ?? this.formatAgentName(agentId),
     )
   }
 
@@ -483,8 +595,18 @@ export class AgentLauncherContribution implements MenuContribution, CommandContr
   }
 
   protected canOpenNativeChat(agentId: NativeAgentProvider): boolean {
-    return this.workspaceService.tryGetRoots().length > 0 &&
-      (agentId === 'codex' || sharedAvailableAgents.has(agentId))
+    if (this.workspaceService.tryGetRoots().length === 0) {
+      return false
+    }
+    if (agentId === 'claude') {
+      // Transitional until #27724 checkpoint 3 moves Claude to its installed
+      // ACP adapter: embedded Claude still launches through the SDK path,
+      // whose availability follows the detected Claude CLI.
+      return sharedAvailableAgents.has(agentId)
+    }
+    // Every other provider's embedded chat requires the backend to have
+    // detected its usable local ACP entry point (bundled Codex always is).
+    return this.acpAvailability.get(agentId) === true
   }
 
   protected resolveAgentTargetUri(explicitUri?: URI): URI | undefined {
@@ -507,31 +629,49 @@ export class AgentLauncherContribution implements MenuContribution, CommandContr
   ): Promise<void> {
     const directoryUri = await this.resolveDirectoryUri(uri)
     const cwd = FileUri.fsPath(directoryUri)
-    // Embedded Codex sessions receive the MCP server through ACP session setup.
-    // Claude continues to use its existing user-level MCP configuration.
-    const mcpLaunch = agentId === 'codex'
-      ? await this.resolveRocrateMcpLaunchConfig()
-      : undefined
-    const mcpServer = mcpLaunch && {
-      name: 'rocrate',
-      command: mcpLaunch.command,
-      args: mcpLaunch.args,
-      env: mcpLaunch.env,
+    // ACP providers receive the RO-Crate MCP server through ACP session
+    // setup. Claude keeps its existing user-level MCP configuration until
+    // #27724 checkpoint 3 migrates it to the installed ACP adapter.
+    const usesAcpSessionSetup = agentId !== 'claude'
+    let mcpServer: { name: string; command: string; args: string[]; env: Record<string, string> } | undefined
+    if (usesAcpSessionSetup) {
+      try {
+        const mcpLaunch = await this.resolveRocrateMcpLaunchConfig()
+        mcpServer = {
+          name: 'rocrate',
+          command: mcpLaunch.command,
+          args: mcpLaunch.args,
+          env: mcpLaunch.env,
+        }
+      } catch (error) {
+        this.messageService.error(
+          error instanceof Error ? error.message : String(error),
+        )
+        return
+      }
     }
-    if (agentId !== 'codex' && !(await this.ensureAgentMcpConfigured(agentId, directoryUri))) {
+    if (!usesAcpSessionSetup && !(await this.ensureAgentMcpConfigured(agentId, directoryUri))) {
       return
     }
     if (this.shouldCopyAgentInstructions()) {
       await this.agentInstructionService.ensureAgentFiles(directoryUri, agentId)
     }
-    const widget = await this.widgetManager.getOrCreateWidget(NativeAgentChatWidget.ID, {
-      instanceId: `${NativeAgentChatWidget.ID}:${agentId}:${Date.now().toString(36)}`,
-      provider: agentId,
-      cwd,
-      mcpServer,
-    })
-    await this.shell.addWidget(widget, { area: 'right' })
-    await this.shell.activateWidget(widget.id)
+    try {
+      const widget = await this.widgetManager.getOrCreateWidget(NativeAgentChatWidget.ID, {
+        instanceId: `${NativeAgentChatWidget.ID}:${agentId}:${Date.now().toString(36)}`,
+        provider: agentId,
+        cwd,
+        mcpServer,
+      })
+      await this.shell.addWidget(widget, { area: 'right' })
+      await this.shell.activateWidget(widget.id)
+    } catch (error) {
+      // Startup failures (for example a provider that became unavailable)
+      // must stay actionable instead of disappearing into the console.
+      this.messageService.error(
+        error instanceof Error ? error.message : String(error),
+      )
+    }
   }
 
   protected async openAgentForUri(uri: URI, agentId: string): Promise<void> {

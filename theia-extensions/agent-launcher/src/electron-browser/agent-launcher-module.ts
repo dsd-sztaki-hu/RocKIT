@@ -37,6 +37,8 @@ export default new ContainerModule((bind) => {
       )
       return {
         onDidChangeSession: onDidChangeSessionEmitter.event,
+        listAcpProviders: () => proxy.listAcpProviders(),
+        refreshAcpProviders: () => proxy.refreshAcpProviders(),
         startSession: (input) => proxy.startSession(input),
         getSession: (sessionId) => proxy.getSession(sessionId),
         listChatSessions: (input) => proxy.listChatSessions(input),

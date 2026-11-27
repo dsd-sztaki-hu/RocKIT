@@ -10,9 +10,63 @@ export const NativeAgentService = Symbol('NativeAgentService')
 export const NativeAgentServer = Symbol('NativeAgentServer')
 export const NATIVE_AGENT_SERVICE_PATH = '/services/rockit-native-agent'
 
-export type NativeAgentProvider = 'codex' | 'claude'
+export type NativeAgentProvider =
+  | 'codex'
+  | 'claude'
+  | 'opencode'
+  | 'gemini'
+  | 'qwen'
+  | 'deepseek'
+  | 'zcode'
+  | 'pi'
+
+/** All provider IDs that can back an embedded chat (#27724). */
+export const NATIVE_AGENT_PROVIDER_IDS: readonly NativeAgentProvider[] = [
+  'codex',
+  'claude',
+  'opencode',
+  'gemini',
+  'qwen',
+  'deepseek',
+  'zcode',
+  'pi',
+]
+
+/** User-facing label per provider ID. */
+export const NATIVE_AGENT_PROVIDER_LABELS: Readonly<Record<NativeAgentProvider, string>> = {
+  codex: 'Codex',
+  claude: 'Claude',
+  opencode: 'OpenCode',
+  gemini: 'Gemini CLI',
+  qwen: 'Qwen Code',
+  deepseek: 'DeepSeek Harness',
+  zcode: 'ZCode',
+  pi: 'Pi Coding Agent',
+}
+
+export function isNativeAgentProvider(value: unknown): value is NativeAgentProvider {
+  return (
+    typeof value === 'string' &&
+    (NATIVE_AGENT_PROVIDER_IDS as readonly string[]).includes(value)
+  )
+}
+
 export type NativeAgentRole = 'user' | 'assistant' | 'system' | 'activity' | 'error'
 export type NativeAgentSessionStatus = 'starting' | 'ready' | 'running' | 'error' | 'closed'
+
+/**
+ * Embedded-chat availability of one provider, resolved from the locally
+ * installed ACP entry point. A settings folder or an installed underlying CLI
+ * never makes a provider available; only a usable local ACP entry point (or
+ * RocKIT's bundled Codex adapter) does.
+ */
+export interface NativeAgentProviderStatus {
+  provider: NativeAgentProvider
+  label: string
+  available: boolean
+  /** Detected entry point or the reason/install hint when unavailable. */
+  detail?: string
+}
 
 export interface NativeAgentMessage {
   id: string
@@ -99,6 +153,10 @@ export interface NativeAgentClient {
 
 export interface NativeAgentServer {
   setClient(client: NativeAgentClient | undefined): void
+  /** Current embedded-chat availability of every registered provider. */
+  listAcpProviders(): Promise<NativeAgentProviderStatus[]>
+  /** Re-runs detection and returns the refreshed availability. */
+  refreshAcpProviders(): Promise<NativeAgentProviderStatus[]>
   startSession(input: StartNativeAgentSessionInput): Promise<NativeAgentSession>
   getSession(sessionId: string): Promise<NativeAgentSession | undefined>
   listChatSessions(input?: { cwd?: string; provider?: NativeAgentProvider }): Promise<NativeChatSessionIndex[]>
@@ -113,6 +171,8 @@ export interface NativeAgentServer {
 
 export interface NativeAgentService {
   readonly onDidChangeSession: Event<NativeAgentSessionEvent>
+  listAcpProviders(): Promise<NativeAgentProviderStatus[]>
+  refreshAcpProviders(): Promise<NativeAgentProviderStatus[]>
   startSession(input: StartNativeAgentSessionInput): Promise<NativeAgentSession>
   getSession(sessionId: string): Promise<NativeAgentSession | undefined>
   listChatSessions(input?: { cwd?: string; provider?: NativeAgentProvider }): Promise<NativeChatSessionIndex[]>
