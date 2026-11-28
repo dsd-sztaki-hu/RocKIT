@@ -1237,3 +1237,65 @@ its `package-linux` log at `executeElectronAsar started` with no
 packaged-codex/packaged-desktop phase run — the packaging-side outcome is
 the supervisor thread's to read, and this round changed no packaging
 inputs.
+
+## Normal Linux package verification · 2026-11-28
+
+- **Source:** `27724-ACP-implementation` at `f4a9c53c`, Linux x64. The
+  `@electron/asar` safeguard script reported `ASAR safeguards already in
+  place` before packaging. The directory package was built with
+  `electron-builder --linux dir --publish never`, with `NODE_OPTIONS`
+  removed and without the earlier temporary ASAR injection. Builder exited
+  0. This verifies the repository's normal packaging dependency patch, not
+  an unpatched upstream `@electron/asar` install.
+- **Archive integrity:** `app.asar` has 1,122,437,461 bytes, 157,540 packed
+  entries, and 3,886 unpacked entries. Its physical size covers the highest
+  packed offset and the header; `package.json` extracts successfully.
+- **Packaged Codex:** the packaged executable, run as Node without
+  `CODEX_PATH` or a standalone `codex` command, negotiated ACP **v2** with
+  the bundled adapter and reached the sign-in state (exit 0).
+- **Packaged desktop:** in a fresh profile and a RO-Crate path containing
+  spaces, with no global Codex CLI, RocKIT opened the embedded Codex chat
+  and displayed **Sign in** (exit 0). This verifies packaged launch,
+  discovery, and the unauthenticated UI path; it does not claim an
+  authenticated model turn.
+- **Packaged history:** after that unauthenticated send, History listed one
+  saved Codex chat. Selecting it reopened the persisted authentication
+  message and **Sign in** action (exit 0). The prompt was not persisted as
+  a sent turn because authentication prevented dispatch. Closing the test
+  app left no packaged Electron or Codex ACP process visible in the process
+  table.
+- **Existing terminal path:** a disposable Codex CLI stub placed in the
+  test-only `/usr/bin` overlay was detected by the packaged app. After the
+  user-facing **Add Configuration** choice, **Open in Terminal** opened a
+  shell in the spaced RO-Crate path and invoked that stub with RocKIT's
+  session instructions (exit 0). No real Codex CLI or other provider's
+  terminal command was exercised by this check.
+- **Active-turn quit:** a test-only `opencode acp` entry point in that overlay
+  ran the repository's scripted ACP peer. The packaged OpenCode chat made a
+  v2 initialization attempt, negotiated v1 on a fresh connection, created
+  a session, and sent a prompt that the peer held running. Closing RocKIT
+  during that turn terminated the peer process (exit 0). This checks
+  packaged process cleanup with an active ACP turn; the peer is a protocol
+  fixture, not a hosted OpenCode model.
+- **Tests and review:** the latest agent-launcher suite passed **214/214**
+  on the recorded commit; the focused ASAR file passed **9/9**.
+  `yarn build:electron` exited 0 with the repository safeguard applied.
+  An independent review of `f4a9c53c` found no new concrete defect in the
+  five-anchor safeguard or sampled shared-client, registry, and Codex paths.
+
+The enabled-provider evidence elsewhere in this report remains scoped to
+the pinned Linux versions and local acceptance probes: Codex 2.12.1,
+Claude adapter 0.113.0, OpenCode 2.4.2, Gemini CLI 0.71.1, Qwen Code
+0.28.7, ZCode bridge 0.96.3 with the official 4.0.0 CLI, and Pi through
+the explicitly configured MCP-forwarding adapter. Stock Pi ACP stays
+unavailable because it does not forward the RO-Crate MCP server. DeepSeek
+remains disabled under the user's separate-work decision.
+
+**Remaining release evidence:** no Windows/macOS packaged run or hosted
+credential turn was available on this VM. The packaged desktop smoke above
+does not exercise a hosted authenticated turn or the other providers'
+**In terminal** commands. Those checkpoint-5 checks
+must be completed before claiming release verification across the plan's
+supported targets. The user will smoke test the branch on Windows and a
+colleague will smoke test it on macOS; this report claims Linux verification
+only until their results are available.
