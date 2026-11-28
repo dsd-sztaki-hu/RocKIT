@@ -9,6 +9,8 @@ const {
   PI_ADAPTER_ENV_VAR,
   detectAcpProviderLaunch,
   detectAcpProviderStatuses,
+  liveDetectionContext,
+  parsePathEntries,
 } = require('../lib/node/acp-provider-registry')
 const {
   NATIVE_AGENT_PROVIDER_IDS,
@@ -335,7 +337,7 @@ test('Pi resolves from the explicitly configured MCP-forwarding adapter', () => 
   const pi = statuses.find((status) => status.provider === 'pi')
   assert.equal(pi.available, true, 'the explicitly configured adapter is the accepted opt-in')
   assert.match(pi.detail, /configured entry point/)
-  assert.match(pi.detail, /verifies at connect time/)
+  assert.match(pi.detail, /discovered but unverified/, 'the scan does not claim verification')
 
   // The configured adapter still needs the Pi runtime companion.
   const noPi = detectAcpProviderLaunch(
@@ -389,6 +391,104 @@ test('the stock PATH-detected Pi adapter stays blocked without the configured op
   assert.equal(pi.available, false)
   assert.match(pi.detail, /embedded chat is disabled/)
   assert.match(pi.detail, /does not wire them to the Pi agent/)
+})
+
+test('a resolved Pi launch points the adapter at the exact resolved pi companion', () => {
+  const dir = '/opt/agents'
+  const piBin = path.join(dir, 'pi')
+
+  // PATH-detected launch (still acceptance-blocked, but the launch resolves
+  // with the deterministic companion environment).
+  const detected = detectAcpProviderLaunch(
+    'pi',
+    makeContext({
+      env: { PATH: `/usr/bin:${dir}` },
+      exists: (candidate) => candidate === path.join(dir, 'pi-acp') || candidate === piBin,
+    }),
+  )
+  assert.equal(detected.source, 'path')
+  assert.equal(detected.env.PI_ACP_PI_COMMAND, piBin, 'PI_ACP_PI_COMMAND names the resolved pi')
+  assert.match(detected.env.PATH, new RegExp(`^${dir.replace(/\//g, '\\/')}:`), 'exact dir prepended')
+
+  // Configured launch: same deterministic companion environment.
+  const adapterPath = '/opt/builds/pi-acp/dist/index.js'
+  const configured = detectAcpProviderLaunch(
+    'pi',
+    makeContext({
+      env: { PATH: `/usr/bin:${dir}`, [PI_ADAPTER_ENV_VAR]: adapterPath },
+      exists: (candidate) => candidate === adapterPath || candidate === piBin,
+    }),
+  )
+  assert.equal(configured.source, 'configured')
+  assert.equal(configured.env.PI_ACP_PI_COMMAND, piBin)
+  assert.match(configured.env.PATH, new RegExp(`^${dir.replace(/\//g, '\\/')}:`))
+
+  // Windows: the delimiter follows the platform, and the exact resolved
+  // directory is still prepended (the companion sits in a common bin dir).
+  // path.join keeps the registry's own join semantics on the test platform.
+  const windowsDir = 'C:\\Program Files\\nodejs'
+  const windowsBin = path.join(windowsDir, 'pi.exe')
+  const windowsDetected = detectAcpProviderLaunch(
+    'pi',
+    makeContext({
+      platform: 'win32',
+      env: { PATH: 'C:\\Windows\\System32', [PI_ADAPTER_ENV_VAR]: 'C:\\Agents\\pi-acp.cmd' },
+      exists: (candidate) => candidate === 'C:\\Agents\\pi-acp.cmd' || candidate === windowsBin,
+    }),
+  )
+  assert.equal(windowsDetected.env.PI_ACP_PI_COMMAND, windowsBin)
+  assert.equal(windowsDetected.env.PATH, `${windowsDir};C:\\Windows\\System32`)
+})
+
+test('quoted PATH entries are parsed, not treated as one literal entry', () => {
+  const spacedDir = '/opt/my agents/bin'
+  assert.deepEqual(parsePathEntries(`"${spacedDir}":/usr/bin`, 'linux'), [
+    spacedDir,
+    '/usr/bin',
+  ])
+  const context = makeContext({
+    env: { PATH: `"${spacedDir}":/usr/bin` },
+    exists: (candidate) => candidate === path.join(spacedDir, 'opencode'),
+  })
+  const launch = detectAcpProviderLaunch('opencode', context)
+  assert.equal(launch.command, path.join(spacedDir, 'opencode'), 'the quoted entry resolved')
+
+  // Single quotes and whitespace around entries are handled too.
+  const singleQuoted = makeContext({
+    env: { PATH: `  '${spacedDir}' : /usr/bin ` },
+    exists: (candidate) => candidate === path.join(spacedDir, 'opencode'),
+  })
+  assert.equal(detectAcpProviderLaunch('opencode', singleQuoted).command, path.join(spacedDir, 'opencode'))
+
+  // Windows: the semicolon delimiter with quoted entries.
+  assert.deepEqual(
+    parsePathEntries('"C:\\Program Files\\nodejs";C:\\bin', 'win32'),
+    ['C:\\Program Files\\nodejs', 'C:\\bin'],
+  )
+})
+
+test('the live existence check only accepts actual files', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rockit-detect-file-'))
+  try {
+    const executable = path.join(dir, 'opencode')
+    fs.writeFileSync(executable, '#!/bin/sh\nexit 0\n', { mode: 0o755 })
+    // A directory carrying the executable's name must not be chosen.
+    const impostorDir = path.join(dir, 'bin')
+    fs.mkdirSync(path.join(impostorDir, 'opencode'), { recursive: true })
+
+    const context = liveDetectionContext()
+    assert.equal(context.exists(executable), true, 'a real executable file passes')
+    assert.equal(context.exists(path.join(impostorDir, 'opencode')), false, 'a directory never passes')
+    assert.equal(context.exists(path.join(dir, 'missing')), false, 'a missing path never passes')
+
+    const launch = detectAcpProviderLaunch(
+      'opencode',
+      Object.assign(context, { env: { PATH: `${impostorDir}:${dir}` } }),
+    )
+    assert.equal(launch.command, executable, 'the actual file wins over the same-named directory')
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
 })
 
 test('acceptance-ready providers stay available when installed', () => {

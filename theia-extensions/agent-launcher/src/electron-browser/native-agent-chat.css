@@ -676,6 +676,16 @@
   font-weight: 600;
 }
 
+.native-agent-permission-description {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  opacity: 0.9;
+}
+
+.native-agent-signin-card {
+  border-color: color-mix(in srgb, var(--theia-editorWidget-border) 90%, transparent);
+}
+
 .native-agent-permission-options {
   display: flex;
   flex-wrap: wrap;

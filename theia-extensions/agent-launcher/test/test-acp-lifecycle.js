@@ -142,8 +142,11 @@ test('peer without systemPrompt: RocKIT context rides with the first prompt only
       const record = makeRecord(cwd)
       const adapter = new AcpAgentAdapter(mockLaunch(mode, logPath), record, () => {})
       await adapter.send('first question')
+      // One prompt per turn, like the chat service enforces: the next
+      // prompt waits for the first turn to complete.
+      await waitFor(() => record.session.status === 'ready', `${mode} first turn completion`)
       await adapter.send('second question')
-      await waitFor(() => record.session.status === 'ready', `${mode} turn completion`)
+      await waitFor(() => record.session.status === 'ready', `${mode} second turn completion`)
       await shutdown(adapter, logPath)
 
       const sessionNew = received(logPath, 'session/new')[0]
@@ -774,6 +777,43 @@ test('the synchronous shutdown kill reaches daemonized helpers', async () => {
       )
     } finally {
       adapter.disposeForShutdown()
+    }
+  })
+})
+
+test('closing a chat and quitting immediately still kills the daemonized helper', async () => {
+  await withTempLog(async (logPath, cwd) => {
+    const record = makeRecord(cwd)
+    const adapter = new AcpAgentAdapter(mockLaunch('daemonize', logPath), record, () => {})
+    try {
+      await adapter.send('hello')
+      await waitFor(() => record.session.status === 'ready', 'turn completion')
+      const daemon = await waitForReadyDaemon(logPath)
+      const mockPid = readLog(logPath).find((entry) => !entry.daemon).pid
+      assert.equal(isOwnedMarkerAlive(daemon.pid, daemon.marker), true)
+
+      // Graceful close: the root gets SIGTERM and exits, the helper is
+      // captured by identity, and the follow-up kill is only an unref'd
+      // timer away.
+      adapter.dispose()
+      await waitFor(() => isDead(mockPid), 'root exited after graceful close')
+
+      // The application quits before the 2s follow-up could run. The exit
+      // hook must still kill the retained helper: its root is gone, so it
+      // was reparented and no tree walk from the root could find it.
+      killAllJsonRpcProcessesForExit()
+
+      await waitFor(
+        () => !isOwnedMarkerAlive(daemon.pid, daemon.marker),
+        'retained helper killed by the exit sweep',
+        // The pre-fix behavior kept the helper alive until the unref'd 2s
+        // follow-up timer; this window stays well below it so the
+        // regression is caught deterministically.
+        1000,
+      )
+    } finally {
+      adapter.dispose()
+      killAllJsonRpcProcessesForExit()
     }
   })
 })

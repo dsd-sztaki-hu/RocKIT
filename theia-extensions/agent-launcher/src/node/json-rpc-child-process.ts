@@ -45,6 +45,40 @@ const WINDOWS_TREE_KILL_TIMEOUT_MS = 5000
 const liveProcesses = new Set<JsonRpcChildProcess>()
 let exitHookRegistered = false
 
+/**
+ * Detached descendants captured at graceful close, retained until verified
+ * gone. The close-time follow-up kill is an unref'd timer, which cannot run
+ * once the backend exits — so a chat closed right before app shutdown would
+ * leak exactly the helpers whose root already exited (they are reparented
+ * once the root dies, so no later tree walk can find them either). The exit
+ * hook sweeps this registry with identity-checked kills, closing that gap;
+ * entries are pruned as soon as a sweep observes the process gone.
+ */
+const trackedEscapedDescendants = new Set<OwnedProcessRef>()
+
+/** Starts retaining identity-checked detached descendants for the exit sweep. */
+function trackEscapedDescendants(refs: Iterable<OwnedProcessRef>): void {
+  for (const ref of refs) {
+    trackedEscapedDescendants.add(ref)
+  }
+}
+
+/** Removes registry entries whose process is verified gone. */
+function pruneGoneEscapedDescendants(): void {
+  for (const ref of [...trackedEscapedDescendants]) {
+    if (!isSameOwnedProcess(ref)) {
+      trackedEscapedDescendants.delete(ref)
+    }
+  }
+}
+
+/** Identity-checked kill of every still-tracked detached descendant. */
+function killTrackedEscapedDescendants(signal: NodeJS.Signals): void {
+  for (const ref of [...trackedEscapedDescendants]) {
+    killOwnedProcess(ref, signal)
+  }
+}
+
 /** Synchronously kills every live agent transport. Invoked on process exit. */
 export function killAllJsonRpcProcessesForExit(): void {
   for (const rpc of [...liveProcesses]) {
@@ -52,6 +86,11 @@ export function killAllJsonRpcProcessesForExit(): void {
       rpc.killTreeSync()
     } catch {}
   }
+  // Also the detached descendants of chats closed before shutdown: their
+  // transport already left `liveProcesses`, and their root may have exited
+  // already, so only the retained identities can still reach them.
+  killTrackedEscapedDescendants('SIGKILL')
+  pruneGoneEscapedDescendants()
 }
 
 function registerExitHook(): void {
@@ -346,7 +385,8 @@ export class JsonRpcChildProcess extends EventEmitter {
    * - Windows: `taskkill /T` walks the process tree by parentage; a detached
    *   process whose parent already exited is not reachable.
    * - A descendant spawned after the SIGTERM snapshot, or one that ignores
-   *   SIGTERM after its parent exited, can survive this path; the
+   *   SIGTERM after its parent exited, can survive this path; the retained
+   *   identities are re-killed by the process-exit sweep, and the
    *   synchronous shutdown kill (`killTreeSync`) is the harder bound.
    * - A force-quit of the RocKIT backend itself (SIGKILL) runs no user-space
    *   cleanup at all, so owned agent processes outlive it — identical to any
@@ -376,11 +416,15 @@ export class JsonRpcChildProcess extends EventEmitter {
     if (pid) {
       // Snapshot identities while the tree is alive: the root, and every
       // descendant that daemonized out of the process group (which a group
-      // signal can never reach).
+      // signal can never reach). The captured daemons are retained in the
+      // exit-sweep registry until verified gone, because this transport
+      // leaves `liveProcesses` here and the root may exit before the
+      // follow-up timer runs — after that, no tree walk can find them.
       const rootRef = trackOwnedProcess(pid)
       const escapedRefs = collectDescendantPids(pid)
         .map((descendant) => trackOwnedProcess(descendant))
         .filter((ref) => ref !== undefined)
+      trackEscapedDescendants(escapedRefs)
       signalProcessTree(pid, 'SIGTERM')
       setTimeout(() => {
         // Bound the graceful close: re-reach the whole tree while the root
@@ -392,6 +436,9 @@ export class JsonRpcChildProcess extends EventEmitter {
         for (const ref of escapedRefs) {
           killOwnedProcess(ref, 'SIGKILL')
         }
+        // Retain only what is still verifiably alive; the exit sweep covers
+        // a survivor (for example one that had not died yet when checked).
+        pruneGoneEscapedDescendants()
       }, 2000).unref()
       return
     }

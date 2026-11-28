@@ -73,7 +73,8 @@ export function codexAcpLaunchConfig(): AcpAgentLaunchConfig {
     args: [entryPoint],
     env,
     label: 'Codex ACP adapter',
-    loginInstructions: 'Sign in to Codex with `codex login` in a terminal.',
+    loginInstructions:
+      'Sign in from this chat: after a sign-in error, click "Sign in" and finish the ChatGPT sign-in page the bundled Codex adapter opens in your browser (no separate Codex CLI needed), or set OPENAI_API_KEY in the environment RocKIT inherits and reopen the chat.',
     // Explicit, not accidental: the bundled adapter is RocKIT's own launch
     // and intentionally starts in the `agent-full-access` mode (a value the
     // shared client's auto-approving-mode detection does not match), with
@@ -179,7 +180,25 @@ export class NativeAgentServiceImpl implements NativeAgentServer {
       providerSessionId: stored?.providerSessionId,
       mcpServer: input.mcpServer,
     }
-    record.adapter = this.createAdapter(input.provider, record)
+    if (stored) {
+      // A reopened chat stays readable even when its provider entry point
+      // is no longer installed: the transcript is history RocKIT already
+      // owns, so it opens read-only (sending explains what is missing)
+      // instead of refusing to show it. New chats keep the installed-only
+      // gate below.
+      try {
+        record.adapter = this.createAdapter(input.provider, record)
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error)
+        appendMessage(
+          session,
+          'system',
+          `${message}\n\nThe saved chat stays readable; install the entry point and reopen the chat to continue it.`,
+        )
+      }
+    } else {
+      record.adapter = this.createAdapter(input.provider, record)
+    }
     this.sessions.set(session.id, record)
     if (!stored) {
       appendMessage(
@@ -278,14 +297,38 @@ export class NativeAgentServiceImpl implements NativeAgentServer {
     if (record.session.status === 'running') {
       throw new Error('The native agent is still working on the previous message.')
     }
+    if (!record.adapter) {
+      // A read-only reopened chat (its provider entry point is not installed
+      // anymore): the transcript stays readable, and sending explains what
+      // is missing instead of failing silently.
+      const descriptor = getAcpProviderDescriptor(record.session.provider)
+      appendMessage(record.session, 'user', input.text)
+      const message = `${descriptor.label} is not available for embedded chat. ${descriptor.installHint}`
+      appendMessage(record.session, 'error', message)
+      record.session.lastError = message
+      record.session.status = 'error'
+      this.publish(record)
+      return this.clone(record.session)
+    }
     appendMessage(record.session, 'user', input.text)
     this.recordPrompt(record.session.provider, record.session.cwd, input.text)
     record.session.status = 'running'
     this.publish(record)
     try {
-      await record.adapter!.send(this.formatUserInput(input))
+      await record.adapter.send(this.formatUserInput(input))
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
+      if ((error as { userStopped?: boolean } | undefined)?.userStopped === true) {
+        // The user stopped the turn before the prompt was dispatched: a
+        // system note, not a failure. The session only returns to ready
+        // when no later send took over the turn in the meantime.
+        appendMessage(record.session, 'system', message)
+        if (!record.adapter?.isBusy?.()) {
+          record.session.status = 'ready'
+        }
+        this.publish(record)
+        return this.clone(record.session)
+      }
       // Adapter runtime failures already recorded themselves in the chat.
       const alreadyRecorded = (error as { alreadyRecorded?: boolean } | undefined)?.alreadyRecorded === true
       if (!alreadyRecorded) {
@@ -300,10 +343,39 @@ export class NativeAgentServiceImpl implements NativeAgentServer {
 
   async respondToPermission(
     sessionId: string,
+    requestId: string,
     optionId?: string,
   ): Promise<NativeAgentSession | undefined> {
     const record = this.requireSession(sessionId)
-    record.adapter?.respondToPermission?.(optionId)
+    record.adapter?.respondToPermission?.(requestId, optionId)
+    return this.clone(record.session)
+  }
+
+  async authenticate(sessionId: string): Promise<NativeAgentSession | undefined> {
+    const record = this.requireSession(sessionId)
+    if (!record.adapter?.authenticate) {
+      throw new Error(
+        `This chat does not support in-chat sign-in. ${NATIVE_AGENT_PROVIDER_LABELS[record.session.provider]} sign-in happens outside RocKIT.`,
+      )
+    }
+    try {
+      await record.adapter.authenticate()
+      // A successful sign-in resolves the credentials error that offered
+      // the action: the chat returns to ready for the retried prompt.
+      if (record.session.status === 'error') {
+        record.session.status = 'ready'
+        record.session.lastError = undefined
+      }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      const alreadyRecorded = (error as { alreadyRecorded?: boolean } | undefined)?.alreadyRecorded === true
+      if (!alreadyRecorded) {
+        appendMessage(record.session, 'error', message)
+      }
+      record.session.lastError = message
+      record.session.status = 'error'
+      this.publish(record)
+    }
     return this.clone(record.session)
   }
 

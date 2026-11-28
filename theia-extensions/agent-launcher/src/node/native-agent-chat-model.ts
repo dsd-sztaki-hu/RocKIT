@@ -32,12 +32,28 @@ export interface Adapter {
   /**
    * Requests turn cancellation. Resolves `true` when the turn is over (the
    * chat can accept a new prompt) and `false` when the peer is still working
-   * after the bounded acknowledgement wait.
+   * after the bounded acknowledgement wait. A stop that arrives while the
+   * prompt has not been dispatched yet prevents its dispatch.
    */
   cancel(): Promise<boolean>
   dispose(): void
-  /** Answers the session's pending permission request, if any. */
-  respondToPermission?(optionId?: string): void
+  /**
+   * Answers the session's pending permission request. The request id must
+   * match the pending request, so a stale click never answers a newer one.
+   */
+  respondToPermission?(requestId: string, optionId?: string): void
+  /**
+   * True while a turn is running or a prompt is between entry and dispatch.
+   * Lets the service keep the session's running status accurate when a
+   * stopped-during-startup send reports back while a later send already
+   * took over the turn.
+   */
+  isBusy?(): boolean
+  /**
+   * Runs the agent's standard ACP sign-in (`authenticate`), using only
+   * browser-driven agent-side methods; credentials never pass RocKIT.
+   */
+  authenticate?(): Promise<void>
   /**
    * Synchronous teardown for backend shutdown: hard-kills the owned process
    * tree without waiting for protocol close. Optional because not every

@@ -20,12 +20,34 @@
 //   v2-no-sysprompt    v2 peer without the systemPrompt capability
 //   v1-no-sysprompt    v1 peer without the systemPrompt capability
 //   reject-v2          rejects a v2 initialize with -32022, accepts v1
+//   reject-v2-internal rejects a v2 initialize with -32603 (not a version
+//                      rejection; must not trigger a v1 retry), accepts v1
+//   slow-init          v2 peer that answers initialize after 600ms (tests
+//                      stopping while setup is pending)
+//   slow-init-v1       v1-only peer with the same 600ms initialize delay
 //   hang-init          v2 peer that never answers initialize
 //   ignore-cancel      v2 peer that holds the turn and ignores session/cancel
-//   request-permission v2 peer that asks session/request_permission before
-//                      finishing the turn; completes after a selected option,
-//                      ends cancelled after a cancelled outcome
+//   request-permission v2 peer that asks session/request_permission (with
+//                      title/description/subject) before finishing the turn;
+//                      completes after a selected option, ends cancelled
+//                      after a cancelled outcome
+//   v1-request-permission v1 peer asking permission with the v1 toolCall
+//                      parameter; the prompt response arrives after the
+//                      permission outcome
+//   permission-wrong-session v2 peer asking permission for a different
+//                      sessionId (the client must reject it, never surface
+//                      or answer it); the turn then ends cancelled
+//   permission-cancel-request v2 peer that withdraws its permission request
+//                      with $/cancel_request and ends the turn cancelled
+//   permission-overlap v2 peer that replaces its permission request with a
+//                      second one carrying the same option ids (stale clicks
+//                      on the first card must never answer the second)
 //   auth-error         v2 peer whose prompt fails with an auth-required error
+//   auth-error-session-new v2 peer whose session/new fails with an
+//                      auth-required error
+//   auth-methods       v2 peer advertising authMethods and answering auth/login
+//   v1-auth-methods    v1 peer advertising authMethods and answering
+//                      authenticate
 //   daemonize          v2 peer that spawns a detached helper in its own
 //                      process group (like OpenCode's private server) on the
 //                      first prompt; logs the helper pid and marker
@@ -48,6 +70,9 @@
 //                      auto mode state and whose set_config_option fails
 //   v1-resume-yolo     v1 peer whose session/resume returns modes with
 //                      currentModeId "yolo" (v1 spec field); set_mode works
+//   v2-category-mode   v2 peer whose mode option uses the standardized
+//                      category "mode" with an arbitrary configId and
+//                      grouped option values
 //   trust-refused      v2 peer that logs Gemini-style untrusted-folder
 //                      stderr lines but otherwise behaves like v2
 //   trust-fatal        v2 peer that logs an untrusted-workspace stderr line
@@ -112,13 +137,20 @@ const V1_MODES = new Set([
   'v1-no-resume',
   'v1-no-sysprompt',
   'reject-v2',
+  'slow-init-v1',
   'v1-exit-during-turn',
   'v1-yolo-mode',
   'v1-resume-yolo',
   'v1-no-mcp',
   'v1-mcp',
+  'v1-request-permission',
+  'v1-auth-methods',
 ])
 const IS_V1_PEER = V1_MODES.has(mode)
+/** Modes whose initialize answer is delayed to test stops during setup. */
+const SLOW_INIT_MODES = new Set(['slow-init', 'slow-init-v1'])
+/** How long a slow-init peer delays its initialize answer. */
+const SLOW_INIT_DELAY_MS = 600
 
 function initializeResult() {
   if (IS_V1_PEER) {
@@ -140,12 +172,20 @@ function initializeResult() {
       agentCapabilities.mcpCapabilities =
         mode === 'v1-mcp' ? { http: true, sse: false } : { http: false, sse: false }
     }
-    return {
+    const result = {
       protocolVersion: 1,
       agentInfo: { name: 'mock-agent', version: '1.0.0' },
       agentCapabilities,
       authMethods: [],
     }
+    if (mode === 'v1-auth-methods') {
+      // v1 auth methods carry `id`; no `type` means an agent-side method.
+      result.authMethods = [
+        { id: 'chat-gpt', name: 'ChatGPT', description: 'Use ChatGPT to authenticate' },
+        { id: 'api-key', name: 'API Key' },
+      ]
+    }
+    return result
   }
   const session = { mcp: { stdio: {} }, resume: {} }
   if (mode === 'v2-no-mcp') {
@@ -154,12 +194,21 @@ function initializeResult() {
   if (mode !== 'v2-no-sysprompt') {
     session.systemPrompt = {}
   }
-  return {
+  const result = {
     protocolVersion: 2,
     info: { name: 'mock-agent', title: 'Mock Agent', version: '1.0.0' },
     capabilities: { session },
     authMethods: [],
   }
+  if (mode === 'auth-methods') {
+    // The bundled Codex adapter's shape: agent-side methods, one of which
+    // would route a credential through the client (and must be skipped).
+    result.authMethods = [
+      { methodId: 'api-key', type: 'agent', name: 'API Key' },
+      { methodId: 'chat-gpt', type: 'agent', name: 'ChatGPT' },
+    ]
+  }
+  return result
 }
 
 let sessionId = `mock-${process.pid}`
@@ -167,6 +216,7 @@ let cancelled = false
 let holding = false
 let pendingPromptId = null
 let permissionRequestId = null
+let permissionRequestCount = 0
 let daemonSpawned = false
 /** The session's permission-mode option state (mode modes). */
 let modeOptions = null
@@ -224,6 +274,31 @@ function sessionNewResult() {
         options: [
           { value: 'default', name: 'Manual', description: 'Always ask before making changes' },
           { value: 'auto', name: 'Auto' },
+        ],
+      },
+    ]
+    return { sessionId, configOptions: modeOptions }
+  }
+  if (mode === 'v2-category-mode') {
+    // The standardized v2 shape: category "mode" with an arbitrary configId
+    // and grouped option values (the manual choice sits inside a group).
+    modeOptions = [
+      {
+        configId: 'approval-policy',
+        name: 'Approval policy',
+        category: 'mode',
+        type: 'select',
+        currentValue: 'bypassPermissions',
+        options: [
+          {
+            groupId: 'permission-modes',
+            name: 'Permission modes',
+            options: [
+              { value: 'default', name: 'Manual', description: 'Always ask before making changes' },
+              { value: 'auto', name: 'Auto', description: 'Agent handles permission decisions' },
+            ],
+          },
+          { value: 'bypassPermissions', name: 'Bypass permissions' },
         ],
       },
     ]
@@ -307,33 +382,62 @@ function update(updateBody) {
   notify('session/update', { sessionId, update: updateBody })
 }
 
-function requestPermission() {
-  permissionRequestId = `perm-${process.pid}`
+/** The standard v2 permission request payload with real prompt context. */
+function v2PermissionParams() {
+  return {
+    sessionId,
+    title: 'Read crate-metadata.json',
+    description: 'The agent wants to read the crate metadata file before answering.',
+    subject: {
+      type: 'tool_call',
+      toolCall: { toolCallId: 'tp1', title: 'Read crate-metadata.json', kind: 'read' },
+    },
+    options: [
+      { optionId: 'once', kind: 'allow_once', name: 'Allow once' },
+      { optionId: 'always', kind: 'allow_always', name: 'Always allow' },
+      { optionId: 'reject', kind: 'reject_once', name: 'Reject' },
+    ],
+  }
+}
+
+function requestPermission(params) {
+  permissionRequestCount += 1
+  permissionRequestId = `perm-${process.pid}-${permissionRequestCount}`
   send({
     jsonrpc: '2.0',
     id: permissionRequestId,
     method: 'session/request_permission',
-    params: {
-      sessionId,
-      options: [
-        { optionId: 'once', kind: 'allow_once', name: 'Allow once' },
-        { optionId: 'always', kind: 'allow_always', name: 'Always allow' },
-        { optionId: 'reject', kind: 'reject_once', name: 'Reject' },
-      ],
-    },
+    params,
   })
 }
 
 function handleClientResponse(message) {
-  if (message.id === permissionRequestId) {
-    permissionRequestId = null
-    const outcome = message.result && message.result.outcome
-    if (outcome && outcome.outcome === 'selected' && outcome.optionId !== 'reject') {
-      finishTurn('end_turn')
-    } else {
-      finishTurn('cancelled')
-    }
+  if (message.id !== permissionRequestId) {
+    return
   }
+  permissionRequestId = null
+  if (message.error !== undefined) {
+    // The client rejected the request outright (for example a session-id
+    // mismatch): end the turn cancelled without an agent answer.
+    finishAfterPermission(false)
+    return
+  }
+  const outcome = message.result && message.result.outcome
+  const selected = Boolean(
+    outcome && outcome.outcome === 'selected' && outcome.optionId !== 'reject',
+  )
+  finishAfterPermission(selected)
+}
+
+function finishAfterPermission(selected) {
+  if (mode === 'v1-request-permission') {
+    if (selected) {
+      update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'lo' } })
+    }
+    reply(pendingPromptId, { stopReason: selected ? 'end_turn' : 'cancelled' })
+    return
+  }
+  finishTurn(selected ? 'end_turn' : 'cancelled')
 }
 
 function promptText(message) {
@@ -354,7 +458,53 @@ function runTurn(message) {
   if (mode === 'request-permission') {
     reply(message.id, { messageId: `msg-${message.id}` })
     update({ sessionUpdate: 'state_update', state: 'running' })
-    requestPermission()
+    requestPermission(v2PermissionParams())
+    return
+  }
+  if (mode === 'permission-overlap') {
+    reply(message.id, { messageId: `msg-${message.id}` })
+    update({ sessionUpdate: 'state_update', state: 'running' })
+    // Request A is replaced by request B (same option ids) shortly after:
+    // a click rendered from A's card must never answer B.
+    requestPermission(v2PermissionParams())
+    const firstRequestId = permissionRequestId
+    setTimeout(() => {
+      if (permissionRequestId === firstRequestId) {
+        requestPermission(v2PermissionParams())
+      }
+    }, 250)
+    return
+  }
+  if (mode === 'permission-wrong-session') {
+    reply(message.id, { messageId: `msg-${message.id}` })
+    update({ sessionUpdate: 'state_update', state: 'running' })
+    requestPermission({ ...v2PermissionParams(), sessionId: 'wrong-session-27724' })
+    return
+  }
+  if (mode === 'permission-cancel-request') {
+    reply(message.id, { messageId: `msg-${message.id}` })
+    update({ sessionUpdate: 'state_update', state: 'running' })
+    requestPermission(v2PermissionParams())
+    const withdrawnId = permissionRequestId
+    setTimeout(() => {
+      if (permissionRequestId !== withdrawnId) {
+        return
+      }
+      // The agent withdraws its own request per the negotiated spec, then
+      // ends the turn: the client must dismiss the card without answering.
+      notify('$/cancel_request', { requestId: withdrawnId })
+      permissionRequestId = null
+      finishTurn('cancelled')
+    }, 200)
+    return
+  }
+  if (mode === 'v1-request-permission') {
+    update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Hel' } })
+    requestPermission({
+      sessionId,
+      toolCall: { toolCallId: 'tp1', title: 'Reading crate', kind: 'read' },
+      options: v2PermissionParams().options,
+    })
     return
   }
   if (mode === 'auth-error') {
@@ -452,6 +602,16 @@ function handleMessage(message) {
         replyError(message.id, -32022, 'Unsupported protocol version')
         return
       }
+      if (mode === 'reject-v2-internal' && requested === 2) {
+        // An internal error is not a version negotiation result; the client
+        // must report it instead of retrying with a v1 connection.
+        replyError(message.id, -32603, 'internal error while initializing')
+        return
+      }
+      if (SLOW_INIT_MODES.has(mode)) {
+        setTimeout(() => reply(message.id, initializeResult()), SLOW_INIT_DELAY_MS)
+        return
+      }
       if (mode === 'trust-fatal') {
         // Gemini-style fatal trust refusal: report the untrusted workspace
         // on stderr, then die before answering.
@@ -476,11 +636,31 @@ function handleMessage(message) {
         replyError(message.id, -32603, 'session setup failed')
         return
       }
+      if (mode === 'auth-error-session-new') {
+        replyError(
+          message.id,
+          -32000,
+          'Authentication required. Run `opencode auth login` first.',
+          { errorName: 'auth_required' },
+        )
+        return
+      }
       if (message.params && typeof message.params.cwd === 'string') {
         sessionId = `mock-${process.pid}-${message.params.cwd.includes(' ') ? 'spaced' : 'plain'}`
       }
       reply(message.id, sessionNewResult())
       return
+    case 'auth/login':
+    case 'authenticate': {
+      // The standard ACP sign-in request: `auth/login` on v2,
+      // `authenticate` on v1.
+      if (mode !== 'auth-methods' && mode !== 'v1-auth-methods') {
+        replyError(message.id, -32601, 'Method not found')
+        return
+      }
+      reply(message.id, {})
+      return
+    }
     case 'session/set_config_option': {
       if (!Array.isArray(modeOptions)) {
         replyError(message.id, -32601, 'Method not found')

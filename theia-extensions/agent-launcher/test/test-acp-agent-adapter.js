@@ -359,6 +359,15 @@ test('v1 peer without resume capability falls back to a new session and transcri
     await adapter.send('hello again')
     assert.equal(received(logPath, 'session/resume').length, 0, 'resume is capability-gated in v1')
     assert.equal(received(logPath, 'session/new').length, 1)
+    // The fallback is visible: the user is told a new agent session is used.
+    assert.ok(
+      record.session.messages.some(
+        (message) =>
+          message.role === 'system' &&
+          /could not be resumed.*new agent session/.test(message.text),
+      ),
+      'the transcript fallback is announced in the chat',
+    )
     const prompt = received(logPath, 'session/prompt')[0]
     assert.match(prompt.params.prompt[0].text, /<restored_chat_transcript>/)
     assert.match(prompt.params.prompt[0].text, /Newest user message:\nhello again/)
@@ -407,7 +416,11 @@ test('permission round trip through a real subprocess', async () => {
       permission.options.map((option) => option.name),
       ['Allow once', 'Always allow', 'Reject'],
     )
-    adapter.respondToPermission('once')
+    // The standard v2 prompt context reaches the card as safe text.
+    assert.equal(permission.title, 'Read crate-metadata.json')
+    assert.match(permission.description ?? '', /read the crate metadata file/)
+    assert.match(permission.description ?? '', /Tool call: Read crate-metadata\.json/)
+    adapter.respondToPermission(permission.requestId, 'once')
     await waitFor(() => record.session.status === 'ready', 'turn completion after approval')
     assert.equal(record.session.pendingPermission, undefined)
     const assistant = record.session.messages.find((message) => message.role === 'assistant')
@@ -425,9 +438,145 @@ test('declining the permission cancels the turn without an error', async () => {
       () => record.session.pendingPermission !== undefined,
       'permission request surfaced',
     )
-    adapter.respondToPermission()
+    adapter.respondToPermission(record.session.pendingPermission.requestId)
     await waitFor(() => record.session.status === 'ready', 'turn cancelled')
     assert.equal(errorMessages(record).length, 0)
+    await shutdown(adapter, logPath)
+  })
+})
+
+test('v1 permission requests surface the toolCall action context', async () => {
+  await withTempLog(async (logPath, cwd) => {
+    const record = makeRecord(cwd)
+    const adapter = new AcpAgentAdapter(mockLaunch('v1-request-permission', logPath), record, () => {})
+    const sent = adapter.send('hello')
+    await waitFor(
+      () => record.session.pendingPermission !== undefined,
+      'v1 permission request surfaced',
+    )
+    const permission = record.session.pendingPermission
+    assert.match(permission.title, /Reading crate|requests permission/)
+    assert.match(permission.description ?? '', /Tool call: Reading crate/)
+    adapter.respondToPermission(permission.requestId, 'once')
+    await sent
+    assert.equal(record.session.status, 'ready')
+    const assistant = record.session.messages.find((message) => message.role === 'assistant')
+    assert.equal(assistant.text, 'Hello')
+    await shutdown(adapter, logPath)
+  })
+})
+
+test('a permission request for another session is rejected, never surfaced', async () => {
+  await withTempLog(async (logPath, cwd) => {
+    const record = makeRecord(cwd)
+    const adapter = new AcpAgentAdapter(mockLaunch('permission-wrong-session', logPath), record, () => {})
+    await adapter.send('hello')
+    // The turn ends cancelled after the client rejected the request.
+    await waitFor(() => record.session.status === 'ready', 'turn ended after rejection')
+    assert.equal(record.session.pendingPermission, undefined, 'no card was surfaced')
+    assert.equal(
+      record.session.messages.some((message) => message.role === 'activity' && /Permission requested/.test(message.text)),
+      false,
+      'no permission activity was recorded',
+    )
+    // The rejection itself is on the wire: an error response for the
+    // permission request id.
+    const responses = readLog(logPath)
+      .map((entry) => entry.message)
+      .filter((message) => message.id && String(message.id).startsWith('perm-'))
+    assert.equal(responses.length, 1)
+    assert.ok(responses[0].error, 'the mismatched request was rejected with an error')
+    await shutdown(adapter, logPath)
+  })
+})
+
+test('the agent withdrawing its permission request dismisses the card unanswered', async () => {
+  await withTempLog(async (logPath, cwd) => {
+    const record = makeRecord(cwd)
+    const adapter = new AcpAgentAdapter(mockLaunch('permission-cancel-request', logPath), record, () => {})
+    await adapter.send('hello')
+    await waitFor(
+      () => record.session.pendingPermission !== undefined,
+      'permission request surfaced',
+    )
+    const requestId = record.session.pendingPermission.requestId
+    await waitFor(() => record.session.status === 'ready', 'turn ended after withdrawal')
+    assert.equal(record.session.pendingPermission, undefined, 'the card was dismissed')
+    // No answer was sent for the withdrawn request: the log holds the
+    // request but no client response carrying its id.
+    const answered = readLog(logPath)
+      .map((entry) => entry.message)
+      .filter((message) => message.id === requestId && (message.result !== undefined || message.error !== undefined))
+    assert.equal(answered.length, 0, 'the withdrawn request was never answered')
+    await shutdown(adapter, logPath)
+  })
+})
+
+test('a stale permission click never answers the newer request', async () => {
+  await withTempLog(async (logPath, cwd) => {
+    const record = makeRecord(cwd)
+    const adapter = new AcpAgentAdapter(mockLaunch('permission-overlap', logPath), record, () => {})
+    await adapter.send('hello')
+    // Request A appears, then the agent replaces it with request B that
+    // offers the very same option ids.
+    await waitFor(
+      () => record.session.pendingPermission !== undefined,
+      'first permission request surfaced',
+    )
+    const staleRequestId = record.session.pendingPermission.requestId
+    await waitFor(
+      () => record.session.pendingPermission !== undefined && record.session.pendingPermission.requestId !== staleRequestId,
+      'replacement permission request surfaced',
+    )
+    const current = record.session.pendingPermission
+    assert.deepEqual(
+      current.options.map((option) => option.optionId),
+      ['once', 'always', 'reject'],
+      'the replacement offers the same option ids',
+    )
+
+    // A click rendered from the stale card (same option id) must be ignored.
+    adapter.respondToPermission(staleRequestId, 'once')
+    await sleep(150)
+    assert.equal(record.session.status, 'running', 'the current request was not consumed')
+    const staleAnswers = readLog(logPath)
+      .map((entry) => entry.message)
+      .filter((message) => message.id === current.requestId && message.result !== undefined)
+    assert.equal(staleAnswers.length, 0, 'no answer was sent for the current request yet')
+
+    // Answering the current request by its own id completes the turn.
+    adapter.respondToPermission(current.requestId, 'once')
+    await waitFor(() => record.session.status === 'ready', 'turn completion after the real click')
+    const finalAnswer = readLog(logPath)
+      .map((entry) => entry.message)
+      .find((message) => message.id === current.requestId && message.result !== undefined)
+    assert.equal(finalAnswer.result.outcome.optionId, 'once')
+    await shutdown(adapter, logPath)
+  })
+})
+
+test('stopping the turn declines the pending permission request', async () => {
+  await withTempLog(async (logPath, cwd) => {
+    const record = makeRecord(cwd)
+    const adapter = new AcpAgentAdapter(mockLaunch('request-permission', logPath), record, () => {})
+    await adapter.send('hello')
+    await waitFor(
+      () => record.session.pendingPermission !== undefined,
+      'permission request surfaced',
+    )
+    const requestId = record.session.pendingPermission.requestId
+    // The user stops the turn: the request cannot outlive it.
+    const cancelWait = adapter.cancel()
+    // The mock ends the turn once the decline arrives (the permission
+    // response resolves the held turn).
+    await cancelWait
+    await waitFor(() => record.session.status === 'ready', 'turn stopped')
+    assert.equal(record.session.pendingPermission, undefined, 'the card is gone')
+    const decline = readLog(logPath)
+      .map((entry) => entry.message)
+      .find((message) => message.id === requestId && message.result !== undefined)
+    assert.ok(decline, 'the pending request was declined on the wire')
+    assert.equal(decline.result.outcome.outcome, 'cancelled')
     await shutdown(adapter, logPath)
   })
 })
@@ -444,6 +593,177 @@ test('authentication failures append the provider sign-in instructions', async (
     )
     await assert.rejects(adapter.send('hello'), (error) => {
       assert.match(error.message, /Authentication required/)
+      assert.match(error.message, /opencode auth login/)
+      return true
+    })
+    await shutdown(adapter, logPath)
+  })
+})
+
+test('session setup failures keep the auth signal and sign-in instructions', async () => {
+  await withTempLog(async (logPath, cwd) => {
+    const record = makeRecord(cwd)
+    const adapter = new AcpAgentAdapter(
+      mockLaunch('auth-error-session-new', logPath, {
+        loginInstructions: 'Sign in to OpenCode with `opencode auth login` in a terminal.',
+      }),
+      record,
+      () => {},
+    )
+    await assert.rejects(adapter.send('hello'), (error) => {
+      assert.match(error.message, /Authentication required/)
+      assert.match(error.message, /opencode auth login/)
+      return true
+    })
+    assert.equal(received(logPath, 'session/new').length, 1)
+    await shutdown(adapter, logPath)
+  })
+})
+
+test('stop while initialize is pending prevents the prompt dispatch and leaves retry usable (v2)', async () => {
+  await withTempLog(async (logPath, cwd) => {
+    const record = makeRecord(cwd)
+    const adapter = new AcpAgentAdapter(mockLaunch('slow-init', logPath), record, () => {})
+    const sent = adapter.send('hello')
+    // Stop while the slow initialize is still pending.
+    await waitFor(() => received(logPath, 'initialize').length === 1, 'initialize sent')
+    const turnEnded = await adapter.cancel()
+    assert.equal(turnEnded, true)
+    await assert.rejects(sent, (error) => {
+      assert.match(error.message, /was not sent/)
+      assert.equal(error.userStopped, true)
+      return true
+    })
+    // The original prompt never reached the agent.
+    assert.equal(received(logPath, 'session/prompt').length, 0, 'no prompt was dispatched')
+
+    // The connection finished negotiating and stays usable: retry works.
+    await adapter.send('hello again')
+    await waitFor(() => record.session.status === 'ready', 'retry turn completion')
+    assert.equal(received(logPath, 'session/prompt').length, 1, 'exactly the retried prompt')
+    await shutdown(adapter, logPath)
+  })
+})
+
+test('stop while initialize is pending prevents the prompt dispatch (v1 peer)', async () => {
+  await withTempLog(async (logPath, cwd) => {
+    const record = makeRecord(cwd)
+    const adapter = new AcpAgentAdapter(mockLaunch('slow-init-v1', logPath), record, () => {})
+    const sent = adapter.send('hello')
+    await waitFor(() => received(logPath, 'initialize').length >= 1, 'initialize sent')
+    const turnEnded = await adapter.cancel()
+    assert.equal(turnEnded, true)
+    await assert.rejects(sent, /was not sent/)
+    assert.equal(received(logPath, 'session/prompt').length, 0, 'no prompt was dispatched')
+    assert.equal(adapter.negotiatedVersion, 1)
+    // Retry on the negotiated v1 connection works.
+    await adapter.send('hello again')
+    assert.equal(received(logPath, 'session/prompt').length, 1)
+    await shutdown(adapter, logPath)
+  })
+})
+
+test('a send after a stop during setup waits for the in-flight setup instead of bypassing it', async () => {
+  await withTempLog(async (logPath, cwd) => {
+    const record = makeRecord(cwd)
+    const adapter = new AcpAgentAdapter(mockLaunch('slow-init', logPath), record, () => {})
+    const first = adapter.send('hello')
+    await waitFor(() => received(logPath, 'initialize').length === 1, 'initialize sent')
+    // Stop, then immediately send again — while the same setup is pending.
+    await adapter.cancel()
+    const second = adapter.send('hello again')
+    await assert.rejects(first, /was not sent/)
+    await second
+    await waitFor(() => record.session.status === 'ready', 'second turn completion')
+    // Only the second prompt was dispatched, exactly once, after setup.
+    const prompts = received(logPath, 'session/prompt')
+    assert.equal(prompts.length, 1)
+    assert.match(
+      prompts[0].params.prompt.map((block) => block.text ?? '').join(''),
+      /hello again/,
+    )
+    assert.equal(record.session.status, 'ready')
+    await shutdown(adapter, logPath)
+  })
+})
+
+test('internal v2 initialize errors are reported, not retried over v1', async () => {
+  await withTempLog(async (logPath, cwd) => {
+    const record = makeRecord(cwd)
+    const adapter = new AcpAgentAdapter(mockLaunch('reject-v2-internal', logPath), record, () => {})
+    await assert.rejects(adapter.send('hello'), /rejected the ACP v2 handshake: internal error/)
+    // No v1 connection was opened for a non-version failure.
+    assert.equal(received(logPath, 'initialize').length, 1, 'no v1 retry happened')
+    await shutdown(adapter, logPath)
+  })
+})
+
+test('v2 mode option with category, arbitrary configId, and grouped values is switched to manual', async () => {
+  await withTempLog(async (logPath, cwd) => {
+    const record = makeRecord(cwd)
+    const adapter = new AcpAgentAdapter(mockLaunch('v2-category-mode', logPath), record, () => {})
+    await adapter.send('hello')
+    await waitFor(() => record.session.status === 'ready', 'turn completion after mode switch')
+    const switchRequest = received(logPath, 'session/set_config_option')[0]
+    assert.deepEqual(switchRequest.params, {
+      sessionId: record.providerSessionId,
+      configId: 'approval-policy',
+      value: 'default',
+      type: 'id',
+    })
+    const activity = record.session.messages.find(
+      (message) => message.role === 'activity' && /approval mode set to default/.test(message.text),
+    )
+    assert.ok(activity, 'the manual switch was reported in the chat')
+    await shutdown(adapter, logPath)
+  })
+})
+
+test('in-chat sign-in uses the advertised browser-driven method (v2 auth/login)', async () => {
+  await withTempLog(async (logPath, cwd) => {
+    const record = makeRecord(cwd)
+    const adapter = new AcpAgentAdapter(mockLaunch('auth-methods', logPath), record, () => {})
+    await adapter.authenticate()
+    const login = received(logPath, 'auth/login')
+    assert.equal(login.length, 1)
+    // The API-key method (a credential routed through the client) is never
+    // chosen; the browser-driven ChatGPT method is.
+    assert.equal(login[0].params.methodId, 'chat-gpt')
+    assert.equal(
+      record.session.messages.some(
+        (message) => message.role === 'system' && /Signed in to mock ACP agent/.test(message.text),
+      ),
+      true,
+    )
+    await shutdown(adapter, logPath)
+  })
+})
+
+test('in-chat sign-in uses the v1 authenticate request', async () => {
+  await withTempLog(async (logPath, cwd) => {
+    const record = makeRecord(cwd)
+    const adapter = new AcpAgentAdapter(mockLaunch('v1-auth-methods', logPath), record, () => {})
+    await adapter.authenticate()
+    assert.equal(adapter.negotiatedVersion, 1)
+    const login = received(logPath, 'authenticate')
+    assert.equal(login.length, 1)
+    assert.equal(login[0].params.methodId, 'chat-gpt')
+    await shutdown(adapter, logPath)
+  })
+})
+
+test('peers without sign-in methods fail with the provider instructions', async () => {
+  await withTempLog(async (logPath, cwd) => {
+    const record = makeRecord(cwd)
+    const adapter = new AcpAgentAdapter(
+      mockLaunch('v2', logPath, {
+        loginInstructions: 'Sign in with `opencode auth login`.',
+      }),
+      record,
+      () => {},
+    )
+    await assert.rejects(adapter.authenticate(), (error) => {
+      assert.match(error.message, /no in-chat sign-in method/)
       assert.match(error.message, /opencode auth login/)
       return true
     })

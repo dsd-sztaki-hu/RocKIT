@@ -28,6 +28,7 @@ function fakeAdapter(behavior = {}) {
     disposed: false,
     shutdownDisposed: false,
     permissionAnswers: [],
+    authenticated: 0,
     async send(text) {
       this.sentTexts.push(text)
     },
@@ -40,8 +41,14 @@ function fakeAdapter(behavior = {}) {
     disposeForShutdown() {
       this.shutdownDisposed = true
     },
-    respondToPermission(optionId) {
-      this.permissionAnswers.push(optionId)
+    respondToPermission(requestId, optionId) {
+      this.permissionAnswers.push({ requestId, optionId })
+    },
+    async authenticate() {
+      this.authenticated += 1
+    },
+    isBusy() {
+      return false
     },
   }
 }
@@ -91,20 +98,100 @@ test('sendMessage stores the visible user text and passes the formatted text on'
   })
 })
 
-test('respondToPermission answers the adapter and declines on omission', async () => {
+test('respondToPermission answers the adapter by request id and declines on omission', async () => {
   await withService(async (service) => {
     const session = await service.startSession({ provider: 'codex', cwd: '/tmp/crate' })
     const adapter = fakeAdapter()
     service.sessions.get(session.id).adapter = adapter
 
-    const answered = await service.respondToPermission(session.id, 'once')
+    const answered = await service.respondToPermission(session.id, 'perm-1', 'once')
     assert.equal(answered.id, session.id)
-    const declined = await service.respondToPermission(session.id)
+    const declined = await service.respondToPermission(session.id, 'perm-1')
     assert.equal(declined.id, session.id)
-    assert.deepEqual(adapter.permissionAnswers, ['once', undefined], 'an omitted option declines')
+    const stale = await service.respondToPermission(session.id, 'perm-stale', 'once')
+    assert.equal(stale.id, session.id)
+    assert.deepEqual(
+      adapter.permissionAnswers,
+      [
+        { requestId: 'perm-1', optionId: 'once' },
+        { requestId: 'perm-1', optionId: undefined },
+        { requestId: 'perm-stale', optionId: 'once' },
+      ],
+      'every click reaches the adapter; the adapter itself enforces id match',
+    )
 
     await assert.rejects(
-      service.respondToPermission('missing-session', 'once'),
+      service.respondToPermission('missing-session', 'perm-1', 'once'),
+      /Unknown native agent session/,
+    )
+  })
+})
+
+test('a prompt stopped during startup is a system note, not an error, and stays retryable', async () => {
+  await withService(async (service) => {
+    const session = await service.startSession({ provider: 'codex', cwd: '/tmp/crate' })
+    const stoppedError = new Error(
+      'The prompt was not sent: the turn was stopped while the Codex ACP adapter was starting.',
+    )
+    stoppedError.userStopped = true
+    const adapter = fakeAdapter()
+    const record = service.sessions.get(session.id)
+    let calls = 0
+    adapter.send = async (text) => {
+      calls += 1
+      if (calls === 1) {
+        throw stoppedError
+      }
+      adapter.sentTexts.push(text)
+      // A real adapter completes the turn and publishes the ready status.
+      record.session.status = 'ready'
+    }
+    service.sessions.get(session.id).adapter = adapter
+
+    const result = await service.sendMessage({ sessionId: session.id, text: 'hello' })
+    assert.equal(result.status, 'ready', 'the session stays ready for the retry')
+    assert.equal(result.lastError, undefined, 'no error is recorded')
+    assert.ok(
+      result.messages.some(
+        (message) => message.role === 'system' && /was not sent/.test(message.text),
+      ),
+      'the stop is visible as a system note',
+    )
+    assert.equal(
+      result.messages.some((message) => message.role === 'error'),
+      false,
+    )
+
+    // The retry goes through and works.
+    const retry = await service.sendMessage({ sessionId: session.id, text: 'hello again' })
+    assert.equal(retry.status, 'ready')
+    assert.deepEqual(adapter.sentTexts, ['hello again'])
+  })
+})
+
+test('authenticate runs the adapter sign-in and reports failures in the chat', async () => {
+  await withService(async (service) => {
+    const session = await service.startSession({ provider: 'codex', cwd: '/tmp/crate' })
+    const adapter = fakeAdapter()
+    service.sessions.get(session.id).adapter = adapter
+    const result = await service.authenticate(session.id)
+    assert.equal(adapter.authenticated, 1)
+    assert.equal(result.id, session.id)
+    assert.equal(result.status, 'ready', 'a successful sign-in leaves the session ready')
+
+    const failing = fakeAdapter({
+      // authenticate throws
+    })
+    failing.authenticate = async () => {
+      throw new Error('Authentication required. Run `opencode auth login` first.')
+    }
+    service.sessions.get(session.id).adapter = failing
+    const failed = await service.authenticate(session.id)
+    assert.equal(failed.status, 'error')
+    assert.match(failed.lastError, /Authentication required/)
+
+    await assert.rejects(
+      service.authenticate('missing-session'),
       /Unknown native agent session/,
     )
   })
@@ -226,7 +313,7 @@ test('a configured Pi adapter is the accepted opt-in and arms the runtime MCP ch
       const pi = statuses.find((status) => status.provider === 'pi')
       assert.equal(pi.available, true)
       assert.match(pi.detail, /configured entry point/)
-      assert.match(pi.detail, /verifies at connect time/)
+      assert.match(pi.detail, /discovered but unverified/)
     })
   } finally {
     process.env.PATH = previousPath
@@ -344,8 +431,7 @@ test('starting a chat with a locally detected provider uses the detected entry p
   }
 })
 
-test('resuming stays scoped to the stored provider and crate', async () => {
-  await withService(async (service) => {
+test('resuming stays scoped to the stored provider and crate', async () => {  await withService(async (service) => {
     const stored = {
       id: 'session-codex-legacy',
       provider: 'codex',
@@ -465,5 +551,69 @@ test('stored chats keep working for new and legacy provider IDs', async () => {
     service.recordPrompt('opencode', '/tmp/crate', 'new provider prompt')
     const history = await service.listPromptHistory({ cwd: '/tmp/crate', provider: 'opencode' })
     assert.deepEqual(history.map((entry) => entry.text), ['new provider prompt'])
+  })
+})
+
+test('a stored chat stays readable when its provider entry point is gone', async () => {
+  await withService(async (service) => {
+    const stored = {
+      id: 'session-claude-readonly',
+      provider: 'claude',
+      cwd: '/tmp/crate',
+      title: 'Old Claude chat',
+      preview: 'old answer',
+      createdAt: '2026-01-01T00:00:00.000Z',
+      updatedAt: '2026-01-01T00:00:01.000Z',
+      messageCount: 2,
+      messages: [
+        { id: 'm1', role: 'user', text: 'old question', createdAt: '2026-01-01T00:00:00.000Z' },
+        { id: 'm2', role: 'assistant', text: 'old answer', createdAt: '2026-01-01T00:00:01.000Z' },
+      ],
+    }
+    fs.mkdirSync(service.sessionsRoot, { recursive: true })
+    fs.writeFileSync(
+      path.join(service.sessionsRoot, `${stored.id}.json`),
+      JSON.stringify(stored),
+    )
+    fs.writeFileSync(
+      path.join(service.historyRoot, 'sessions-index.json'),
+      JSON.stringify([stored]),
+    )
+
+    // No claude-agent-acp on PATH: the chat still opens, read-only.
+    const previousPath = process.env.PATH
+    process.env.PATH = '/usr/bin'
+    let resumed
+    try {
+      resumed = await service.startSession({
+        provider: 'claude',
+        cwd: '/tmp/crate',
+        resumeSessionId: stored.id,
+      })
+    } finally {
+      process.env.PATH = previousPath
+    }
+    assert.equal(resumed.id, stored.id)
+    assert.equal(resumed.messages.length, 3, 'transcript plus the read-only note')
+    assert.ok(
+      resumed.messages.some(
+        (message) =>
+          message.role === 'system' && /not available for embedded chat/.test(message.text),
+      ),
+      'the chat explains why it is read-only',
+    )
+    const record = service.sessions.get(resumed.id)
+    assert.equal(record.adapter, undefined, 'no adapter is created for a read-only chat')
+
+    // Sending explains what is missing instead of failing silently.
+    const afterSend = await service.sendMessage({ sessionId: resumed.id, text: 'hello' })
+    assert.equal(afterSend.status, 'error')
+    assert.match(afterSend.lastError, /Claude is not available for embedded chat\..*claude-agent-acp/)
+
+    // New chats for the missing provider keep failing at the gate.
+    await assert.rejects(
+      service.startSession({ provider: 'claude', cwd: '/tmp/crate' }),
+      /Claude is not available for embedded chat\./,
+    )
   })
 })

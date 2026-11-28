@@ -9,6 +9,7 @@ import type {
   NativeAgentMcpServer,
   NativeAgentPermissionOption,
 } from '../common/native-agent-protocol'
+import { looksLikeNativeAuthFailure } from '../common/native-agent-protocol'
 import { JsonRpcChildProcess, JsonRpcMessage, JsonRpcResponseError } from './json-rpc-child-process'
 import {
   Adapter,
@@ -112,6 +113,12 @@ const ACP_CANCEL_ACK_TIMEOUT_MS = 5000
 const ACP_INITIALIZE_TIMEOUT_MS = 30000
 /** How long session setup may stay unanswered. */
 const ACP_SESSION_SETUP_TIMEOUT_MS = 60000
+/**
+ * How long the standard ACP sign-in request may stay unanswered. Browser
+ * flows take minutes, so the bound is generous; it only exists so a
+ * forgotten sign-in page cannot hang the chat forever.
+ */
+const ACP_AUTHENTICATE_TIMEOUT_MS = 10 * 60 * 1000
 /** Fallback key for v1 message chunks that carry no `messageId`. */
 const UNKEYED_MESSAGE_KEY = 'unkeyed'
 
@@ -136,15 +143,38 @@ function recordedError(message: string): Error {
   return error
 }
 
-const AUTH_ERROR_PATTERN =
-  /(auth|login|log in|sign in|credential|api[_ ]?key|unauthorized|forbidden|401|403)/i
+/**
+ * An error reporting that the user stopped the turn before the prompt was
+ * dispatched. The service records it as a system note (not a failure) and
+ * keeps the session usable for the next prompt.
+ */
+function userStoppedError(message: string): Error {
+  const error = new Error(message)
+  ;(error as Error & { userStopped?: boolean }).userStopped = true
+  return error
+}
 
 /** True when an error text (or negotiated error name) is about credentials. */
 function looksLikeAuthFailure(message: string, errorName?: unknown): boolean {
   if (typeof errorName === 'string' && /auth/i.test(errorName)) {
     return true
   }
-  return AUTH_ERROR_PATTERN.test(message)
+  return looksLikeNativeAuthFailure(message)
+}
+
+/**
+ * True when a failed v2 `initialize` answer is a protocol-version rejection
+ * (the only negotiation result that justifies a fresh v1 connection). Other
+ * peer answers — internal errors, unknown methods — say nothing about the
+ * wire version, so the v1 retry must not duplicate or mask them.
+ */
+function isProtocolVersionRejection(error: JsonRpcResponseError): boolean {
+  if (error.code === -32022) {
+    return true
+  }
+  return /protocol\s*version|unsupported protocol|version negotiation|supported (ACP )?version/i.test(
+    error.message,
+  )
 }
 
 /**
@@ -167,10 +197,28 @@ export class AcpAgentAdapter implements Adapter {
   protected rpc: JsonRpcChildProcess | undefined
   protected wireVersion: AcpWireVersion | undefined
   protected agentCapabilities: Record<string, any> | undefined
+  /** Sign-in methods the negotiated peer advertised (`initialize` result). */
+  protected authMethods: Array<Record<string, any>> = []
   /** Set when the user closed the chat; never re-armed. */
   protected closed = false
   /** True while a connection is being negotiated or a session set up. */
   protected starting = false
+  /**
+   * In-flight `ensureStarted`: concurrent sends await the same promise, so a
+   * send that follows a stop during startup can never bypass the pending
+   * setup and dispatch on a half-started connection.
+   */
+  protected startingPromise: Promise<void> | undefined
+  /** In-flight negotiation without session setup (the sign-in path). */
+  protected negotiationPromise: Promise<void> | undefined
+  /** True once the current connection has a set-up session. */
+  protected sessionReady = false
+  /**
+   * The send currently between entry and prompt dispatch. `cancel()` marks
+   * it so the prompt is never dispatched after a stop; each send carries its
+   * own token, so a later send is never stopped by an earlier stop.
+   */
+  protected activeSend: { cancelled: boolean } | undefined
   protected restoredContextPending: boolean
   /**
    * Armed until the negotiated peer is known to support the ACP system
@@ -207,23 +255,43 @@ export class AcpAgentAdapter implements Adapter {
   }
 
   async send(text: string): Promise<void> {
-    await this.ensureStarted()
-    const inputText = this.restoredContextPending
-      ? formatRestoredConversationContext(this.record.session.messages.slice(0, -1), text)
-      : text
-    this.restoredContextPending = false
-    const prompt: Array<Record<string, unknown>> = []
-    if (this.rockitContextPending) {
-      this.rockitContextPending = false
-      prompt.push({
-        type: 'text',
-        text: ROCKIT_AGENT_CONTEXT_PROMPT,
-        annotations: { audience: ['assistant'] },
-      })
+    if (this.turnActive) {
+      // Backstop for the cancel-during-startup race: the service gate can
+      // accept a new prompt while a later send already owns the turn.
+      throw new Error('The native agent is still working on the previous message.')
     }
-    prompt.push({ type: 'text', text: inputText })
-    this.turnActive = true
+    // One cancellation token per send: a stop that arrives before this send's
+    // prompt is dispatched prevents the dispatch, without affecting any
+    // later send.
+    const send = { cancelled: false }
+    this.activeSend = send
+    let promptDispatched = false
     try {
+      await this.ensureStarted()
+      if (send.cancelled || this.closed) {
+        // The user stopped the turn while the agent was still starting: the
+        // prompt must not reach the agent, and the restored-transcript and
+        // workspace-context flags must stay armed for the retry.
+        throw userStoppedError(
+          `The prompt was not sent: the turn was stopped while the ${this.launchConfig.label} was starting.`,
+        )
+      }
+      const inputText = this.restoredContextPending
+        ? formatRestoredConversationContext(this.record.session.messages.slice(0, -1), text)
+        : text
+      this.restoredContextPending = false
+      const prompt: Array<Record<string, unknown>> = []
+      if (this.rockitContextPending) {
+        this.rockitContextPending = false
+        prompt.push({
+          type: 'text',
+          text: ROCKIT_AGENT_CONTEXT_PROMPT,
+          annotations: { audience: ['assistant'] },
+        })
+      }
+      prompt.push({ type: 'text', text: inputText })
+      this.turnActive = true
+      promptDispatched = true
       const result = await this.rpc!.request('session/prompt', {
         sessionId: this.record.providerSessionId,
         prompt,
@@ -236,7 +304,109 @@ export class AcpAgentAdapter implements Adapter {
       }
     } catch (error) {
       this.turnActive = false
+      if (!promptDispatched) {
+        // Startup and pre-dispatch failures (launch errors, negotiation
+        // results, session setup errors, a stop before dispatch) keep
+        // their own already-actionable message.
+        throw error
+      }
       // A runtime death already recorded itself in the chat; do not duplicate.
+      if (this.runtimeFailure) {
+        throw recordedError(this.describeRuntimeFailure())
+      }
+      if ((error as { userStopped?: boolean } | undefined)?.userStopped === true) {
+        throw error
+      }
+      if (error instanceof JsonRpcResponseError) {
+        const data = error.data as { errorName?: unknown } | undefined
+        throw new Error(this.decorateAuthError(error.message, data?.errorName))
+      }
+      throw error
+    } finally {
+      if (this.activeSend === send) {
+        this.activeSend = undefined
+      }
+    }
+  }
+
+  async cancel(): Promise<boolean> {
+    if (this.rpc && this.record.providerSessionId && this.turnActive) {
+      // A permission request cannot outlive the turn it belongs to: the
+      // agent is told the request is cancelled before the turn stops.
+      this.declinePendingPermission()
+      const completion = new Promise<boolean>((resolve) => {
+        this.pendingCancel = () => resolve(true)
+        // Bounded wait: an agent that never acknowledges cancellation must not
+        // block the chat indefinitely. `false` tells the caller the peer is
+        // still working on the turn.
+        const timer = setTimeout(() => resolve(false), AcpAgentAdapter.cancelAckTimeoutMs)
+        if (typeof timer.unref === 'function') {
+          timer.unref()
+        }
+      })
+      this.rpc.notify('session/cancel', { sessionId: this.record.providerSessionId })
+      return completion
+    }
+    // No turn is running on the wire. A send that has not dispatched its
+    // prompt yet (initialize or session setup still pending) is stopped
+    // before the dispatch; anything else is already at rest.
+    if (this.activeSend) {
+      this.activeSend.cancelled = true
+    }
+    return true
+  }
+
+  /**
+   * True while a turn is running on the wire or a prompt is between entry
+   * and dispatch: the session is not at rest.
+   */
+  isBusy(): boolean {
+    return this.turnActive || this.activeSend !== undefined
+  }
+
+  /**
+   * Runs the agent's standard ACP sign-in: the negotiated wire version's
+   * authentication request (`auth/login` on v2, `authenticate` on v1) with
+   * one agent-side method the peer advertised. Only browser-driven methods
+   * are chosen — methods that would hand RocKIT a credential (API keys,
+   * tokens) are skipped, so no secret ever passes through RocKIT. The
+   * bundled Codex adapter, for example, opens the ChatGPT sign-in page
+   * itself, which works on a fresh installation without a standalone CLI.
+   */
+  async authenticate(): Promise<void> {
+    this.assertOpen()
+    this.starting = true
+    try {
+      await this.ensureNegotiated()
+      this.assertOpen()
+      const method = this.pickSignInMethod()
+      if (!method) {
+        throw new Error(
+          `The ${this.launchConfig.label} advertises no in-chat sign-in method.` +
+            (this.launchConfig.loginInstructions
+              ? `\n\n${this.launchConfig.loginInstructions}`
+              : ''),
+        )
+      }
+      appendActivity(this.record.session, `Sign-in started: ${method.name}`, 'Sign-in', {
+        methodId: method.methodId,
+      })
+      this.publish()
+      // v2 renamed the request: `auth/login` on v2, `authenticate` on v1.
+      // The parameters are the same on both wire versions.
+      const requestMethod = this.wireVersion === 2 ? 'auth/login' : 'authenticate'
+      await this.rpc!.request(
+        requestMethod,
+        { methodId: method.methodId },
+        { timeoutMs: ACP_AUTHENTICATE_TIMEOUT_MS },
+      )
+      appendMessage(
+        this.record.session,
+        'system',
+        `Signed in to ${this.launchConfig.label} (${method.name}). Retry your prompt to continue.`,
+      )
+      this.publish()
+    } catch (error) {
       if (this.runtimeFailure) {
         throw recordedError(this.describeRuntimeFailure())
       }
@@ -245,35 +415,70 @@ export class AcpAgentAdapter implements Adapter {
         throw new Error(this.decorateAuthError(error.message, data?.errorName))
       }
       throw error
+    } finally {
+      this.starting = false
     }
-  }
-
-  async cancel(): Promise<boolean> {
-    if (!this.rpc || !this.record.providerSessionId || !this.turnActive) {
-      return true
-    }
-    const completion = new Promise<boolean>((resolve) => {
-      this.pendingCancel = () => resolve(true)
-      // Bounded wait: an agent that never acknowledges cancellation must not
-      // block the chat indefinitely. `false` tells the caller the peer is
-      // still working on the turn.
-      const timer = setTimeout(() => resolve(false), AcpAgentAdapter.cancelAckTimeoutMs)
-      if (typeof timer.unref === 'function') {
-        timer.unref()
-      }
-    })
-    this.rpc.notify('session/cancel', { sessionId: this.record.providerSessionId })
-    return completion
   }
 
   /**
-   * Surfaces one permission request in the chat session. The agent keeps
-   * waiting until the user picks an option (or the chat closes, which
-   * declines it).
+   * Picks the sign-in method for {@link authenticate}: agent-side methods
+   * only (terminal methods need an interactive terminal RocKIT does not
+   * own), never one that would route a credential through RocKIT, and
+   * browser-driven ones preferred.
+   */
+  protected pickSignInMethod(): { methodId: string; name: string } | undefined {
+    const agentMethods = this.authMethods
+      .map((method) => ({
+        methodId: typeof method?.methodId === 'string' ? method.methodId : method?.id,
+        name: typeof method?.name === 'string' ? method.name : '',
+        type: typeof method?.type === 'string' ? method.type : 'agent',
+        description: typeof method?.description === 'string' ? method.description : '',
+      }))
+      .filter(
+        (method): method is { methodId: string; name: string; type: string; description: string } =>
+          typeof method.methodId === 'string' && method.methodId !== '',
+      )
+      .filter((method) => method.type !== 'terminal')
+      .filter(
+        (method) =>
+          !/api[_ -]?key|secret|token|password/i.test(`${method.methodId} ${method.name}`),
+      )
+    const preferred =
+      agentMethods.find((method) =>
+        /chat|browser|oauth|device|sign[_ -]?in|log[_ -]?in/i.test(
+          `${method.methodId} ${method.name} ${method.description}`,
+        ),
+      ) ?? agentMethods[0]
+    return preferred ? { methodId: preferred.methodId, name: preferred.name || preferred.methodId } : undefined
+  }
+
+  /**
+   * Surfaces one permission request in the chat session. The request is
+   * rejected outright when it names another session; otherwise the agent
+   * keeps waiting until the user picks an option (or the turn stops or the
+   * chat closes, which decline it).
    */
   protected handlePermissionRequest(id: string | number, params: unknown): void {
     const request = (params ?? {}) as {
+      sessionId?: unknown
+      title?: unknown
+      description?: unknown
+      subject?: Record<string, any> | null
+      toolCall?: Record<string, any> | null
       options?: Array<Record<string, any>>
+    }
+    if (
+      this.record.providerSessionId !== undefined &&
+      request.sessionId !== this.record.providerSessionId
+    ) {
+      // A request for another session must never be answered with this
+      // session's user choice.
+      this.rpc?.respondError(
+        id,
+        -32602,
+        `Permission request arrived for a different session (expected ${this.record.providerSessionId}).`,
+      )
+      return
     }
     const options: NativeAgentPermissionOption[] = []
     for (const option of Array.isArray(request.options) ? request.options : []) {
@@ -293,7 +498,7 @@ export class AcpAgentAdapter implements Adapter {
     this.pendingPermission = { id, options }
     this.record.session.pendingPermission = {
       requestId: String(id),
-      title: `${this.launchConfig.label} requests permission`,
+      ...this.permissionRequestContext(request),
       options,
     }
     appendActivity(
@@ -305,14 +510,72 @@ export class AcpAgentAdapter implements Adapter {
     this.publish()
   }
 
-  /** Answers the pending permission request; omitted option declines it. */
-  respondToPermission(optionId?: string): void {
+  /**
+   * Human-readable context for a permission request, as safe plain text: the
+   * standard v2 `title`/`description`/`subject` (tool call or command) or,
+   * for v1 peers, the required `toolCall` action. Values are coerced,
+   * bounded, and rendered as text by the UI — never as markup.
+   */
+  protected permissionRequestContext(request: {
+    title?: unknown
+    description?: unknown
+    subject?: Record<string, any> | null
+    toolCall?: Record<string, any> | null
+  }): { title: string; description?: string } {
+    const safe = (value: unknown, maxLength: number): string =>
+      typeof value === 'string' ? value.trim().slice(0, maxLength) : ''
+    const title = safe(request.title, 400)
+    const lines: string[] = []
+    const description = safe(request.description, 2000)
+    if (description) {
+      lines.push(description)
+    }
+    const subject = request.subject
+    if (subject && typeof subject === 'object') {
+      if (subject.type === 'command') {
+        const command = safe(subject.command, 1000)
+        if (command) {
+          lines.push(`Command: ${command}`)
+        }
+        const cwd = safe(subject.cwd, 1000)
+        if (cwd) {
+          lines.push(`Working directory: ${cwd}`)
+        }
+      } else if (subject.type === 'tool_call' && subject.toolCall && typeof subject.toolCall === 'object') {
+        const toolTitle = safe(subject.toolCall.title, 400)
+        if (toolTitle) {
+          lines.push(`Tool call: ${toolTitle}`)
+        }
+      }
+    }
+    // v1 carries the action in the required `toolCall` parameter.
+    const toolCall = request.toolCall
+    if (toolCall && typeof toolCall === 'object') {
+      const toolTitle = safe(toolCall.title, 400)
+      if (toolTitle) {
+        lines.push(`Tool call: ${toolTitle}`)
+      }
+    }
+    return {
+      title: title || `${this.launchConfig.label} requests permission`,
+      description: lines.length ? lines.join('\n') : undefined,
+    }
+  }
+
+  /**
+   * Answers the pending permission request. The request id of the card the
+   * user clicked must match the pending request: a stale click (an older
+   * request's card still on screen) is ignored instead of consuming the
+   * current request, even when both offer the same option ids. An omitted
+   * option declines it.
+   */
+  respondToPermission(requestId: string, optionId?: string): void {
     const pending = this.pendingPermission
-    this.pendingPermission = undefined
-    this.record.session.pendingPermission = undefined
-    if (!pending) {
+    if (!pending || String(pending.id) !== String(requestId)) {
       return
     }
+    this.pendingPermission = undefined
+    this.record.session.pendingPermission = undefined
     if (optionId && pending.options.some((option) => option.optionId === optionId)) {
       this.rpc?.respond(pending.id, { outcome: { outcome: 'selected', optionId } })
     } else {
@@ -329,6 +592,27 @@ export class AcpAgentAdapter implements Adapter {
     if (pending) {
       this.rpc?.respond(pending.id, { outcome: { outcome: 'cancelled' } })
     }
+  }
+
+  /**
+   * Dismisses a permission request the agent cancelled itself
+   * (`$/cancel_request`): the card disappears and no answer is sent, because
+   * the requester already withdrew the question.
+   */
+  protected dismissCancelledPermissionRequest(requestId: unknown): void {
+    const pending = this.pendingPermission
+    if (!pending || String(requestId) !== String(pending.id)) {
+      return
+    }
+    this.pendingPermission = undefined
+    this.record.session.pendingPermission = undefined
+    appendActivity(
+      this.record.session,
+      'The agent withdrew its permission request',
+      'Permission request',
+      { requestId: String(pending.id) },
+    )
+    this.publish()
   }
 
   dispose(): void {
@@ -368,61 +652,110 @@ export class AcpAgentAdapter implements Adapter {
   }
 
   protected async ensureStarted(): Promise<void> {
-    if (this.rpc) {
+    if (this.rpc && this.sessionReady) {
       return
     }
+    // Concurrent sends share one startup: a second send awaits the same
+    // negotiation and session setup instead of racing a second connection or
+    // dispatching on a half-started one.
+    if (!this.startingPromise) {
+      this.startingPromise = this.start().finally(() => {
+        this.startingPromise = undefined
+      })
+    }
+    return this.startingPromise
+  }
+
+  protected async start(): Promise<void> {
     this.assertOpen()
     this.starting = true
     try {
-      let initialized: Record<string, any> | undefined
-      let v2Failure: unknown
-      try {
-        initialized = await this.initializeConnection(V2_INITIALIZE_PARAMS)
-      } catch (error) {
-        if (this.runtimeFailure) {
-          // The process failed to launch or died before answering. This is a
-          // launch failure, not a negotiation result; retrying with v1 would
-          // only duplicate the crash, so report it directly.
-          throw new Error(
-            this.decorateTrustRefusal(
-              `The ${this.launchConfig.label} failed to start: ${this.runtimeFailure}`,
-            ),
-          )
-        }
-        if (!(error instanceof JsonRpcResponseError)) {
-          // Timeouts and transport deaths say nothing about the wire version;
-          // only a peer that actually answered (or negotiated down) justifies
-          // the v1 retry below.
-          throw error
-        }
-        // A v2 rejection is a negotiation result; retry below with the v1
-        // request shape on a fresh connection.
-        v2Failure = error
+      await this.ensureNegotiated()
+      if (!this.sessionReady) {
+        this.assertRequiredSessionMcpSupport()
+        await this.setUpSession()
+        this.sessionReady = true
       }
-      if (!initialized || initialized.protocolVersion !== 2) {
-        // The peer negotiated down to v1 (or rejected v2). Release this
-        // connection and continue on a fresh one so the peer receives the
-        // v1 client metadata and capabilities.
-        this.assertOpen()
-        this.releaseConnection()
-        try {
-          initialized = await this.initializeConnection(V1_INITIALIZE_PARAMS)
-        } catch (v1Failure) {
-          throw this.describeNegotiationFailure(v2Failure, v1Failure)
-        }
-      }
-      const wireVersion: AcpWireVersion = initialized.protocolVersion === 2 ? 2 : 1
-      this.wireVersion = wireVersion
-      this.agentCapabilities =
-        (wireVersion === 2 ? initialized.capabilities : initialized.agentCapabilities) ?? {}
-      this.assertRequiredSessionMcpSupport()
-      await this.setUpSession()
     } catch (error) {
       this.releaseConnection()
       throw error
     } finally {
       this.starting = false
     }
+  }
+
+  /**
+   * Ensures a negotiated connection without setting up a session (the
+   * sign-in path: authentication must be possible before any session
+   * exists). Concurrent callers share one negotiation.
+   */
+  protected async ensureNegotiated(): Promise<void> {
+    if (this.rpc) {
+      return
+    }
+    if (!this.negotiationPromise) {
+      this.negotiationPromise = this.negotiate().finally(() => {
+        this.negotiationPromise = undefined
+      })
+    }
+    return this.negotiationPromise
+  }
+
+  protected async negotiate(): Promise<void> {
+    this.assertOpen()
+    let initialized: Record<string, any> | undefined
+    let v2Failure: unknown
+    try {
+      initialized = await this.initializeConnection(V2_INITIALIZE_PARAMS)
+    } catch (error) {
+      if (this.runtimeFailure) {
+        // The process failed to launch or died before answering. This is a
+        // launch failure, not a negotiation result; retrying with v1 would
+        // only duplicate the crash, so report it directly.
+        throw new Error(
+          this.decorateTrustRefusal(
+            `The ${this.launchConfig.label} failed to start: ${this.runtimeFailure}`,
+          ),
+        )
+      }
+      if (
+        !(error instanceof JsonRpcResponseError) ||
+        // Only a protocol-version rejection is a negotiation result; any
+        // other peer answer (internal error, unknown method) must be
+        // reported as-is instead of being retried on a fresh v1 connection.
+        !isProtocolVersionRejection(error)
+      ) {
+        // Timeouts and transport deaths say nothing about the wire
+        // version; only a peer that actually answered with a version
+        // rejection justifies the v1 retry below.
+        if (error instanceof JsonRpcResponseError) {
+          throw new Error(
+            `The ${this.launchConfig.label} rejected the ACP v2 handshake: ${error.message}`,
+          )
+        }
+        throw error
+      }
+      // The v2 rejection is a version negotiation result; retry below with
+      // the v1 request shape on a fresh connection.
+      v2Failure = error
+    }
+    if (!initialized || initialized.protocolVersion !== 2) {
+      // The peer negotiated down to v1 (or rejected v2). Release this
+      // connection and continue on a fresh one so the peer receives the
+      // v1 client metadata and capabilities.
+      this.assertOpen()
+      this.releaseConnection()
+      try {
+        initialized = await this.initializeConnection(V1_INITIALIZE_PARAMS)
+      } catch (v1Failure) {
+        throw this.describeNegotiationFailure(v2Failure, v1Failure)
+      }
+    }
+    const wireVersion: AcpWireVersion = initialized.protocolVersion === 2 ? 2 : 1
+    this.wireVersion = wireVersion
+    this.agentCapabilities =
+      (wireVersion === 2 ? initialized.capabilities : initialized.agentCapabilities) ?? {}
+    this.authMethods = Array.isArray(initialized.authMethods) ? initialized.authMethods : []
   }
 
   protected assertOpen(): void {
@@ -441,9 +774,11 @@ export class AcpAgentAdapter implements Adapter {
    * Version-aware by necessity: v1 agents advertise MCP transports through
    * `agentCapabilities.mcpCapabilities` (booleans), v2 agents through
    * `capabilities.session.mcp` (present objects). For the v1 Pi case the
-   * honest signal is `http: true` — the stock adapter advertises
-   * `http: false` while accepting and dropping the servers, the forwarding
-   * builds advertise `http: true` because they mount both transports.
+   * check requires `http: true` — an honest discriminator pinned to the
+   * known MCP-forwarding builds (the stock adapter advertises `http: false`
+   * while accepting and dropping the servers), not a proof of stdio
+   * forwarding by itself; the live MCP round trip remains the actual
+   * acceptance proof.
    */
   protected assertRequiredSessionMcpSupport(): void {
     if (!this.launchConfig.requireSessionMcpServers) {
@@ -506,6 +841,7 @@ export class AcpAgentAdapter implements Adapter {
     // crash cannot shadow errors from the new connection.
     this.runtimeFailure = undefined
     this.trustRefusalReported = false
+    this.sessionReady = false
     const env: NodeJS.ProcessEnv = { ...process.env, ...this.launchConfig.env }
     const rpc = new JsonRpcChildProcess(
       this.launchConfig.command,
@@ -597,13 +933,12 @@ export class AcpAgentAdapter implements Adapter {
     }
     // Without the systemPrompt capability the RocKIT workspace context is
     // passed with the first prompt instead (see `send`); nothing to do here.
-    const rpc = this.rpc!
     const setupTimeout = { timeoutMs: AcpAgentAdapter.sessionSetupTimeoutMs }
     // v2 requires `session/resume`; v1 gates it behind `sessionCapabilities.resume`.
     const resumeSupported = this.wireVersion === 2 || Boolean(capabilities?.resume)
     if (this.record.providerSessionId && resumeSupported) {
       try {
-        const resumed = (await rpc.request(
+        const resumed = (await this.requestSessionSetup(
           'session/resume',
           {
             ...setup,
@@ -620,16 +955,17 @@ export class AcpAgentAdapter implements Adapter {
         this.publish()
         return
       } catch (error) {
-        if (!(error instanceof JsonRpcResponseError) || error.code !== -32002) {
+        const responseCode = (error as { responseCode?: number } | undefined)?.responseCode
+        if (responseCode !== -32002) {
           throw error
         }
-        this.restoredContextPending = hasRestorableConversation(this.record.session.messages)
+        this.startTranscriptFallback()
       }
     } else if (this.record.providerSessionId && !resumeSupported) {
       // The agent cannot resume; restore the stored transcript with the next prompt.
-      this.restoredContextPending = hasRestorableConversation(this.record.session.messages)
+      this.startTranscriptFallback()
     }
-    const started = (await rpc.request('session/new', setup, setupTimeout)) as
+    const started = (await this.requestSessionSetup('session/new', setup, setupTimeout)) as
       | { sessionId?: string }
       | undefined
     if (typeof started?.sessionId !== 'string') {
@@ -638,6 +974,49 @@ export class AcpAgentAdapter implements Adapter {
     this.record.providerSessionId = started.sessionId
     await this.applyManualApprovalMode(started)
     this.publish()
+  }
+
+  /**
+   * One session-setup request whose peer errors keep their authentication
+   * signal: `session/new` and `session/resume` can fail because the stored
+   * login is missing or expired, and those failures must carry the
+   * provider's sign-in instructions like prompt errors do.
+   */
+  protected async requestSessionSetup(
+    method: string,
+    params: Record<string, unknown>,
+    options: { timeoutMs: number },
+  ): Promise<unknown> {
+    try {
+      return await this.rpc!.request(method, params, options)
+    } catch (error) {
+      if (error instanceof JsonRpcResponseError) {
+        const data = error.data as { errorName?: unknown } | undefined
+        const wrapped = new Error(this.decorateAuthError(error.message, data?.errorName))
+        // Keep the negotiated error code (the resume fallback matches
+        // -32002 "session not found" on it).
+        ;(wrapped as Error & { responseCode?: number }).responseCode = error.code
+        throw wrapped
+      }
+      throw error
+    }
+  }
+
+  /**
+   * Arms the transcript fallback and tells the user, visibly, that the next
+   * prompt starts a new provider session instead of resuming the stored
+   * one — the chat continues, but through a fresh agent session with the
+   * earlier transcript passed along as context.
+   */
+  protected startTranscriptFallback(): void {
+    this.restoredContextPending = hasRestorableConversation(this.record.session.messages)
+    if (this.restoredContextPending) {
+      appendMessage(
+        this.record.session,
+        'system',
+        `This chat could not be resumed in the ${this.launchConfig.label}; a new agent session will be started and the earlier transcript passed along as context.`,
+      )
+    }
   }
 
   /**
@@ -734,10 +1113,11 @@ export class AcpAgentAdapter implements Adapter {
 
   /**
    * Reads the session's permission-mode state: v2 carries `configOptions`
-   * with a `mode` entry, v1 a `modes` object (`currentModeId` per the spec,
-   * `currentMode` accepted for older peers). Returns the option's id, its
-   * current value, whether that value auto-approves, and the manual value
-   * it offers.
+   * whose standardized `category: 'mode'` entry may use any `configId` and
+   * may group its values; v1 carries a `modes` object (`currentModeId` per
+   * the spec, `currentMode` accepted for older peers). Returns the option's
+   * config id, its current value, whether that value auto-approves, and the
+   * manual value it offers (groups included).
    */
   protected permissionModeOption(
     started: Record<string, any>,
@@ -745,6 +1125,25 @@ export class AcpAgentAdapter implements Adapter {
     const autoApprovingValue = (value: unknown): boolean =>
       typeof value === 'string' && /bypass|yolo|^auto$/i.test(value.trim())
     const choiceId = (choice: Record<string, any>): string => String(choice.value ?? choice.id ?? '')
+    /** Flattens v2 select values, which may be grouped under headers. */
+    const flatChoices = (options: unknown): Array<Record<string, any>> => {
+      if (!Array.isArray(options)) {
+        return []
+      }
+      const flat: Array<Record<string, any>> = []
+      for (const entry of options) {
+        if (!entry || typeof entry !== 'object') {
+          continue
+        }
+        if (Array.isArray((entry as Record<string, any>).options)) {
+          // A group: { groupId, name, options: [...] }
+          flat.push(...flatChoices((entry as Record<string, any>).options))
+        } else {
+          flat.push(entry as Record<string, any>)
+        }
+      }
+      return flat
+    }
     const manualChoice = (choices: Array<Record<string, any>>): string | undefined => {
       const preferred =
         choices.find((choice) => choiceId(choice) === 'default') ??
@@ -752,8 +1151,14 @@ export class AcpAgentAdapter implements Adapter {
       return preferred ? choiceId(preferred) : undefined
     }
     if (Array.isArray(started.configOptions)) {
+      // The standardized discriminator is `category === 'mode'` with an
+      // arbitrary `configId`; the `configId === 'mode'` match stays as a
+      // fallback for v2-preview peers that predate the category field.
+      // Unmatched structures stay unmatched — the manual-approval rule
+      // never fails open by guessing an option into a mode.
       const option = started.configOptions.find(
-        (entry: Record<string, any>) => entry?.configId === 'mode' || entry?.id === 'mode',
+        (entry: Record<string, any>) =>
+          entry?.category === 'mode' || entry?.configId === 'mode' || entry?.id === 'mode',
       )
       if (!option) {
         return undefined
@@ -764,7 +1169,7 @@ export class AcpAgentAdapter implements Adapter {
         currentValue: current,
         autoApproving: autoApprovingValue(current),
         manualValue: autoApprovingValue(current)
-          ? manualChoice(Array.isArray(option.options) ? option.options : [])
+          ? manualChoice(flatChoices(option.options))
           : undefined,
       }
     }
@@ -806,6 +1211,14 @@ export class AcpAgentAdapter implements Adapter {
         return
       }
       this.rpc?.respondError(message.id, -32601, `Unsupported client method: ${message.method}`)
+      return
+    }
+    if (message.method === '$/cancel_request') {
+      // The agent withdrew a request it issued (per the negotiated spec the
+      // id only ever matches a request from that sender): dismiss the card
+      // without answering it.
+      const params = (message.params ?? {}) as { requestId?: unknown }
+      this.dismissCancelledPermissionRequest(params.requestId)
       return
     }
     if (message.method !== 'session/update') {
@@ -906,13 +1319,16 @@ export class AcpAgentAdapter implements Adapter {
 
   /**
    * Normalized turn completion for both wire versions: finalize streaming
-   * messages, apply the stop reason, and release a waiting cancellation.
+   * messages, apply the stop reason, decline any permission request still
+   * pending (it cannot outlive its turn), and release a waiting
+   * cancellation.
    */
   protected completeTurn(stopReason: string | undefined, errorMessage?: string): void {
     if (!this.turnActive) {
       return
     }
     this.turnActive = false
+    this.declinePendingPermission()
     for (const assistant of this.assistantMessages.values()) {
       assistant.streaming = false
     }
@@ -1023,6 +1439,7 @@ export class AcpAgentAdapter implements Adapter {
   protected releaseConnection(): void {
     const rpc = this.rpc
     this.rpc = undefined
+    this.sessionReady = false
     rpc?.dispose()
   }
 

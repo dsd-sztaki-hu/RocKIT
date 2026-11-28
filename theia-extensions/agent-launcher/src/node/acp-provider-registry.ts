@@ -77,6 +77,17 @@ export interface AcpProviderDescriptor {
    * the entry point as unusable and the install hint names the companion.
    */
   readonly requiredCompanions?: readonly string[]
+  /**
+   * Launch environment derived from the resolved companion executables —
+   * for example `pi-acp` must launch the exact `pi` binary detection found,
+   * not whatever a differently-configured child PATH would resolve. Called
+   * with each companion's resolved absolute path, keyed by executable name;
+   * the result is merged over {@link env} for the provider process only.
+   */
+  readonly companionEnv?: (
+    companions: Record<string, string>,
+    context: AcpDetectionContext,
+  ) => Record<string, string>
   /** Sign-in instructions surfaced on authentication failures. */
   readonly loginInstructions: string
   /** Install hint surfaced when the entry point is not detected. */
@@ -199,7 +210,7 @@ function resolveDeepSeekConfigured(
   // The harness checkout is the process working directory; the crate
   // directory travels separately in ACP session setup.
   const pnpm = findExecutableInDirs(context, ['pnpm'], [
-    ...(context.env.PATH ?? '').split(pathDelimiter(context.platform)).filter(Boolean),
+    ...parsePathEntries(context.env.PATH ?? '', context.platform),
     ...commonBinDirs(context),
   ])
   if (!pnpm) {
@@ -218,13 +229,38 @@ function resolveDeepSeekConfigured(
 }
 
 /**
+ * Launch environment that makes the resolved `pi` companion deterministic
+ * for the pi-acp adapter process: the verified MCP-forwarding builds honor
+ * `PI_ACP_PI_COMMAND` with the exact executable path, and any build that
+ * spawns `pi` by name resolves the same binary because the exact resolved
+ * directory is prepended to the child PATH (the inherited PATH is otherwise
+ * untouched).
+ */
+function piCompanionEnv(
+  piCommand: string | undefined,
+  context: AcpDetectionContext,
+): Record<string, string> {
+  if (!piCommand) {
+    return {}
+  }
+  const env: Record<string, string> = { PI_ACP_PI_COMMAND: piCommand }
+  const dir = path.dirname(piCommand)
+  const inherited = context.env.PATH
+  env.PATH =
+    inherited === undefined ? dir : `${dir}${pathDelimiter(context.platform)}${inherited}`
+  return env
+}
+
+/**
  * Resolves the Pi launch from the explicitly configured adapter entry point.
  * The value must be an absolute path to an executable adapter entry (for
  * example the `pi-acp` bin of an installed MCP-forwarding build); the `pi`
- * runtime companion is required the same way as for a PATH-detected install.
- * The backend verifies the adapter's wire advertisement before any prompt,
- * so pointing this at the stock npm pi-acp fails closed with an actionable
- * error instead of silently dropping the RO-Crate MCP servers.
+ * runtime companion is required the same way as for a PATH-detected install,
+ * and the launch carries the companion environment so the adapter starts the
+ * exact `pi` binary detection resolved. The backend verifies the adapter's
+ * wire advertisement before any prompt, so pointing this at the stock npm
+ * pi-acp fails closed with an actionable error instead of silently dropping
+ * the RO-Crate MCP servers.
  */
 function resolvePiConfigured(
   context: AcpDetectionContext,
@@ -272,6 +308,8 @@ export const ACP_PROVIDER_DESCRIPTORS: readonly AcpProviderDescriptor[] = [
     executables: ['claude-agent-acp'],
     args: [],
     extraBinDirs: npmGlobalBinDirs,
+    availabilityNote:
+      'old unscoped claude-agent-acp installs (0.100.3 and earlier) predate the ACP session/cancel alignment fix; if Stop leaves a Claude turn running, reinstall the adapter from the @agentclientprotocol scope. RocKIT does not gate on the package version it guesses from an executable name — a broken install surfaces as that symptom instead.',
     loginInstructions: 'Sign in to Claude with `claude login` in a terminal.',
     installHint:
       'Install the Claude ACP adapter: npm install -g @agentclientprotocol/claude-agent-acp',
@@ -370,15 +408,19 @@ export const ACP_PROVIDER_DESCRIPTORS: readonly AcpProviderDescriptor[] = [
     args: [],
     extraBinDirs: npmGlobalBinDirs,
     // pi-acp is only a bridge: it spawns `pi --mode rpc`, so the Pi coding
-    // agent itself must be installed next to the adapter.
+    // agent itself must be installed next to the adapter. The launch points
+    // the adapter at the exact resolved `pi` binary (PI_ACP_PI_COMMAND is
+    // honored by the verified MCP-forwarding builds; the resolved directory
+    // is also prepended to the child PATH for builds that spawn by name).
     requiredCompanions: ['pi'],
+    companionEnv: (companions, context) => piCompanionEnv(companions.pi, context),
     resolveConfigured: resolvePiConfigured,
     loginInstructions:
       'Configure a Pi model provider with credentials (for example an API key in ~/.pi/agent/models.json or the environment); see the Pi coding agent documentation.',
     installHint:
       'Install the Pi ACP adapter and the Pi coding agent: npm install -g pi-acp @earendil-works/pi-coding-agent, or set ROCKIT_ACP_PI_ADAPTER to the entry point of an installed MCP-forwarding pi-acp build.',
     availabilityNote:
-      'embedded chat verifies at connect time that the configured adapter forwards ACP MCP servers to the agent (the stock pi-acp does not and stays disabled).',
+      'discovered but unverified: the first connection must still confirm this build forwards ACP session MCP servers to the Pi agent before any prompt is sent (the v1 http advertisement is the pinned-build discriminator, not itself proof of stdio forwarding); the stock pi-acp does not forward them and is refused at connect time.',
     // #27724 checkpoint 4: the stock npm pi-acp 0.0.35 accepts the ACP
     // mcpServers and never wires them to the model — the RO-Crate MCP
     // round trip cannot pass (the adapter README documents the same
@@ -460,13 +502,33 @@ export function acpSearchDirs(
   descriptor: AcpProviderDescriptor,
   context: AcpDetectionContext,
 ): string[] {
-  const pathValue = context.env.PATH ?? ''
   const dirs = [
-    ...pathValue.split(pathDelimiter(context.platform)).filter(Boolean),
+    ...parsePathEntries(context.env.PATH ?? '', context.platform),
     ...(descriptor.extraBinDirs?.(context) ?? []),
     ...commonBinDirs(context),
   ]
   return [...new Set(dirs)].filter((dir) => isAbsoluteForPlatform(dir, context.platform))
+}
+
+/**
+ * Splits a PATH value into its entries. Entries may be wrapped in matching
+ * quotes (for example a Windows PATH of `"C:\Program Files\nodejs";C:\bin`
+ * or a shell-quoted POSIX entry), so one layer of matching single or double
+ * quotes is stripped and surrounding whitespace trimmed before the entry is
+ * used as a directory.
+ */
+export function parsePathEntries(pathValue: string, platform: NodeJS.Platform): string[] {
+  return pathValue
+    .split(pathDelimiter(platform))
+    .map((entry) => entry.trim())
+    .map((entry) =>
+      entry.length > 1 &&
+      ((entry.startsWith('"') && entry.endsWith('"')) ||
+        (entry.startsWith("'") && entry.endsWith("'")))
+        ? entry.slice(1, -1)
+        : entry,
+    )
+    .filter(Boolean)
 }
 
 function executableExtensions(platform: NodeJS.Platform): string[] {
@@ -501,7 +563,9 @@ function findExecutableInDirs(
  * executable path separate from the fixed arguments, and requires every
  * runtime companion executable (`requiredCompanions`) to resolve as well —
  * however the entry point was found: an explicitly configured adapter
- * whose underlying agent is missing cannot run a turn either.
+ * whose underlying agent is missing cannot run a turn either. Resolved
+ * companions feed {@link AcpProviderDescriptor.companionEnv}, so the launch
+ * points at the exact companion binaries detection found.
  */
 export function detectAcpProviderLaunch(
   provider: NativeAgentProvider,
@@ -509,15 +573,29 @@ export function detectAcpProviderLaunch(
 ): DetectedAcpProviderLaunch | undefined {
   const descriptor = getAcpProviderDescriptor(provider)
   const searchDirs = acpSearchDirs(descriptor, context)
-  const missingCompanions =
-    descriptor.requiredCompanions &&
-    !findExecutableInDirs(context, descriptor.requiredCompanions, searchDirs)
+  // Every companion resolves to its own exact path; one missing companion
+  // makes the launch unusable, whatever found it.
+  const companions: Record<string, string> = {}
+  let missingCompanions = false
+  for (const name of descriptor.requiredCompanions ?? []) {
+    const resolved = findExecutableInDirs(context, [name], searchDirs)
+    if (resolved) {
+      companions[name] = resolved
+    } else {
+      missingCompanions = true
+    }
+  }
+  const companionEnv = missingCompanions
+    ? undefined
+    : descriptor.companionEnv?.(companions, context)
   const configured = descriptor.resolveConfigured?.(context)
   if (configured) {
     if (missingCompanions) {
       return undefined
     }
-    return configured
+    return companionEnv
+      ? { ...configured, env: { ...configured.env, ...companionEnv } }
+      : configured
   }
   if (!descriptor.executables.length) {
     return undefined
@@ -529,11 +607,12 @@ export function detectAcpProviderLaunch(
   if (missingCompanions) {
     return undefined
   }
+  const env = { ...descriptor.env, ...companionEnv }
   return {
     provider,
     command,
     args: [...descriptor.args],
-    ...(descriptor.env ? { env: { ...descriptor.env } } : {}),
+    ...(Object.keys(env).length ? { env } : {}),
     ...(descriptor.workspaceTrustHint
       ? { workspaceTrustHint: descriptor.workspaceTrustHint }
       : {}),
@@ -571,12 +650,9 @@ function companionsInstalled(
   if (!descriptor.requiredCompanions?.length) {
     return true
   }
-  return Boolean(
-    findExecutableInDirs(
-      context,
-      descriptor.requiredCompanions,
-      acpSearchDirs(descriptor, context),
-    ),
+  const searchDirs = acpSearchDirs(descriptor, context)
+  return descriptor.requiredCompanions.every((name) =>
+    Boolean(findExecutableInDirs(context, [name], searchDirs)),
   )
 }
 
@@ -654,6 +730,12 @@ export function liveDetectionContext(): AcpDetectionContext {
     homeDir: os.homedir(),
     exists: (absolutePath: string): boolean => {
       try {
+        // An executable must be an actual file: a directory that happens to
+        // carry an executable's name (or a PATH entry pointing at one) must
+        // never be chosen as the launch command.
+        if (!fs.statSync(absolutePath).isFile()) {
+          return false
+        }
         fs.accessSync(absolutePath, process.platform === 'win32' ? fs.constants.F_OK : fs.constants.X_OK)
         return true
       } catch {

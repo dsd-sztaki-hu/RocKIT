@@ -97,12 +97,18 @@ test('ACP cancellation waits for the idle acknowledgement', async () => {
 test('permission requests are surfaced, never silently approved', () => {
   const { adapter, record } = makeAdapter()
   const responses = []
-  adapter.rpc = { respond: (...args) => responses.push(args) }
+  const errors = []
+  adapter.rpc = {
+    respond: (...args) => responses.push(args),
+    respondError: (...args) => errors.push(args),
+  }
   adapter.handleMessage({
     jsonrpc: '2.0',
     id: 4,
     method: 'session/request_permission',
     params: {
+      sessionId: 'acp-session',
+      title: 'Run a shell command',
       options: [
         { optionId: 'once', kind: 'allow_once', name: 'Allow once' },
         { optionId: 'reject', kind: 'reject_once', name: 'Reject' },
@@ -110,6 +116,7 @@ test('permission requests are surfaced, never silently approved', () => {
     },
   })
   assert.deepEqual(responses, [], 'no automatic answer was sent')
+  assert.deepEqual(errors, [], 'a well-formed request is not rejected')
   assert.equal(record.session.pendingPermission.requestId, '4')
   assert.deepEqual(
     record.session.pendingPermission.options.map((option) => option.optionId),
@@ -121,7 +128,7 @@ test('permission requests are surfaced, never silently approved', () => {
     'the request is visible in the activity trail',
   )
 
-  adapter.respondToPermission('once')
+  adapter.respondToPermission('4', 'once')
   assert.deepEqual(responses, [[4, { outcome: { outcome: 'selected', optionId: 'once' } }]])
   assert.equal(record.session.pendingPermission, undefined)
 
@@ -129,10 +136,51 @@ test('permission requests are surfaced, never silently approved', () => {
     jsonrpc: '2.0',
     id: 5,
     method: 'session/request_permission',
-    params: { options: [{ optionId: 'once', kind: 'allow_once', name: 'Allow once' }] },
+    params: {
+      sessionId: 'acp-session',
+      options: [{ optionId: 'once', kind: 'allow_once', name: 'Allow once' }],
+    },
   })
-  adapter.respondToPermission()
+  adapter.respondToPermission('5')
   assert.deepEqual(responses[1], [5, { outcome: { outcome: 'cancelled' } }], 'omitted option declines')
+
+  // A click carrying a stale request id never answers the current request.
+  adapter.handleMessage({
+    jsonrpc: '2.0',
+    id: 6,
+    method: 'session/request_permission',
+    params: {
+      sessionId: 'acp-session',
+      options: [{ optionId: 'once', kind: 'allow_once', name: 'Allow once' }],
+    },
+  })
+  adapter.respondToPermission('4', 'once')
+  assert.equal(responses.length, 2, 'the stale click was ignored')
+  assert.equal(record.session.pendingPermission.requestId, '6')
+  adapter.respondToPermission('6')
+})
+
+test('a permission request naming another session is rejected outright', () => {
+  const { adapter, record } = makeAdapter()
+  const responses = []
+  const errors = []
+  adapter.rpc = {
+    respond: (...args) => responses.push(args),
+    respondError: (...args) => errors.push(args),
+  }
+  adapter.handleMessage({
+    jsonrpc: '2.0',
+    id: 9,
+    method: 'session/request_permission',
+    params: {
+      sessionId: 'some-other-session',
+      options: [{ optionId: 'once', kind: 'allow_once', name: 'Allow once' }],
+    },
+  })
+  assert.deepEqual(responses, [], 'nothing was answered')
+  assert.equal(errors.length, 1, 'the mismatched request was rejected')
+  assert.equal(errors[0][0], 9)
+  assert.equal(record.session.pendingPermission, undefined, 'no card was surfaced')
 })
 
 test('closing the chat declines a pending permission request', () => {
@@ -143,7 +191,10 @@ test('closing the chat declines a pending permission request', () => {
     jsonrpc: '2.0',
     id: 7,
     method: 'session/request_permission',
-    params: { options: [{ optionId: 'once', kind: 'allow_once', name: 'Allow once' }] },
+    params: {
+      sessionId: 'acp-session',
+      options: [{ optionId: 'once', kind: 'allow_once', name: 'Allow once' }],
+    },
   })
   adapter.dispose()
   assert.deepEqual(responses, [[7, { outcome: { outcome: 'cancelled' } }]])
@@ -159,7 +210,10 @@ test('a duplicate permission request declines the stale one', () => {
       jsonrpc: '2.0',
       id,
       method: 'session/request_permission',
-      params: { options: [{ optionId: 'once', kind: 'allow_once', name: 'Allow once' }] },
+      params: {
+        sessionId: 'acp-session',
+        options: [{ optionId: 'once', kind: 'allow_once', name: 'Allow once' }],
+      },
     })
   }
   assert.deepEqual(

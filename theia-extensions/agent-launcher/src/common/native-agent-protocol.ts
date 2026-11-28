@@ -106,11 +106,33 @@ export interface NativeAgentPermissionOption {
 }
 
 export interface NativeAgentPermissionRequest {
-  /** Opaque id of the underlying protocol request. */
+  /**
+   * Opaque id of the underlying protocol request. Answers must carry it back
+   * so a click on a stale card can never answer a newer request that happens
+   * to offer the same option ids.
+   */
   requestId: string
   /** Human-readable summary of what the agent wants to do. */
   title: string
+  /**
+   * Optional plain-text context for the request: the standard v2
+   * `description`/`subject` or the v1 `toolCall` action, shown as safe text.
+   */
+  description?: string
   options: NativeAgentPermissionOption[]
+}
+
+/**
+ * Matches error texts about credentials. Shared by the backend (decorating
+ * agent errors with sign-in instructions) and the browser (offering the
+ * in-chat sign-in action after such an error).
+ */
+const NATIVE_AUTH_FAILURE_PATTERN =
+  /(auth|login|log in|sign in|credential|api[_ ]?key|unauthorized|forbidden|401|403)/i
+
+/** True when an error text is about credentials. */
+export function looksLikeNativeAuthFailure(message: string | undefined): boolean {
+  return Boolean(message) && NATIVE_AUTH_FAILURE_PATTERN.test(message as string)
 }
 
 export interface StartNativeAgentSessionInput {
@@ -185,10 +207,22 @@ export interface NativeAgentServer {
   listPromptHistory(input: { cwd: string; provider: NativeAgentProvider; query?: string; limit?: number }): Promise<NativePromptHistoryEntry[]>
   sendMessage(input: SendNativeAgentMessageInput): Promise<NativeAgentSession>
   /**
-   * Answers the session's pending permission request. An omitted option
-   * declines it; RocKIT never approves on the user's behalf.
+   * Answers the session's pending permission request. The request id of the
+   * card the user clicked must match the currently pending request; a stale
+   * id is ignored. An omitted option declines it; RocKIT never approves on
+   * the user's behalf.
    */
-  respondToPermission(sessionId: string, optionId?: string): Promise<NativeAgentSession | undefined>
+  respondToPermission(
+    sessionId: string,
+    requestId: string,
+    optionId?: string,
+  ): Promise<NativeAgentSession | undefined>
+  /**
+   * Runs the agent's standard ACP sign-in (the `authenticate` request with an
+   * advertised agent-side method). Only browser-driven methods are used; no
+   * credentials pass through RocKIT.
+   */
+  authenticate(sessionId: string): Promise<NativeAgentSession | undefined>
   cancel(sessionId: string): Promise<NativeAgentSession | undefined>
   closeSession(sessionId: string): Promise<void>
 }
@@ -205,7 +239,12 @@ export interface NativeAgentService {
   renameChatSession(sessionId: string, title: string): Promise<NativeChatSessionIndex | undefined>
   listPromptHistory(input: { cwd: string; provider: NativeAgentProvider; query?: string; limit?: number }): Promise<NativePromptHistoryEntry[]>
   sendMessage(input: SendNativeAgentMessageInput): Promise<NativeAgentSession>
-  respondToPermission(sessionId: string, optionId?: string): Promise<NativeAgentSession | undefined>
+  respondToPermission(
+    sessionId: string,
+    requestId: string,
+    optionId?: string,
+  ): Promise<NativeAgentSession | undefined>
+  authenticate(sessionId: string): Promise<NativeAgentSession | undefined>
   cancel(sessionId: string): Promise<NativeAgentSession | undefined>
   closeSession(sessionId: string): Promise<void>
 }

@@ -24,6 +24,7 @@ import { AppStateService } from 'app-state/lib/browser/state/app-state-service'
 import { RoCrateEditorWidget } from 'ro-crate-editor/lib/browser/ro-crate-editor-widget'
 import {
   NATIVE_AGENT_PROVIDER_LABELS,
+  looksLikeNativeAuthFailure,
   NativeAgentProvider,
   NativeChatSessionIndex,
   NativeAgentMessage,
@@ -81,7 +82,8 @@ type NativeAgentChatViewProps = {
   onShowHistory: () => void
   onSearchPromptHistory: () => Promise<string | undefined>
   onCancel: () => void
-  onRespondToPermission: (optionId?: string) => void
+  onRespondToPermission: (requestId: string, optionId?: string) => void
+  onSignIn: () => Promise<void>
   onSend: (text: string) => Promise<void>
   onError: (error: unknown) => void
   promptHistory: string[]
@@ -90,6 +92,7 @@ type NativeAgentChatViewProps = {
 type NativeAgentChatViewState = {
   draft: string
   sending: boolean
+  signingIn: boolean
 }
 
 type NativeChatHistoryPick = QuickPickItem & (
@@ -188,6 +191,7 @@ class NativeAgentChatView extends React.Component<
   override state: NativeAgentChatViewState = {
     draft: '',
     sending: false,
+    signingIn: false,
   }
 
   protected messagesElement: HTMLDivElement | undefined
@@ -305,6 +309,7 @@ class NativeAgentChatView extends React.Component<
           )}
         </div>
         {this.renderPermissionCard(session?.pendingPermission)}
+        {this.renderSignInCard(session)}
         <form className="native-agent-chat-composer" onSubmit={this.handleSubmit}>
           <textarea
             value={draft}
@@ -338,8 +343,10 @@ class NativeAgentChatView extends React.Component<
 
   /**
    * One generic permission surface for every provider: the agent's own
-   * options as buttons plus an explicit decline. Nothing is ever approved
-   * without the user's click.
+   * request context and options as buttons plus an explicit decline.
+   * Nothing is ever approved without the user's click, and every answer
+   * carries the request's own id so a click on a stale card cannot answer
+   * a newer request.
    */
   protected renderPermissionCard(permission: NativeAgentSession['pendingPermission']): React.ReactNode {
     if (!permission) {
@@ -347,20 +354,17 @@ class NativeAgentChatView extends React.Component<
     }
     return (
       <div className="native-agent-permission-card">
-        <div className="native-agent-permission-title">
-          {nls.localize(
-            'rockit/agentChat/permissionTitle',
-            '{0} requests permission',
-            NATIVE_AGENT_PROVIDER_LABELS[this.props.provider],
-          )}
-        </div>
+        <div className="native-agent-permission-title">{permission.title}</div>
+        {permission.description ? (
+          <div className="native-agent-permission-description">{permission.description}</div>
+        ) : undefined}
         <div className="native-agent-permission-options">
           {permission.options.map((option) => (
             <button
               key={option.optionId}
               type="button"
               className={`native-agent-permission-option kind-${option.kind}`}
-              onClick={() => this.props.onRespondToPermission(option.optionId)}
+              onClick={() => this.props.onRespondToPermission(permission.requestId, option.optionId)}
             >
               {option.name}
             </button>
@@ -368,13 +372,64 @@ class NativeAgentChatView extends React.Component<
           <button
             type="button"
             className="native-agent-permission-option native-agent-permission-decline"
-            onClick={() => this.props.onRespondToPermission()}
+            onClick={() => this.props.onRespondToPermission(permission.requestId)}
           >
             {nls.localize('rockit/agentChat/permissionDecline', 'Decline')}
           </button>
         </div>
       </div>
     )
+  }
+
+  /**
+   * Offers the standard ACP in-chat sign-in after a credentials error. The
+   * agent runs its own browser-driven flow (for the bundled Codex adapter:
+   * the ChatGPT sign-in page); no credential is typed into or stored by
+   * RocKIT.
+   */
+  protected renderSignInCard(session: NativeAgentSession | undefined): React.ReactNode {
+    if (
+      !session ||
+      session.status !== 'error' ||
+      !looksLikeNativeAuthFailure(session.lastError) ||
+      session.pendingPermission
+    ) {
+      return undefined
+    }
+    return (
+      <div className="native-agent-permission-card native-agent-signin-card">
+        <div className="native-agent-permission-title">
+          {nls.localize(
+            'rockit/agentChat/signInTitle',
+            'Sign in to {0}',
+            NATIVE_AGENT_PROVIDER_LABELS[this.props.provider],
+          )}
+        </div>
+        <div className="native-agent-permission-options">
+          <button
+            type="button"
+            className="native-agent-permission-option native-agent-signin-button"
+            disabled={this.state.signingIn}
+            onClick={this.handleSignIn}
+          >
+            {this.state.signingIn
+              ? nls.localize('rockit/agentChat/signingIn', 'Signing in…')
+              : nls.localize('rockit/agentChat/signIn', 'Sign in')}
+          </button>
+        </div>
+      </div>
+    )
+  }
+
+  protected readonly handleSignIn = (): void => {
+    if (this.state.signingIn) {
+      return
+    }
+    this.setState({ signingIn: true })
+    void this.props
+      .onSignIn()
+      .catch(() => undefined)
+      .finally(() => this.setState({ signingIn: false }))
   }
 
   protected localizeSessionStatus(status: string): string {
@@ -1504,6 +1559,7 @@ export class NativeAgentChatWidget extends ReactWidget {
         onSearchPromptHistory={this.handleSearchPromptHistory}
         onCancel={this.handleCancel}
         onRespondToPermission={this.handleRespondToPermission}
+        onSignIn={this.handleSignIn}
         onSend={this.handleSend}
         onError={this.handleError}
         promptHistory={this.promptHistory}
@@ -2179,10 +2235,25 @@ export class NativeAgentChatWidget extends ReactWidget {
     }
   }
 
-  protected readonly handleRespondToPermission = (optionId?: string): void => {
+  protected readonly handleRespondToPermission = (requestId: string, optionId?: string): void => {
     if (this.session) {
-      void this.nativeAgentService.respondToPermission(this.session.id, optionId)
+      void this.nativeAgentService.respondToPermission(this.session.id, requestId, optionId)
     }
+  }
+
+  protected readonly handleSignIn = async (): Promise<void> => {
+    if (!this.session) {
+      return
+    }
+    try {
+      const session = await this.nativeAgentService.authenticate(this.session.id)
+      if (session) {
+        this.session = session
+      }
+    } catch (error) {
+      this.handleError(error)
+    }
+    this.update()
   }
 
   protected readonly handleSend = async (text: string): Promise<void> => {
