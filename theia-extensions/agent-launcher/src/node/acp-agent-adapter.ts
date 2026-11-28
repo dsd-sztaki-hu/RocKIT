@@ -1266,13 +1266,13 @@ export class AcpAgentAdapter implements Adapter {
           { timeoutMs: AcpAgentAdapter.sessionSetupTimeoutMs },
         )) as Record<string, any> | undefined
       } else {
-        await this.rpc!.request(
+        switched = (await this.rpc!.request(
           'session/set_mode',
           { sessionId, modeId: manualValue },
           { timeoutMs: AcpAgentAdapter.sessionSetupTimeoutMs },
-        )
+        )) as Record<string, unknown> | undefined
       }
-      // v2 answers with the complete option list: a peer that still reports
+      // The switch answer's own mode state decides: a peer that still reports
       // an auto-approving current mode has not actually transitioned.
       const after = switched ? this.permissionModeOption(switched) : undefined
       if (after?.autoApproving) {
@@ -1280,6 +1280,30 @@ export class AcpAgentAdapter implements Adapter {
           `the switch to "${manualValue}" was answered with the auto-approving permission mode "${after.currentValue}" still active`,
         )
         return
+      }
+      if (this.launchConfig.manualModeValues?.length) {
+        // A verified manual vocabulary accepts only the requested value. On
+        // v2 the answer reports the complete option list, so anything other
+        // than the requested mode — a different, unverified value or no
+        // mode state at all — never confirms the verified manual mode, and
+        // no prompt leaves before that confirmation. On v1 the set_mode
+        // answer is unspecified and may carry no state (the request-level
+        // acknowledgement is the v1 confirmation), but whatever mode state
+        // it does report must be the requested value.
+        if (this.wireVersion === 2 && after?.currentValue !== manualValue) {
+          this.handleUnmanualApprovalMode(
+            after
+              ? `the switch to "${manualValue}" was answered with the unverified permission mode "${after.currentValue}"`
+              : `the switch to "${manualValue}" was not confirmed: the answer carried no permission-mode state`,
+          )
+          return
+        }
+        if (this.wireVersion === 1 && after && after.currentValue !== manualValue) {
+          this.handleUnmanualApprovalMode(
+            `the switch to "${manualValue}" was answered with the unverified permission mode "${after.currentValue}"`,
+          )
+          return
+        }
       }
       appendActivity(
         this.record.session,
@@ -1386,18 +1410,22 @@ export class AcpAgentAdapter implements Adapter {
         (entry: Record<string, any>) =>
           entry?.category === 'mode' || entry?.configId === 'mode' || entry?.id === 'mode',
       )
-      if (!option) {
-        return undefined
+      if (option) {
+        const current = String(option.currentValue ?? option.current ?? '')
+        return {
+          configId: String(option.configId ?? option.id ?? 'mode'),
+          currentValue: current,
+          autoApproving: autoApprovingValue(current),
+          manualValue: autoApprovingValue(current)
+            ? manualChoice(flatChoices(option.options))
+            : undefined,
+        }
       }
-      const current = String(option.currentValue ?? option.current ?? '')
-      return {
-        configId: String(option.configId ?? option.id ?? 'mode'),
-        currentValue: current,
-        autoApproving: autoApprovingValue(current),
-        manualValue: autoApprovingValue(current)
-          ? manualChoice(flatChoices(option.options))
-          : undefined,
-      }
+      // An option list without a mode entry is not itself mode state: fall
+      // through to the v1 `modes` object instead of deciding "no mode
+      // surface" — a v1 bridge that sends an empty configOptions array
+      // alongside its modes state must still be classified from the modes
+      // it reports, never left running auto-approving.
     }
     const modes = started.modes
     if (modes && typeof modes === 'object') {

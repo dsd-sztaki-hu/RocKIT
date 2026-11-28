@@ -477,8 +477,15 @@ export class NativeAgentServiceImpl implements NativeAgentServer {
     // `sessionId` may be a stored chat id (from the history listing) or a
     // live session id: every live record persisting to the stored chat is
     // disposed, so deleting an open chat ends all of its windows' records.
+    // The stored identity is resolved first — a resumed chat's live id
+    // names a record whose transcript lives under the stored id — so the
+    // index entry and the transcript file removed are the chat's own,
+    // never a nonexistent live-id file that leaves the stored JSON on disk
+    // (reopenable and re-indexable) behind the deletion.
+    const live = this.sessions.get(sessionId)
+    const storedId = live?.storedId ?? sessionId
     for (const [liveId, record] of [...this.sessions]) {
-      if (liveId === sessionId || record.storedId === sessionId) {
+      if (liveId === sessionId || (record.storedId ?? liveId) === storedId) {
         // Revoke before disposal, so the disposed adapter's late callbacks
         // can neither resurrect the deleted chat nor notify a gone session.
         this.sessions.delete(liveId)
@@ -488,11 +495,11 @@ export class NativeAgentServiceImpl implements NativeAgentServer {
     }
     // The stored chat itself is gone, so its writer name is free again even
     // when the writer was still starting (no live record to dispose above).
-    this.storedChatWriters.delete(sessionId)
-    const index = this.readSessionIndex().filter((entry) => entry.id !== sessionId)
+    this.storedChatWriters.delete(storedId)
+    const index = this.readSessionIndex().filter((entry) => entry.id !== storedId)
     this.writeSessionIndex(index)
     try {
-      fs.rmSync(this.sessionPath(sessionId), { force: true })
+      fs.rmSync(this.sessionPath(storedId), { force: true })
     } catch {}
   }
 
@@ -510,15 +517,20 @@ export class NativeAgentServiceImpl implements NativeAgentServer {
         this.sessions.delete(liveId)
         this.releaseWriterSlot(record.storedId ?? liveId, liveId)
         record.adapter?.dispose()
-        try {
-          fs.rmSync(this.sessionPath(record.storedId ?? liveId), { force: true })
-        } catch {}
       }
     }
     for (const storedId of deletingIds) {
       // Cleared stored chats free their writer names outright, covering a
-      // writer that was still starting when the clear arrived.
+      // writer that was still starting when the clear arrived, and their
+      // transcript files are removed whether or not a live record held
+      // them: a closed chat's stored JSON is history the user asked to
+      // delete, so it must not survive on disk — reopenable through a
+      // resume and re-indexed by the next write — just because no widget
+      // had the chat open.
       this.storedChatWriters.delete(storedId)
+      try {
+        fs.rmSync(this.sessionPath(storedId), { force: true })
+      } catch {}
     }
     this.writeSessionIndex(index.filter((entry) => !deletingIds.has(entry.id)))
     return deletingIds.size
@@ -542,6 +554,16 @@ export class NativeAgentServiceImpl implements NativeAgentServer {
     }
     stored.title = trimmed
     this.writeStoredSession(stored)
+    // Every live record of the stored chat keeps its title in sync: the
+    // session map is keyed by live ids, so a rename through the stored id
+    // (the id the history listing shows) would otherwise leave the open
+    // writer's record title stale — and the closing writer's sanctioned
+    // final persist would write the old title back over the rename.
+    for (const record of this.sessions.values()) {
+      if (record.session.id === sessionId || record.storedId === storedId) {
+        record.title = trimmed
+      }
+    }
     if (live) {
       live.title = trimmed
       if (!live.session.readOnly && this.recordOwnsWriterSlot(live)) {

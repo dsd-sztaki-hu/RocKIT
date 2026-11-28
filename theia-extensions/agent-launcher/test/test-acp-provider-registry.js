@@ -774,3 +774,82 @@ test('acceptance-ready providers stay available when installed', () => {
   assert.equal(statuses.find((status) => status.provider === 'qwen').available, true)
   assert.equal(statuses.find((status) => status.provider === 'zcode').available, true)
 })
+
+test('an explicit Windows ZCODE_BIN shim is rejected like any misconfiguration', () => {
+  const shim = path.join('C:\\npm', 'zcode.cmd')
+  const bridge = path.join('C:\\npm', 'zcode-acp-server.cmd')
+  const exists = (candidate) => candidate === bridge || candidate === shim
+  const context = makeContext({
+    platform: 'win32',
+    env: { PATH: 'C:\\npm;C:\\Tools', ZCODE_BIN: shim },
+    exists,
+  })
+  // The bridge spawns the pinned ZCODE_BIN itself with no shell and Node
+  // refuses .cmd/.bat on a direct spawn, so the shim is a
+  // misconfiguration reported as the missing runtime — never silently
+  // re-discovered behind the configured value (no PATH or bundle search
+  // may replace what the user pinned).
+  assert.equal(detectAcpProviderLaunch('zcode', context), undefined)
+  const zcode = detectAcpProviderStatuses(context).find(
+    (status) => status.provider === 'zcode',
+  )
+  assert.equal(zcode.available, false)
+  assert.match(zcode.detail, /ZCODE_BIN is set to a Windows \.cmd\/\.bat shim/)
+
+  // A directly spawnable .exe and a JS .cjs entry still resolve verbatim.
+  for (const value of [path.join('C:\\npm', 'zcode.exe'), 'C:\\tools\\zcode.cjs']) {
+    const launch = detectAcpProviderLaunch(
+      'zcode',
+      makeContext({
+        platform: 'win32',
+        env: { PATH: 'C:\\npm;C:\\Tools', ZCODE_BIN: value },
+        exists: (candidate) => candidate === bridge || candidate === value,
+      }),
+    )
+    assert.equal(launch.env.ZCODE_BIN, value)
+  }
+})
+
+test('a production-shaped DeepSeek checkout directory resolves and keeps its streaming blocker', () => {
+  const checkout = fs.mkdtempSync(path.join(os.tmpdir(), 'rockit-deepseek-checkout-'))
+  const binDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rockit-deepseek-bin-'))
+  try {
+    // A source checkout is a directory: the is-file `exists` predicate
+    // rejects it by design, so the directory predicate decides. With the
+    // checkout and pnpm in place the launch resolves and the availability
+    // scan shows the real upstream blocker instead of an install hint.
+    fs.mkdirSync(path.join(checkout, 'src'), { recursive: true })
+    fs.writeFileSync(path.join(checkout, 'package.json'), '{}\n')
+    const pnpm = path.join(binDir, 'pnpm')
+    fs.writeFileSync(pnpm, '#!/bin/sh\nexit 0\n', { mode: 0o755 })
+
+    const context = liveDetectionContext()
+    context.env = {
+      PATH: `${binDir}:/usr/bin:/bin`,
+      [DEEPSEEK_CHECKOUT_ENV_VAR]: checkout,
+    }
+    const launch = detectAcpProviderLaunch('deepseek', context)
+    assert.ok(launch, 'the checkout directory resolves the configured launch')
+    assert.equal(launch.source, 'configured')
+    assert.equal(launch.processCwd, checkout)
+    assert.equal(launch.command, pnpm)
+
+    const deepseek = detectAcpProviderStatuses(context).find(
+      (status) => status.provider === 'deepseek',
+    )
+    assert.equal(deepseek.available, false, 'still disabled: the upstream gap stands')
+    assert.match(deepseek.detail, /Entry point detected/)
+    assert.match(deepseek.detail, /incremental streaming/)
+
+    // A plain file at the checkout path is not a source checkout.
+    const fileContext = liveDetectionContext()
+    fileContext.env = {
+      PATH: `${binDir}:/usr/bin:/bin`,
+      [DEEPSEEK_CHECKOUT_ENV_VAR]: pnpm,
+    }
+    assert.equal(detectAcpProviderLaunch('deepseek', fileContext), undefined)
+  } finally {
+    fs.rmSync(checkout, { recursive: true, force: true })
+    fs.rmSync(binDir, { recursive: true, force: true })
+  }
+})

@@ -108,6 +108,9 @@
 //   v1-zcode-guarded-modes-only the same peer sending only the v1 modes
 //                      state (spec field currentModeId "guarded"), no
 //                      configOptions
+//   v1-zcode-guarded-empty-options the same peer sending an EMPTY
+//                      configOptions array alongside the modes state (the
+//                      modes state must decide the mode classification)
 //   v1-zcode-yolo     bridge-shaped peer starting in "yolo"
 //   v1-zcode-edit     bridge-shaped peer starting in "edit" (the real CLI
 //                      auto-allows file-edit tools in edit mode)
@@ -119,6 +122,12 @@
 //   v2-zcode-guarded  v2 peer with the bridge's configOptions shape
 //                      starting in "guarded" (the switch is verified
 //                      through the set_config_option response)
+//   v2-zcode-unexpected-mode v2 ZCode-shaped peer whose set_config_option
+//                      answer reports a different unverified mode ("plan")
+//                      still current
+//   v2-zcode-unconfirmed-mode v2 ZCode-shaped peer whose set_config_option
+//                      answer carries no mode state at all (the switch
+//                      cannot be confirmed from the answer)
 //   trust-refused      v2 peer that logs Gemini-style untrusted-folder
 //                      stderr lines but otherwise behaves like v2
 //   trust-fatal        v2 peer that logs an untrusted-workspace stderr line
@@ -196,6 +205,7 @@ const V1_MODES = new Set([
   'v1-auth-methods',
   'v1-zcode-guarded',
   'v1-zcode-guarded-modes-only',
+  'v1-zcode-guarded-empty-options',
   'v1-zcode-yolo',
   'v1-zcode-edit',
   'v1-zcode-build',
@@ -208,19 +218,26 @@ const IS_V1_PEER = V1_MODES.has(mode)
  * ZCode-bridge-shaped mode fixtures: the vocabulary the published bridge
  * advertises (plan/build/edit/guarded/yolo), the initial mode each variant
  * starts in, and whether the switch should fail. `modesOnly` sends just the
- * v1 modes state (no configOptions); `vocabulary` narrows the offered
- * values (the no-build variant).
+ * v1 modes state (no configOptions); `emptyConfigOptions` sends an empty
+ * configOptions array alongside the modes state (the modes state must
+ * decide); `vocabulary` narrows the offered values (the no-build variant);
+ * `unexpectedSwitchMode` answers a v2 switch with a different unverified
+ * mode still current; `unconfirmedSwitch` answers a v2 switch with no mode
+ * state at all.
  */
 const ZCODE_VOCABULARY = ['plan', 'build', 'edit', 'guarded', 'yolo']
 const ZCODE_MODE_SPECS = {
   'v1-zcode-guarded': { initial: 'guarded' },
   'v1-zcode-guarded-modes-only': { initial: 'guarded', modesOnly: true },
+  'v1-zcode-guarded-empty-options': { initial: 'guarded', emptyConfigOptions: true },
   'v1-zcode-yolo': { initial: 'yolo' },
   'v1-zcode-edit': { initial: 'edit' },
   'v1-zcode-build': { initial: 'build' },
   'v1-zcode-no-build': { initial: 'guarded', vocabulary: ['plan', 'edit', 'guarded', 'yolo'] },
   'v1-zcode-reject': { initial: 'guarded', rejectSwitch: true },
   'v2-zcode-guarded': { initial: 'guarded' },
+  'v2-zcode-unexpected-mode': { initial: 'guarded', unexpectedSwitchMode: 'plan' },
+  'v2-zcode-unconfirmed-mode': { initial: 'guarded', unconfirmedSwitch: true },
 }
 const ZCODE_MODE_SPEC = ZCODE_MODE_SPECS[mode]
 /** Mutable mode state for the ZCode-shaped fixtures (follows switches). */
@@ -323,16 +340,18 @@ function sessionNewResult() {
       currentModeId: current,
       availableModes: vocabulary.map((value) => ({ id: value, name: value })),
     }
-    zcodeModeState.configOptions = [
-      {
-        id: 'mode',
-        name: 'Mode',
-        category: 'mode',
-        type: 'select',
-        currentValue: current,
-        options: vocabulary.map((value) => ({ value, name: value })),
-      },
-    ]
+    zcodeModeState.configOptions = ZCODE_MODE_SPEC.emptyConfigOptions
+      ? []
+      : [
+          {
+            id: 'mode',
+            name: 'Mode',
+            category: 'mode',
+            type: 'select',
+            currentValue: current,
+            options: vocabulary.map((value) => ({ value, name: value })),
+          },
+        ]
     if (ZCODE_MODE_SPEC.modesOnly) {
       return { sessionId, modes: zcodeModeState.modes }
     }
@@ -872,6 +891,12 @@ function handleMessage(message) {
           replyError(message.id, -32603, 'mode switch rejected by policy')
           return
         }
+        if (ZCODE_MODE_SPEC.unconfirmedSwitch) {
+          // Answers success but carries no mode state: the client cannot
+          // confirm the switch from the answer and must fail closed.
+          reply(message.id, {})
+          return
+        }
         const option = modeOptions.find(
           (entry) => (entry.configId ?? entry.id) === message.params.configId,
         )
@@ -879,7 +904,9 @@ function handleMessage(message) {
           replyError(message.id, -32602, 'Unknown config option')
           return
         }
-        option.currentValue = message.params.value
+        // The unexpected variant answers with a different (unverified)
+        // mode still current instead of the requested one.
+        option.currentValue = ZCODE_MODE_SPEC.unexpectedSwitchMode ?? message.params.value
         reply(message.id, { configOptions: modeOptions })
         return
       }

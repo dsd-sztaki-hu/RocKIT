@@ -2200,3 +2200,132 @@ test('a late sign-in completion after close is ignored', async () => {
     assert.equal(service.sessions.size, 0)
   })
 })
+
+test('deleting a resumed chat through its live id removes the stored identity', async () => {
+  await withService(async (service) => {
+    // One stored chat on disk, then closed.
+    const stored = await service.startSession({ provider: 'codex', cwd: '/tmp/crate' })
+    service.sessions.get(stored.id).adapter = fakeAdapter()
+    await service.sendMessage({ sessionId: stored.id, text: 'stored turn' })
+    await service.closeSession(stored.id)
+
+    // Reopened: a live record whose stored identity differs from its live
+    // id, persisting the same stored chat.
+    const reopened = await service.startSession({
+      provider: 'codex',
+      cwd: '/tmp/crate',
+      resumeSessionId: stored.id,
+    })
+    assert.notEqual(reopened.id, stored.id)
+    assert.equal(reopened.storedChatId, stored.id)
+
+    // Deleting through the LIVE id (a widget deleting the chat it shows)
+    // must remove the stored chat itself — the index entry and the stored
+    // transcript file — not a nonexistent live-id file that leaves the
+    // stored JSON on disk.
+    await service.deleteChatSession(reopened.id)
+    assert.equal(
+      fs.existsSync(path.join(service.sessionsRoot, `${stored.id}.json`)),
+      false,
+      'the stored transcript file is gone',
+    )
+    assert.equal(
+      fs.existsSync(path.join(service.sessionsRoot, `${reopened.id}.json`)),
+      false,
+      'no live-id file was left behind either',
+    )
+    assert.equal(service.sessions.has(reopened.id), false, 'the live record is gone')
+    assert.equal((await service.listChatSessions({ cwd: '/tmp/crate' })).length, 0)
+
+    // The stored id cannot be reopened as the deleted chat: a resume of it
+    // starts a fresh chat that carries none of the deleted transcript.
+    const resumed = await service.startSession({
+      provider: 'codex',
+      cwd: '/tmp/crate',
+      resumeSessionId: stored.id,
+    })
+    assert.equal(
+      resumed.messages.some((message) => message.text === 'stored turn'),
+      false,
+      'the deleted transcript never comes back',
+    )
+  })
+})
+
+test('clearing chat history removes closed chats transcript files too', async () => {
+  await withService(async (service) => {
+    const first = await service.startSession({ provider: 'codex', cwd: '/tmp/crate' })
+    service.sessions.get(first.id).adapter = fakeAdapter()
+    await service.sendMessage({ sessionId: first.id, text: 'one' })
+    await service.closeSession(first.id)
+    const second = await service.startSession({ provider: 'codex', cwd: '/tmp/crate' })
+    service.sessions.get(second.id).adapter = fakeAdapter()
+    await service.sendMessage({ sessionId: second.id, text: 'two' })
+    await service.closeSession(second.id)
+
+    // Both chats are closed: no live records exist for them, only stored
+    // files and index entries.
+    assert.equal(service.sessions.size, 0)
+    assert.equal(fs.existsSync(path.join(service.sessionsRoot, `${first.id}.json`)), true)
+    assert.equal(
+      fs.existsSync(path.join(service.sessionsRoot, `${second.id}.json`)),
+      true,
+    )
+
+    const cleared = await service.clearChatSessions({ cwd: '/tmp/crate' })
+    assert.equal(cleared, 2)
+    // The transcript files of closed chats are removed as well, not just
+    // their index entries: cleared history must not stay on disk,
+    // reopenable through a resume and re-indexed by a later write.
+    assert.equal(
+      fs.existsSync(path.join(service.sessionsRoot, `${first.id}.json`)),
+      false,
+      'the first closed chat file is gone',
+    )
+    assert.equal(
+      fs.existsSync(path.join(service.sessionsRoot, `${second.id}.json`)),
+      false,
+      'the second closed chat file is gone',
+    )
+    assert.equal((await service.listChatSessions({ cwd: '/tmp/crate' })).length, 0)
+  })
+})
+
+test('closing the writer after a stored-id rename keeps the new title', async () => {
+  await withService(async (service) => {
+    const stored = await service.startSession({ provider: 'codex', cwd: '/tmp/crate' })
+    service.sessions.get(stored.id).adapter = fakeAdapter()
+    await service.sendMessage({ sessionId: stored.id, text: 'hello' })
+    await service.closeSession(stored.id)
+
+    // Reopened under a live id that differs from the stored one.
+    const reopened = await service.startSession({
+      provider: 'codex',
+      cwd: '/tmp/crate',
+      resumeSessionId: stored.id,
+    })
+    service.sessions.get(reopened.id).adapter = fakeAdapter()
+
+    // Renaming through the STORED id (the id the history listing shows)
+    // while the reopened writer is live: the session map is keyed by live
+    // ids, so the rename must still reach the open writer's record.
+    const renamed = await service.renameChatSession(stored.id, 'Renamed while open')
+    assert.equal(renamed.title, 'Renamed while open')
+    assert.equal(
+      service.sessions.get(reopened.id).title,
+      'Renamed while open',
+      "the live writer's title stays in sync",
+    )
+
+    // The closing writer's sanctioned final persist must keep the rename,
+    // not restore the title captured when the chat was reopened.
+    await service.closeSession(reopened.id)
+    const after = service.readStoredSession(stored.id)
+    assert.ok(after, 'the stored chat survives the close')
+    assert.equal(after.title, 'Renamed while open')
+    assert.equal(
+      (await service.listChatSessions({ cwd: '/tmp/crate' }))[0].title,
+      'Renamed while open',
+    )
+  })
+})

@@ -89,3 +89,20 @@ export function sessionCompletionIsCurrent(
 ): boolean {
   return current !== undefined && current.id === sessionId
 }
+
+/**
+ * True when a backend completion may still write through to the widget:
+ * the widget must be alive (not disposed) and showing the completion's
+ * session. A completion that settles after the widget was disposed — a
+ * history reopen still pending, a refresh in flight — is dropped and its
+ * late-returned backend session closed instead, so a gone widget neither
+ * leaks a backend session (and its single-writer slot) nor fires side
+ * effects (the Dataverse replacement prompt) from a stale completion.
+ */
+export function widgetAcceptsSessionCompletion(
+  current: Pick<NativeAgentSession, 'id'> | undefined,
+  sessionId: string | undefined,
+  widgetDisposed: boolean,
+): boolean {
+  return !widgetDisposed && sessionCompletionIsCurrent(current, sessionId)
+}

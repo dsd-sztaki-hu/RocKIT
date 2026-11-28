@@ -33,6 +33,15 @@ export interface AcpDetectionContext {
   homeDir?: string
   /** Returns true when the given absolute path exists (and is executable). */
   exists(absolutePath: string): boolean
+  /**
+   * Returns true when the given absolute path exists and is a directory.
+   * Optional so file-shaped test doubles keep working unchanged; the
+   * production context always provides it. Detectors that legitimately
+   * resolve a directory (the DeepSeek Harness source checkout) use it,
+   * because the is-file {@link exists} predicate rejects directories by
+   * design.
+   */
+  isDirectory?: (absolutePath: string) => boolean
 }
 
 /**
@@ -240,7 +249,13 @@ function resolveDeepSeekConfigured(
   if (!checkout) {
     return undefined
   }
-  if (!context.exists(checkout)) {
+  // The checkout is a source directory, not an executable file: the is-file
+  // `exists` predicate rejects directories by design (an executable must be
+  // an actual file), so the directory predicate decides here. Contexts
+  // without one (file-shaped test doubles) keep the legacy file check. A
+  // resolved checkout with pnpm stays disabled through the acceptance
+  // blocker below — the real upstream gap is shown, not an install hint.
+  if (!(context.isDirectory?.(checkout) ?? context.exists(checkout))) {
     return undefined
   }
   // The harness checkout is the process working directory; the crate
@@ -382,7 +397,8 @@ function zcodeCliBundleCandidates(context: AcpDetectionContext): string[] {
  * conservatively:
  *
  * 1. An explicit ZCODE_BIN wins — the bridge uses it verbatim, so detection
- *    requires an existing absolute file; anything else is a
+ *    requires an existing absolute file the bridge can spawn directly (on
+ *    Windows, not a .cmd/.bat shim); anything else is a
  *    misconfiguration reported as a missing runtime, never silently
  *    re-discovered behind the user's configured value.
  * 2. PATH, but only where the bridge's PATH rule is correct: Linux desktop
@@ -401,7 +417,16 @@ function zcodeCliBundleCandidates(context: AcpDetectionContext): string[] {
 function resolveZcodeHeadlessCli(context: AcpDetectionContext): string | undefined {
   const explicit = context.env[ZCODE_BIN_ENV_VAR]?.trim()
   if (explicit) {
-    return isAbsoluteForPlatform(explicit, context.platform) && context.exists(explicit)
+    // An explicit value wins — the bridge uses it verbatim — so it must be
+    // an existing absolute file the bridge can actually spawn. On Windows
+    // that excludes .cmd/.bat shims (the bridge spawns the pinned non-JS
+    // ZCODE_BIN itself with no shell and Node refuses them there), which
+    // is the same misconfiguration as a missing file: reported as the
+    // missing runtime, never silently re-discovered behind the user's
+    // configured value.
+    return isAbsoluteForPlatform(explicit, context.platform) &&
+      context.exists(explicit) &&
+      !isWindowsCmdShim(explicit, context.platform)
       ? explicit
       : undefined
   }
@@ -452,6 +477,14 @@ function resolveZcodeCompanions(
 function zcodeMissingRuntimeHint(context: AcpDetectionContext): string {
   const explicit = context.env[ZCODE_BIN_ENV_VAR]?.trim()
   if (explicit) {
+    if (isWindowsCmdShim(explicit, context.platform)) {
+      return (
+        `${ZCODE_BIN_ENV_VAR} is set to a Windows .cmd/.bat shim (${explicit}); the bridge ` +
+        'spawns the pinned CLI directly with no shell and Node refuses those shims, so it ' +
+        'cannot launch the headless CLI. Point ZCODE_BIN at a directly spawnable entry ' +
+        '(for example the desktop bundle zcode.cjs) or unset it so the bundle is used'
+      )
+    }
     return (
       `${ZCODE_BIN_ENV_VAR} is set but does not name an existing absolute file ` +
       `(${explicit}); point it at the headless ZCode CLI or unset it so the ` +
@@ -736,6 +769,16 @@ function isAbsoluteForPlatform(value: string, platform: NodeJS.Platform): boolea
     return /^[a-zA-Z]:[\\/]/.test(value) || /^\\\\[^\\]+\\[^\\]+/.test(value)
   }
   return value.startsWith('/')
+}
+
+/**
+ * True for Windows .cmd/.bat shim paths: Node refuses them on a direct
+ * spawn (CVE-2024-27980), and the published ZCode bridge launches the
+ * pinned non-JS ZCODE_BIN itself with no shell, so such a value can never
+ * be the headless CLI the bridge needs.
+ */
+function isWindowsCmdShim(value: string, platform: NodeJS.Platform): boolean {
+  return isWindowsPlatform(platform) && /\.(cmd|bat)$/i.test(value)
 }
 
 /**
@@ -1027,6 +1070,13 @@ export function liveDetectionContext(): AcpDetectionContext {
         }
         fs.accessSync(absolutePath, process.platform === 'win32' ? fs.constants.F_OK : fs.constants.X_OK)
         return true
+      } catch {
+        return false
+      }
+    },
+    isDirectory: (absolutePath: string): boolean => {
+      try {
+        return fs.statSync(absolutePath).isDirectory()
       } catch {
         return false
       }

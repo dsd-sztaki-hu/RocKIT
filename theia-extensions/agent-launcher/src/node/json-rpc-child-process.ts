@@ -6,6 +6,7 @@
 
 import { EventEmitter } from 'events'
 import { ChildProcessWithoutNullStreams, spawn, execFileSync } from 'child_process'
+import { StringDecoder } from 'node:string_decoder'
 import * as fs from 'fs'
 
 export interface JsonRpcMessage {
@@ -439,6 +440,16 @@ export class JsonRpcChildProcess extends EventEmitter {
   protected child: ChildProcessWithoutNullStreams
   protected nextId = 1
   protected stdoutBuffer = ''
+  /**
+   * Incremental UTF-8 decoder for stdout: a multibyte character split
+   * across two stdout chunk boundaries must be reassembled before
+   * decoding, which per-chunk `Buffer.toString('utf8')` cannot do — it
+   * would corrupt the partial sequence into replacement characters and
+   * silently mangle the message text. The decoder buffers the incomplete
+   * trailing sequence and completes it with the next chunk; framing
+   * (newline-delimited JSON) and every size bound stay unchanged.
+   */
+  protected readonly stdoutDecoder = new StringDecoder('utf8')
   protected disposed = false
   /**
    * True once the child `exit` event fired. From that moment the pid may be
@@ -707,7 +718,7 @@ export class JsonRpcChildProcess extends EventEmitter {
   }
 
   protected handleStdout(chunk: Buffer): void {
-    this.stdoutBuffer += chunk.toString('utf8')
+    this.stdoutBuffer += this.stdoutDecoder.write(chunk)
     while (true) {
       const lineEnd = this.stdoutBuffer.indexOf('\n')
       if (lineEnd < 0) {

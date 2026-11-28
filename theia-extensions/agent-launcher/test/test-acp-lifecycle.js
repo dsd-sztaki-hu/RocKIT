@@ -683,6 +683,121 @@ test('a v2 ZCode-shaped guarded session is switched with the response verified',
   })
 })
 
+test('a ZCode session with empty v1 configOptions still switches through its modes state', async () => {
+  await withTempLog(async (logPath, cwd) => {
+    const record = makeRecord(cwd)
+    // The published bridge can send an empty configOptions array alongside
+    // the v1 modes state: the modes state is the mode surface that
+    // decides, so a guarded session must still be switched (or refused)
+    // instead of silently running auto-approving behind the empty list.
+    const adapter = new AcpAgentAdapter(
+      zcodeLaunch('v1-zcode-guarded-empty-options', logPath),
+      record,
+      () => {},
+    )
+    await adapter.send('hello')
+    await waitFor(
+      () => record.session.status === 'ready',
+      'turn completion after mode switch',
+    )
+    await shutdown(adapter, logPath)
+
+    const switchRequest = received(logPath, 'session/set_mode')[0]
+    assert.ok(switchRequest, 'the guarded mode from the modes state was switched away')
+    assert.equal(switchRequest.params.modeId, 'build')
+    assert.equal(received(logPath, 'session/prompt').length, 1)
+  })
+})
+
+test('a v2 ZCode switch answered with an unverified mode fails closed', async () => {
+  await withTempLog(async (logPath, cwd) => {
+    const record = makeRecord(cwd)
+    const adapter = new AcpAgentAdapter(
+      zcodeLaunch('v2-zcode-unexpected-mode', logPath),
+      record,
+      () => {},
+    )
+    await assert.rejects(adapter.send('hello'), (error) => {
+      assert.match(error.message, /cannot run with manual approvals/)
+      assert.match(error.message, /unverified permission mode "plan"/)
+      return true
+    })
+    assert.equal(received(logPath, 'session/prompt').length, 0)
+    const pids = [...new Set(readLog(logPath).map((entry) => entry.pid))]
+    await waitFor(() => pids.every(isDead), 'failed-setup connection release')
+  })
+})
+
+test('a v2 ZCode switch without mode confirmation fails closed', async () => {
+  await withTempLog(async (logPath, cwd) => {
+    const record = makeRecord(cwd)
+    const adapter = new AcpAgentAdapter(
+      zcodeLaunch('v2-zcode-unconfirmed-mode', logPath),
+      record,
+      () => {},
+    )
+    await assert.rejects(adapter.send('hello'), (error) => {
+      assert.match(error.message, /cannot run with manual approvals/)
+      assert.match(error.message, /not confirmed/)
+      return true
+    })
+    assert.equal(received(logPath, 'session/prompt').length, 0)
+    const pids = [...new Set(readLog(logPath).map((entry) => entry.pid))]
+    await waitFor(() => pids.every(isDead), 'failed-setup connection release')
+  })
+})
+
+test('stdout split mid-multibyte-character is decoded incrementally, not corrupted', async () => {
+  // Two JSON lines whose text contains multibyte characters; the child
+  // writes a first chunk ending inside the em dash of line 1, then the
+  // rest after a gap, so the transport receives a partial UTF-8 sequence
+  // at a chunk boundary. Per-chunk Buffer.toString would corrupt it into
+  // replacement characters; incremental decoding must reassemble it, with
+  // the newline framing of both lines preserved.
+  const text = 'höllo wörld — 你好，世界'
+  const line1 = `${JSON.stringify({ jsonrpc: '2.0', method: 'first', params: { text } })}\n`
+  const line2 = `${JSON.stringify({ jsonrpc: '2.0', method: 'second', params: { text } })}\n`
+  const bytes = Buffer.from(line1 + line2, 'utf8')
+  const splitAt = bytes.indexOf(Buffer.from('—', 'utf8')) + 1
+  assert.ok(
+    splitAt > 0 && splitAt < bytes.length,
+    'the split lands inside a multibyte sequence',
+  )
+  const script = `
+    const bytes = Buffer.from(${JSON.stringify(bytes.toString('base64'))}, 'base64')
+    process.stdout.write(bytes.slice(0, ${splitAt}))
+    setTimeout(() => process.stdout.write(bytes.slice(${splitAt})), 50)
+  `
+  const rpc = new JsonRpcChildProcess(
+    process.execPath,
+    ['-e', script],
+    os.tmpdir(),
+    process.env,
+  )
+  const receivedMessages = new Promise((resolve, reject) => {
+    const messages = []
+    rpc.on('message', (message) => {
+      messages.push(message)
+      if (messages.length === 2) {
+        resolve(messages)
+      }
+    })
+    rpc.on('exit', () =>
+      reject(new Error('the process exited before both messages arrived')),
+    )
+    setTimeout(
+      () => reject(new Error('timed out waiting for the messages')),
+      5000,
+    ).unref()
+  })
+  const messages = await receivedMessages
+  assert.equal(messages[0].method, 'first')
+  assert.equal(messages[0].params.text, text, 'the first line text is intact')
+  assert.equal(messages[1].method, 'second')
+  assert.equal(messages[1].params.text, text, 'the second line text is intact')
+  rpc.dispose()
+})
+
 test('an agent reporting an untrusted workspace surfaces the launch trust hint', async () => {
   await withTempLog(async (logPath, cwd) => {
     const record = makeRecord(cwd)

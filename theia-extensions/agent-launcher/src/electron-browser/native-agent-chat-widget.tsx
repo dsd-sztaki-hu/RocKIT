@@ -36,7 +36,7 @@ import {
 import {
   buildNativeAgentTimeline,
   NativeAgentTimelineItem,
-  sessionCompletionIsCurrent,
+  widgetAcceptsSessionCompletion,
 } from './native-chat-view-model'
 import './native-agent-chat.css'
 
@@ -1535,10 +1535,19 @@ export class NativeAgentChatWidget extends ReactWidget {
     // session it starts is history-only (read-only, no adapter), so it can
     // never produce a send-capable chat missing the RO-Crate proxy — the
     // normal launcher open is what prepares MCP for send-capable chats.
-    this.session = await this.nativeAgentService.startSession({
+    const session = await this.nativeAgentService.startSession({
       ...options,
       historyOnly: options.mcpServer === undefined,
     })
+    if (this.isDisposed) {
+      // The widget went away while the start was pending: dispose already
+      // closed whatever session this widget held, and the late-returned
+      // session (with its backend record and writer slot) must not survive
+      // behind a gone widget.
+      await this.closeLiveSession(session.id)
+      return
+    }
+    this.session = session
     await this.refreshPromptHistory()
     this.updateTitle()
     this.update()
@@ -1782,6 +1791,18 @@ export class NativeAgentChatWidget extends ReactWidget {
   }
 
   /**
+   * True when a backend completion — a send's returned session, a refresh
+   * snapshot, a sign-in result — may still write through to this widget:
+   * it must be alive and showing the completion's session. A completion
+   * that settles after the widget was disposed (a history reopen still
+   * pending, a refresh in flight) is dropped instead of updating a gone
+   * widget or firing its side effects.
+   */
+  protected completionIsCurrent(sessionId: string | undefined): boolean {
+    return widgetAcceptsSessionCompletion(this.session, sessionId, this.isDisposed)
+  }
+
+  /**
    * Closes a live backend session this widget is done with, so a chat
    * switch never leaves a second live record (and its agent process)
    * running behind the widget — each open owns exactly one live session.
@@ -1796,12 +1817,21 @@ export class NativeAgentChatWidget extends ReactWidget {
 
   protected async startFreshChatSession(): Promise<void> {
     try {
-      this.session = await this.nativeAgentService.startSession({
+      const next = await this.nativeAgentService.startSession({
         provider: this.provider,
         cwd: this.cwd,
         mcpServer: this.mcpServer,
         historyOnly: this.mcpServer === undefined,
       })
+      if (this.isDisposed) {
+        // The widget went away while the fresh start was pending: the
+        // late-returned session (with its backend record and writer slot)
+        // must not survive behind a gone widget — dispose already closed
+        // the chat this widget held.
+        await this.closeLiveSession(next.id)
+        return
+      }
+      this.session = next
     } catch (error) {
       // A fresh chat needs the provider's entry point installed (the
       // backend's installed-only gate): when it is not — for example after
@@ -1842,6 +1872,14 @@ export class NativeAgentChatWidget extends ReactWidget {
           error instanceof Error ? error.message : String(error),
         ),
       )
+      return
+    }
+    if (this.isDisposed) {
+      // The widget went away while the reopen was pending: dispose already
+      // closed the chat this widget was moving away from, and the reopened
+      // session must not survive — its backend record and reserved writer
+      // slot included — behind a gone widget.
+      await this.closeLiveSession(next.id)
       return
     }
     // Switch only on success, then close the live session this widget is
@@ -1970,33 +2008,35 @@ export class NativeAgentChatWidget extends ReactWidget {
     try {
       const session = await this.nativeAgentService.getSession(sessionId)
       // A refresh that settles after the widget switched chats (or closed)
-      // is ignored: it describes the old session, and the currently open
-      // chat keeps its own state.
-      if (session && sessionCompletionIsCurrent(this.session, sessionId)) {
+      // is ignored: it describes the old session — or arrives for a widget
+      // that is gone — and the currently open chat keeps its own state. A
+      // disposed widget is never updated and never runs the refresh's side
+      // effects (the Dataverse replacement prompt).
+      if (session && this.completionIsCurrent(sessionId)) {
         this.session = session
         this.updateTitle()
         this.update()
         void this.maybePromptForDataverseCrateReplacement()
       }
       if (
-        sessionCompletionIsCurrent(this.session, sessionId) &&
+        this.completionIsCurrent(sessionId) &&
         this.session?.status === 'running' &&
         Date.now() < this.sessionRefreshUntil
       ) {
         this.scheduleSessionRefresh(1000)
       }
     } catch (error) {
-      if (
-        sessionCompletionIsCurrent(this.session, sessionId) &&
-        Date.now() < this.sessionRefreshUntil
-      ) {
+      if (this.completionIsCurrent(sessionId) && Date.now() < this.sessionRefreshUntil) {
         this.scheduleSessionRefresh(1000)
       }
     }
   }
 
   protected maybePromptForDataverseCrateReplacement(): void {
-    if (this.dataverseReplacementPrompt) {
+    // A disposed widget never starts the prompt chain — not from a stale
+    // refresh, not from a send settling after close: the ConfirmDialog
+    // (and the file write it can trigger) belongs to a live chat only.
+    if (this.isDisposed || this.dataverseReplacementPrompt) {
       return
     }
     const candidate = this.findDataverseUploadReplacementCandidate()
@@ -2393,11 +2433,14 @@ export class NativeAgentChatWidget extends ReactWidget {
     const session = await this.nativeAgentService.authenticate(sessionId)
     // The sign-in ran for the session that owned the card (captured at
     // click); only its completion must not flip the widget back to a chat
-    // the user already switched away from.
-    if (session && sessionCompletionIsCurrent(this.session, sessionId)) {
+    // the user already switched away from — or update a widget that is
+    // gone.
+    if (session && this.completionIsCurrent(sessionId)) {
       this.session = session
     }
-    this.update()
+    if (!this.isDisposed) {
+      this.update()
+    }
   }
 
   protected readonly handleSend = async (text: string): Promise<void> => {
@@ -2425,7 +2468,7 @@ export class NativeAgentChatWidget extends ReactWidget {
     let settledForAnotherChat = false
     try {
       const session = await Promise.race([request, stoppedByUser])
-      if (session && sessionCompletionIsCurrent(this.session, sessionId)) {
+      if (session && this.completionIsCurrent(sessionId)) {
         // A completion for a session this widget switched away from (or
         // that was closed) mid-send is ignored: its outcome already
         // reached that chat through the session event stream, and the
@@ -2433,7 +2476,7 @@ export class NativeAgentChatWidget extends ReactWidget {
         this.session = session
       }
     } catch (error) {
-      if (sessionCompletionIsCurrent(this.session, sessionId)) {
+      if (this.completionIsCurrent(sessionId)) {
         throw error
       }
       // The send failed for a chat this widget no longer shows: reported
@@ -2449,7 +2492,9 @@ export class NativeAgentChatWidget extends ReactWidget {
       // the session event stream already reports it in the chat.
       request.then(() => undefined, () => undefined)
     }
-    if (settledForAnotherChat) {
+    if (settledForAnotherChat || this.isDisposed) {
+      // A send that settled for another chat — or for a widget that is
+      // gone — has nothing left to refresh or prompt here.
       return
     }
     await this.refreshPromptHistory()

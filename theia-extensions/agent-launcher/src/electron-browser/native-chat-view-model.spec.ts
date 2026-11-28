@@ -9,6 +9,7 @@ import type { NativeAgentMessage } from '../common/native-agent-protocol'
 import {
   buildNativeAgentTimeline,
   sessionCompletionIsCurrent,
+  widgetAcceptsSessionCompletion,
 } from './native-chat-view-model'
 
 function message(
@@ -113,5 +114,24 @@ describe('native chat session completion staleness', () => {
   it('ignores a completion when no session is open (closed or failed open)', () => {
     expect(sessionCompletionIsCurrent(undefined, 'session-1')).to.be.false
     expect(sessionCompletionIsCurrent(undefined, undefined)).to.be.false
+  })
+})
+
+describe('native chat widget completion acceptance', () => {
+  it('accepts a completion for the session a live widget shows', () => {
+    expect(widgetAcceptsSessionCompletion({ id: 'session-1' }, 'session-1', false)).to.be
+      .true
+  })
+
+  it('ignores a completion after the widget was disposed', () => {
+    expect(widgetAcceptsSessionCompletion({ id: 'session-1' }, 'session-1', true)).to.be
+      .false
+  })
+
+  it('keeps ignoring completions for other sessions or with no open chat', () => {
+    expect(widgetAcceptsSessionCompletion({ id: 'session-2' }, 'session-1', false)).to.be
+      .false
+    expect(widgetAcceptsSessionCompletion(undefined, 'session-1', true)).to.be.false
+    expect(widgetAcceptsSessionCompletion(undefined, undefined, true)).to.be.false
   })
 })

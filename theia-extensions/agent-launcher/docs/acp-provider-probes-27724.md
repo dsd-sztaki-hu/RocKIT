@@ -1141,3 +1141,81 @@ close while a new writer has sent; delete/clear preventing
 resurrection; close keeping the finalized transcript; late sign-in),
 widget view-model specs (notice selection, completion staleness), and
 the existing suite (175 passing).
+
+## Independent-review corrections round 2 · 2026-11-28
+
+Eight focused corrections from the second independent review of the
+enablement round, each with a regression:
+
+1. **Delete/clear leaves no transcript JSON behind.** Deleting a resumed
+   chat through its live id now resolves the stored identity first, so the
+   index entry and the stored transcript file removed are the chat's own —
+   previously a nonexistent live-id file was removed while the stored JSON
+   survived, reopenable and re-indexable. Clearing chat history removes
+   every cleared stored chat's file, not only those with live records:
+   closed chats' transcripts no longer survive on disk behind the cleared
+   index. Late recreations stay guarded by the revoke-before-disposal and
+   writer-slot rules (service tests: delete-by-live-id of a resumed chat;
+   clear removes closed chats' files).
+2. **Rename survives the closing writer.** A rename through the stored id
+   (the id the history listing shows) now syncs every live record of that
+   stored chat, so the open writer's sanctioned final persist on close
+   keeps the new title instead of restoring the one captured at reopen
+   (service test: close-after-stored-id-rename keeps the title).
+3. **A disposed widget neither leaks sessions nor fires stale side
+   effects.** A `startSession` settling after dispose (history reopen,
+   fresh start, first open) closes its late-returned backend session —
+   record and writer slot included; a refresh settling after dispose is
+   dropped entirely, and the Dataverse replacement prompt chain gains an
+   entry guard, so a gone widget never runs it (pure rule
+   `widgetAcceptsSessionCompletion` + specs; widget wiring delegates to
+   it).
+4. **ZCode manual mode fails closed on both wire shapes.** A v1 peer
+   sending an empty/mode-less `configOptions` array alongside its `modes`
+   state is now classified from the modes it reports instead of silently
+   running auto-approving; and a verified manual vocabulary accepts only
+   the requested value — a v2 switch answer reporting a different,
+   unverified mode, or no mode state at all, fails setup before any
+   prompt, while the unspecified v1 `set_mode` answer is checked whenever
+   it does report state (mock-peer tests for all three shapes).
+5. **An explicit Windows `ZCODE_BIN` shim is a named misconfiguration.**
+   The bridge spawns the pinned CLI directly with no shell and Node
+   refuses `.cmd`/`.bat` there, so an absolute shim value is rejected like
+   any broken explicit value — reported as the missing runtime, never
+   silently re-discovered behind the configured value (registry tests:
+   shim rejected with the named hint; `.exe`/`.cjs` still resolve).
+6. **A production DeepSeek checkout directory resolves.** The is-file
+   `exists` predicate rejects directories by design, so the detection
+   context gains a directory predicate and the configured checkout is
+   validated through it: with the checkout and `pnpm` in place the launch
+   resolves and the availability scan shows the real upstream
+   incremental-streaming blocker, still disabled (registry test with a
+   real temp directory).
+7. **Shared JSON-RPC stdout decodes UTF-8 incrementally.** A multibyte
+   character split across stdout chunk boundaries is reassembled through
+   a `StringDecoder` instead of being corrupted into replacement
+   characters per chunk; framing, stderr passthrough, and every bound
+   stay unchanged (lifecycle test drives a real child writing a JSON
+   line split mid-em-dash).
+8. **Biome:** the new formatting deviations this round's changed lines
+   introduced (view-model spec, service/lifecycle/registry tests) are
+   fixed; the files' pre-existing biome diagnostics are untouched.
+
+**Verification.** agent-launcher suite 184/184 node tests plus 22/22
+view-model/spec mocha checks (three service, four lifecycle, two registry
+tests added); `yarn test:integration:mcp` green (transport touched); the
+package compiles clean; and a real-bridge mode-switch verification passed
+**23/23** (`/tmp/opencode/zcode-mode-switch-verify/`, isolated tree): for
+each of the user's own `ZCODE_ACP_MODE` = guarded/edit/yolo, the real
+bridge 0.96.3 + official .deb CLI session was switched to the verified
+manual `build` before any prompt, completed a warm-up turn, and surfaced a
+real `read_crate` permission round trip; a wire capture confirms the real
+0.96.3 `session/new` carries both the configOptions mode entry and the v1
+`modes` state. **Limits:** Linux protocol/local-fixture integration
+evidence only (loopback model fixture for hosted GLM credentials); no
+app-quit, saved-history, hosted-credential, or Windows/macOS evidence; the
+checkpoint-5 package proof for `defe6b62` that preceded this round ended
+its `package-linux` log at `executeElectronAsar started` with no
+packaged-codex/packaged-desktop phase run — the packaging-side outcome is
+the supervisor thread's to read, and this round changed no packaging
+inputs.
