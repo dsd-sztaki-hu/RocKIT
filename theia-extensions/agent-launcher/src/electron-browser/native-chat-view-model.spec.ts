@@ -8,6 +8,7 @@ import { expect } from 'chai'
 import type { NativeAgentMessage } from '../common/native-agent-protocol'
 import {
   buildNativeAgentTimeline,
+  dataverseReplacementMayApply,
   sessionCompletionIsCurrent,
   widgetAcceptsSessionCompletion,
 } from './native-chat-view-model'
@@ -133,5 +134,23 @@ describe('native chat widget completion acceptance', () => {
       .false
     expect(widgetAcceptsSessionCompletion(undefined, 'session-1', true)).to.be.false
     expect(widgetAcceptsSessionCompletion(undefined, undefined, true)).to.be.false
+  })
+})
+
+describe('dataverse replacement confirmation acceptance', () => {
+  it('applies an acceptance from a live widget', () => {
+    expect(dataverseReplacementMayApply(true, false)).to.be.true
+  })
+
+  it('ignores a cancelled or unanswered confirmation', () => {
+    expect(dataverseReplacementMayApply(false, false)).to.be.false
+    expect(dataverseReplacementMayApply(undefined, false)).to.be.false
+  })
+
+  it('ignores an acceptance that resolved after the widget was disposed', () => {
+    // The confirmation dialog is application-level and outlives the chat
+    // widget that opened it: an acceptance resolving after disposal must
+    // not replace the metadata or change the app state.
+    expect(dataverseReplacementMayApply(true, true)).to.be.false
   })
 })

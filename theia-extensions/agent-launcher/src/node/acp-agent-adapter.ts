@@ -1021,6 +1021,17 @@ export class AcpAgentAdapter implements Adapter {
     if (this.rpc) {
       this.releaseConnection()
     }
+    // A fresh connection is a fresh wire-id namespace: message ids and tool
+    // call ids the dead connection streamed must never map onto the new
+    // connection's rows. Without this reset, a retry after a streamed
+    // process exit appends the retried turn's chunks onto the dead turn's
+    // partial assistant row (v1 unkeyed chunks and reused v2 message ids
+    // resolve to the same map keys) and merges its tool updates into the
+    // dead turn's activity entry. The finalized partial rows stay in the
+    // transcript as the record of the dead turn.
+    this.assistantMessages.clear()
+    this.toolMessages.clear()
+    this.toolStates.clear()
     // A fresh connection re-arms runtime failure handling so a previous
     // crash cannot shadow errors from the new connection.
     this.runtimeFailure = undefined
@@ -1244,6 +1255,28 @@ export class AcpAgentAdapter implements Adapter {
   protected async applyManualApprovalMode(started: Record<string, any>): Promise<void> {
     const mode = this.permissionModeOption(started)
     if (!mode || !mode.autoApproving) {
+      if (
+        !mode &&
+        this.wireVersion === 2 &&
+        (this.launchConfig.manualModeValues?.length ||
+          this.launchConfig.autoApprovingModeValues?.length)
+      ) {
+        // A v2 session answer without a v2 permission-mode config option —
+        // an empty configOptions array, an option list without a mode
+        // entry, or no mode state at all — never confirms the permission
+        // mode for a launch that verified one. The v1 `modes` wire shape
+        // is not part of negotiated v2, so whatever it reports beside the
+        // empty option list cannot be trusted as the session's mode (a
+        // v2 peer reporting "build" only through modes stays unconfirmed).
+        // Fail closed before any prompt.
+        this.handleUnmanualApprovalMode(
+          'its ACP v2 session answer carried no permission-mode config option, so its ' +
+            'permission mode stays unconfirmed' +
+            (this.launchConfig.manualModeValues?.length
+              ? ` (verified manual modes: ${this.launchConfig.manualModeValues.join(', ')})`
+              : ''),
+        )
+      }
       return
     }
     const sessionId = this.record.providerSessionId!
@@ -1346,9 +1379,13 @@ export class AcpAgentAdapter implements Adapter {
    * Reads the session's permission-mode state: v2 carries `configOptions`
    * whose standardized `category: 'mode'` entry may use any `configId` and
    * may group its values; v1 carries a `modes` object (`currentModeId` per
-   * the spec, `currentMode` accepted for older peers). Returns the option's
-   * config id, its current value, whether that value auto-approves, and the
-   * manual value it offers (groups included).
+   * the spec, `currentMode` accepted for older peers). The v1 `modes`
+   * shape is read on a negotiated v1 wire only — on v2 the mode state must
+   * come from the configOptions entry, and an answer without one reports
+   * no mode at all (verified-vocabulary launches fail closed on that in
+   * {@link applyManualApprovalMode}). Returns the option's config id, its
+   * current value, whether that value auto-approves, and the manual value
+   * it offers (groups included).
    */
   protected permissionModeOption(
     started: Record<string, any>,
@@ -1421,11 +1458,18 @@ export class AcpAgentAdapter implements Adapter {
             : undefined,
         }
       }
-      // An option list without a mode entry is not itself mode state: fall
-      // through to the v1 `modes` object instead of deciding "no mode
-      // surface" — a v1 bridge that sends an empty configOptions array
-      // alongside its modes state must still be classified from the modes
-      // it reports, never left running auto-approving.
+      // An option list without a mode entry is not itself mode state. The
+      // v1 `modes` object below is the fallback for a negotiated v1 wire
+      // only — a v1 bridge that sends an empty configOptions array
+      // alongside its modes state is still classified from the modes it
+      // reports. On v2 the mode state must come from the configOptions
+      // entry: an answer without one leaves the mode unconfirmed, and a
+      // launch with a verified mode vocabulary fails closed on it (see
+      // applyManualApprovalMode) instead of trusting a v1 wire shape the
+      // negotiated protocol does not define.
+    }
+    if (this.wireVersion !== 1) {
+      return undefined
     }
     const modes = started.modes
     if (modes && typeof modes === 'object') {
@@ -1678,6 +1722,13 @@ export class AcpAgentAdapter implements Adapter {
       rpc.dispose()
       return
     }
+    // Capture the owned descendants before the protocol close: a provider
+    // that exits on `session/close` takes its /proc parentage with it, so
+    // the capture must happen while the root is still alive and walkable.
+    // dispose (and the synchronous shutdown kill) then reaches a
+    // daemonized helper safely by the captured identity even though the
+    // root is already gone by then — a later tree walk could not find it.
+    rpc.captureOwnedDescendants()
     const cleanupTimer = setTimeout(() => rpc.dispose(), ACP_CLOSE_TIMEOUT_MS)
     if (typeof cleanupTimer.unref === 'function') {
       cleanupTimer.unref()

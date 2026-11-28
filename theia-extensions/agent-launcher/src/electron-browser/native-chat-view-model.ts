@@ -106,3 +106,18 @@ export function widgetAcceptsSessionCompletion(
 ): boolean {
   return !widgetDisposed && sessionCompletionIsCurrent(current, sessionId)
 }
+
+/**
+ * True when a Dataverse RO-Crate replacement confirmation may still be
+ * applied: the user accepted AND the widget that asked is still alive. The
+ * confirmation dialog is application-level, so it stays open (and can be
+ * accepted) after its chat widget was disposed — an acceptance that
+ * resolves afterwards must not replace the local ro-crate-metadata.json
+ * or change the app state, because the chat that owed the answer is gone.
+ */
+export function dataverseReplacementMayApply(
+  accepted: boolean | undefined,
+  widgetDisposed: boolean,
+): boolean {
+  return Boolean(accepted) && !widgetDisposed
+}

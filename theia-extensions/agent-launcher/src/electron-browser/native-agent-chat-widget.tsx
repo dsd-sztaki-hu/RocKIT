@@ -35,6 +35,7 @@ import {
 } from '../common/native-agent-protocol'
 import {
   buildNativeAgentTimeline,
+  dataverseReplacementMayApply,
   NativeAgentTimelineItem,
   widgetAcceptsSessionCompletion,
 } from './native-chat-view-model'
@@ -2083,7 +2084,12 @@ export class NativeAgentChatWidget extends ReactWidget {
         'Keep Local Version',
       ),
     }).open()
-    if (!accepted) {
+    if (!dataverseReplacementMayApply(accepted, this.isDisposed)) {
+      // A cancellation stays a cancellation, and an acceptance that
+      // resolved after the widget was disposed is dropped: the dialog is
+      // application-level and outlives the chat that opened it, but the
+      // metadata write and the app state change belong to a live chat
+      // only.
       return
     }
     await this.replaceLocalRoCrateWithDataverseCrate(candidate)

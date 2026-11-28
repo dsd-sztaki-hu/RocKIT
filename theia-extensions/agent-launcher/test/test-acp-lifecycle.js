@@ -747,6 +747,118 @@ test('a v2 ZCode switch without mode confirmation fails closed', async () => {
   })
 })
 
+test('a v2 ZCode answer with empty configOptions and a v1 modes build fails closed', async () => {
+  await withTempLog(async (logPath, cwd) => {
+    const record = makeRecord(cwd)
+    // The reproduced review shape: negotiated v2, and session/new answers
+    // an EMPTY configOptions array alongside the v1 `modes` wire shape
+    // reporting the manual "build". The v1 shape is not part of negotiated
+    // v2, so the mode stays unconfirmed and the session fails closed
+    // before any prompt — even though the v1-shaped state names a manual
+    // value. The v1 fallback stays reserved for negotiated v1 wires (its
+    // own test above).
+    const adapter = new AcpAgentAdapter(
+      zcodeLaunch('v2-zcode-empty-options', logPath),
+      record,
+      () => {},
+    )
+    try {
+      await assert.rejects(adapter.send('hello'), (error) => {
+        assert.match(error.message, /cannot run with manual approvals/)
+        assert.match(error.message, /no permission-mode config option/)
+        return true
+      })
+      await shutdown(adapter, logPath)
+      assert.equal(
+        received(logPath, 'session/prompt').length, 0,
+        'no prompt left before the mode was confirmed',
+      )
+      assert.equal(
+        received(logPath, 'session/set_config_option').length, 0,
+        'no switch was attempted for unconfirmed mode state',
+      )
+    } finally {
+      // Dispose even on an assertion failure: a resolved send would leave
+      // the mock's pipes holding the test process open.
+      adapter.dispose()
+    }
+  })
+})
+
+test('a retry after a streamed v2 process exit uses a distinct assistant row', async () => {
+  await withTempLog(async (logPath, cwd) => {
+    const record = makeRecord(cwd)
+    const adapter = new AcpAgentAdapter(mockLaunch('exit-on-crash', logPath), record, () => {})
+    try {
+      // First turn: the v2 peer answers the prompt request (message
+      // inserted), streams one partial message, then dies mid-turn — the
+      // failure reaches the session through the process exit, not the
+      // prompt answer.
+      await adapter.send('please crash-now')
+      await waitFor(() => record.session.status === 'error', 'error status after process exit')
+      const partial = record.session.messages.find((message) => message.role === 'assistant')
+      assert.ok(partial, 'the dead turn left its partial assistant row')
+      assert.equal(partial.text, 'partial')
+      assert.equal(partial.streaming, false, 'the partial row was finalized')
+
+      // Retry: a fresh process reuses the same wire ids (messageId "m1"),
+      // so only a reset of the per-connection stream state gives the
+      // retried turn its own assistant row.
+      await adapter.send('hello')
+      await waitFor(() => record.session.status === 'ready', 'turn completion after retry')
+      const assistants = record.session.messages.filter((message) => message.role === 'assistant')
+      assert.equal(assistants.length, 2, 'the retry streamed into its own row')
+      assert.deepEqual(
+        assistants.map((message) => message.text),
+        ['partial', 'Hello, world'],
+        'no partialpartial concatenation on a shared row',
+      )
+      assert.notEqual(assistants[0].id, assistants[1].id)
+    } finally {
+      adapter.dispose()
+    }
+  })
+})
+
+test('a retry after a streamed v1 process exit uses distinct rows and activity', async () => {
+  await withTempLog(async (logPath, cwd) => {
+    const record = makeRecord(cwd)
+    const adapter = new AcpAgentAdapter(mockLaunch('v1-exit-on-crash', logPath), record, () => {})
+    try {
+      // First turn: the v1 peer streams unkeyed chunks ("Hel"+"lo") and a
+      // tool call, then dies mid-turn.
+      await assert.rejects(adapter.send('please crash-now'), /exited \(code=3/)
+      assert.equal(
+        record.session.messages.filter((message) => message.role === 'assistant').length,
+        1,
+        'the dead turn left its partial assistant row',
+      )
+
+      // Retry: the fresh v1 process streams unkeyed chunks again and reuses
+      // toolCallId "t1", so both the assistant row and the tool activity
+      // must be distinct — never appended onto or merged with the dead
+      // turn's entries.
+      await adapter.send('hello')
+      await waitFor(() => record.session.status === 'ready', 'turn completion after retry')
+      const assistants = record.session.messages.filter((message) => message.role === 'assistant')
+      assert.equal(assistants.length, 2, 'the retry streamed into its own row')
+      assert.deepEqual(
+        assistants.map((message) => message.text),
+        ['Hello', 'Hello'],
+        'no partialpartial concatenation on the shared unkeyed row',
+      )
+      assert.notEqual(assistants[0].id, assistants[1].id)
+      const toolActivities = record.session.messages.filter(
+        (message) => message.role === 'activity' && /Reading crate/.test(message.text),
+      )
+      assert.equal(toolActivities.length, 2, 'the retried turn got its own tool activity row')
+      assert.notEqual(toolActivities[0].id, toolActivities[1].id)
+    } finally {
+      adapter.dispose()
+    }
+  })
+})
+
 test('stdout split mid-multibyte-character is decoded incrementally, not corrupted', async () => {
   // Two JSON lines whose text contains multibyte characters; the child
   // writes a first chunk ending inside the em dash of line 1, then the
@@ -1004,6 +1116,39 @@ test('normal close kills a daemonized helper that left the process group', async
         'daemonized helper killed by graceful close',
       )
       await waitFor(() => isDead(mockPid), 'mock agent killed by graceful close')
+    } finally {
+      adapter.dispose()
+    }
+  })
+})
+
+test('a provider that exits on session/close leaves no detached helper behind', async () => {
+  await withTempLog(async (logPath, cwd) => {
+    const record = makeRecord(cwd)
+    const adapter = new AcpAgentAdapter(
+      mockLaunch('daemonize-exit-on-close', logPath),
+      record,
+      () => {},
+    )
+    try {
+      await adapter.send('hello')
+      await waitFor(() => record.session.status === 'ready', 'turn completion')
+      const daemon = await waitForReadyDaemon(logPath)
+      const mockPid = readLog(logPath).find((entry) => !entry.daemon).pid
+      assert.equal(isOwnedMarkerAlive(daemon.pid, daemon.marker), true, 'the helper runs detached')
+
+      adapter.dispose()
+
+      // The root exits on the protocol close by itself and never answers,
+      // so disposal runs with the root already gone: no tree walk could
+      // find the reparented helper anymore — only the identity captured
+      // BEFORE session/close can still reach it, and dispose kills it
+      // safely by that identity.
+      await waitFor(() => isDead(mockPid), 'root exited on the protocol close')
+      await waitFor(
+        () => !isOwnedMarkerAlive(daemon.pid, daemon.marker),
+        'helper killed by its pre-close captured identity',
+      )
     } finally {
       adapter.dispose()
     }

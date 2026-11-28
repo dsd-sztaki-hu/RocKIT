@@ -1973,6 +1973,136 @@ test('deleting a stored chat while its writer is still starting fails the start 
   })
 })
 
+test('a rename by stored id while the writer start is pending survives registration and close', async () => {
+  await withService(async (service) => {
+    const stored = {
+      id: 'session-rename-while-starting',
+      provider: 'codex',
+      cwd: '/tmp/crate',
+      title: 'Original title',
+      preview: 'old answer',
+      createdAt: '2026-01-01T00:00:00.000Z',
+      updatedAt: '2026-01-01T00:00:01.000Z',
+      messageCount: 2,
+      messages: [
+        { id: 'm1', role: 'user', text: 'old question', createdAt: '2026-01-01T00:00:00.000Z' },
+        { id: 'm2', role: 'assistant', text: 'old answer', createdAt: '2026-01-01T00:00:01.000Z' },
+      ],
+    }
+    fs.mkdirSync(service.sessionsRoot, { recursive: true })
+    fs.writeFileSync(
+      path.join(service.sessionsRoot, `${stored.id}.json`),
+      JSON.stringify(stored),
+    )
+    fs.writeFileSync(
+      path.join(service.historyRoot, 'sessions-index.json'),
+      JSON.stringify([stored]),
+    )
+
+    // Hold the reopen inside its async launch validation: the writer slot
+    // is reserved synchronously, but no live record exists yet for a rename
+    // by the stored id to sync.
+    const originalCreateAdapter = service.createAdapter.bind(service)
+    let resumeCreate
+    service.createAdapter = async (provider, record) => {
+      await new Promise((resolve) => {
+        resumeCreate = resolve
+      })
+      return originalCreateAdapter(provider, record)
+    }
+    const starting = service.startSession({
+      provider: 'codex',
+      cwd: '/tmp/crate',
+      resumeSessionId: stored.id,
+    })
+    const renamed = await service.renameChatSession(stored.id, 'Renamed while starting')
+    assert.equal(renamed.title, 'Renamed while starting')
+    resumeCreate()
+    const writer = await starting
+    assert.equal(writer.readOnly, undefined, 'the pending start became the writer')
+
+    // The registration and the writer's first publish must keep the rename
+    // instead of writing the pre-rename snapshot title back over it.
+    const record = service.sessions.get(writer.id)
+    assert.equal(record.title, 'Renamed while starting')
+    assert.equal(service.readStoredSession(stored.id).title, 'Renamed while starting')
+
+    // The closing persist keeps it too.
+    await service.closeSession(writer.id)
+    assert.equal(service.readStoredSession(stored.id).title, 'Renamed while starting')
+    const listed = await service.listChatSessions()
+    assert.equal(
+      listed.find((entry) => entry.id === stored.id)?.title,
+      'Renamed while starting',
+    )
+  })
+})
+
+test('a deleted or cleared chat whose pending reopen also fails its adapter creation is not returned read-only', async () => {
+  for (const removal of ['delete', 'clear']) {
+    await withService(async (service) => {
+      const stored = {
+        id: `session-reject-after-${removal}`,
+        provider: 'codex',
+        cwd: '/tmp/crate',
+        title: 'Reject race chat',
+        preview: 'old answer',
+        createdAt: '2026-01-01T00:00:00.000Z',
+        updatedAt: '2026-01-01T00:00:01.000Z',
+        messageCount: 2,
+        messages: [
+          { id: 'm1', role: 'user', text: 'old question', createdAt: '2026-01-01T00:00:00.000Z' },
+          { id: 'm2', role: 'assistant', text: 'old answer', createdAt: '2026-01-01T00:00:01.000Z' },
+        ],
+      }
+      fs.mkdirSync(service.sessionsRoot, { recursive: true })
+      fs.writeFileSync(
+        path.join(service.sessionsRoot, `${stored.id}.json`),
+        JSON.stringify(stored),
+      )
+      fs.writeFileSync(
+        path.join(service.historyRoot, 'sessions-index.json'),
+        JSON.stringify([stored]),
+      )
+
+      // The reopen's adapter creation is gated, then rejects (a provider
+      // that disappeared): the read-only fallback would normally keep the
+      // saved chat readable, but the chat was deleted/cleared while the
+      // start was still pending.
+      let resumeCreate
+      service.createAdapter = async () => {
+        await new Promise((resolve) => {
+          resumeCreate = resolve
+        })
+        throw new Error('claude-agent-acp is not available for embedded chat.')
+      }
+      const starting = service.startSession({
+        provider: 'codex',
+        cwd: '/tmp/crate',
+        resumeSessionId: stored.id,
+      })
+      if (removal === 'delete') {
+        await service.deleteChatSession(stored.id)
+      } else {
+        const removed = await service.clearChatSessions({ cwd: '/tmp/crate' })
+        assert.equal(removed, 1, `the clear removed the stored chat (${removal})`)
+      }
+      resumeCreate()
+
+      // Revocation wins over the read-only fallback: the deleted
+      // transcript must not come back as a session.
+      await assert.rejects(starting, /was deleted while it was opening/)
+      assert.equal(service.sessions.size, 0, `no read-only ghost of the deleted transcript (${removal})`)
+      assert.equal(service.storedChatWriters.has(stored.id), false, 'the name is free again')
+      assert.equal(
+        fs.existsSync(path.join(service.sessionsRoot, `${stored.id}.json`)),
+        false,
+        `the stored transcript stayed removed (${removal})`,
+      )
+    })
+  }
+})
+
 test('a late send rejection after close neither persists nor notifies', async () => {
   await withService(async (service) => {
     const session = await service.startSession({ provider: 'codex', cwd: '/tmp/crate' })

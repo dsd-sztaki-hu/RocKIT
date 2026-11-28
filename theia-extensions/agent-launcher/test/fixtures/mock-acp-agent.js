@@ -78,8 +78,17 @@
 //                      and never exits on stdin end: close-then-quit can
 //                      only be cleaned up by the exit hook's retained
 //                      identities
+//   daemonize-exit-on-close v2 peer that spawns a detached helper on the
+//                      first prompt and exits by itself on session/close
+//                      (without answering): the helper is reparented, so
+//                      only the identity captured BEFORE the close can
+//                      still reach it
 //   exit-during-turn   v2 peer that exits mid-prompt (code 3)
 //   v1-exit-during-turn v1 peer that exits while session/prompt is pending
+//   exit-on-crash      v2 peer that exits mid-prompt (code 3) only when the
+//                      prompt text contains "crash-now"; every other prompt
+//                      completes a normal turn (retry-after-exit tests)
+//   v1-exit-on-crash   v1 peer with the same crash-now-gated mid-turn exit
 //   fail-session-new   v2 peer whose session/new fails with -32603
 //   v2-auto-mode       v2 peer whose session starts in the auto-approving
 //                      permission mode and offers a manual choice
@@ -128,6 +137,12 @@
 //   v2-zcode-unconfirmed-mode v2 ZCode-shaped peer whose set_config_option
 //                      answer carries no mode state at all (the switch
 //                      cannot be confirmed from the answer)
+//   v2-zcode-empty-options v2 ZCode-shaped peer whose session/new sends an
+//                      EMPTY configOptions array alongside the v1 modes
+//                      state reporting the manual "build" — on v2 the mode
+//                      must be confirmed through the config option, so the
+//                      session fails closed instead of trusting the v1
+//                      wire shape
 //   trust-refused      v2 peer that logs Gemini-style untrusted-folder
 //                      stderr lines but otherwise behaves like v2
 //   trust-fatal        v2 peer that logs an untrusted-workspace stderr line
@@ -197,6 +212,7 @@ const V1_MODES = new Set([
   'reject-v2',
   'slow-init-v1',
   'v1-exit-during-turn',
+  'v1-exit-on-crash',
   'v1-yolo-mode',
   'v1-resume-yolo',
   'v1-no-mcp',
@@ -238,6 +254,7 @@ const ZCODE_MODE_SPECS = {
   'v2-zcode-guarded': { initial: 'guarded' },
   'v2-zcode-unexpected-mode': { initial: 'guarded', unexpectedSwitchMode: 'plan' },
   'v2-zcode-unconfirmed-mode': { initial: 'guarded', unconfirmedSwitch: true },
+  'v2-zcode-empty-options': { initial: 'build', emptyConfigOptions: true },
 }
 const ZCODE_MODE_SPEC = ZCODE_MODE_SPECS[mode]
 /** Mutable mode state for the ZCode-shaped fixtures (follows switches). */
@@ -598,6 +615,11 @@ function runTurn(message) {
     spawnDaemonHelper(true)
     process.on('SIGTERM', () => undefined)
   }
+  if (mode === 'daemonize-exit-on-close' && !daemonSpawned) {
+    // The helper is spawned like every daemonize variant; the difference is
+    // only in the session/close behavior below.
+    spawnDaemonHelper(false)
+  }
   if (mode === 'request-permission') {
     reply(message.id, { messageId: `msg-${message.id}` })
     update({ sessionUpdate: 'state_update', state: 'running' })
@@ -676,7 +698,7 @@ function runTurn(message) {
   if (!IS_V1_PEER) {
     reply(message.id, { messageId: `msg-${message.id}` })
     update({ sessionUpdate: 'state_update', state: 'running' })
-    if (mode === 'exit-during-turn') {
+    if (mode === 'exit-during-turn' || (mode === 'exit-on-crash' && text.includes('crash-now'))) {
       update({
         sessionUpdate: 'agent_message_chunk',
         messageId: 'm1',
@@ -702,7 +724,7 @@ function runTurn(message) {
     status: 'pending',
   })
   update({ sessionUpdate: 'tool_call_update', toolCallId: 't1', status: 'completed' })
-  if (mode === 'v1-exit-during-turn') {
+  if (mode === 'v1-exit-during-turn' || (mode === 'v1-exit-on-crash' && text.includes('crash-now'))) {
     process.exit(3)
   }
   if (wantsHold && !cancelled) {
@@ -993,6 +1015,14 @@ function handleMessage(message) {
       if (mode === 'v1-no-close') {
         replyError(message.id, -32601, 'Method not found')
         return
+      }
+      if (mode === 'daemonize-exit-on-close') {
+        // A self-terminating provider: it exits on the close request
+        // without answering, so the client's bounded close timer — or the
+        // rejected request — drives disposal with the root already gone.
+        // The detached helper stays behind, reparented, reachable only
+        // through the identity captured before this request.
+        process.exit(0)
       }
       reply(message.id, {})
       return

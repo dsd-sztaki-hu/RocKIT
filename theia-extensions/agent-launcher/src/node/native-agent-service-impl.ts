@@ -370,6 +370,12 @@ export class NativeAgentServiceImpl implements NativeAgentServer {
         session.readOnly = true
         record.readOnlyReason = reason
         appendNoticeMessage(session, 'read-only', reason)
+        // Revocation check in every start path: a chat deleted or cleared
+        // while this open was pending never comes back, not even as an
+        // offline-history read-only view of its deleted transcript.
+        if (this.storedChatWriters.get(storedId) !== liveId) {
+          throw new Error(`Chat ${storedId} was deleted while it was opening.`)
+        }
         this.releaseWriterSlot(storedId, liveId)
         holdsWriterSlot = false
       } else if (stored) {
@@ -382,6 +388,13 @@ export class NativeAgentServiceImpl implements NativeAgentServer {
         try {
           record.adapter = await this.createAdapter(input.provider, record)
         } catch (error) {
+          if (this.storedChatWriters.get(storedId) !== liveId) {
+            // The stored chat was deleted or cleared while this reopen was
+            // still starting: revocation wins over the read-only fallback,
+            // so the deleted transcript is not returned as a session (the
+            // check runs before this path releases its own reservation).
+            throw new Error(`Chat ${storedId} was deleted while it was opening.`)
+          }
           const message = error instanceof Error ? error.message : String(error)
           session.readOnly = true
           appendNoticeMessage(
@@ -411,6 +424,20 @@ export class NativeAgentServiceImpl implements NativeAgentServer {
     } catch (error) {
       this.releaseWriterSlot(storedId, liveId)
       throw error
+    }
+    if (stored) {
+      // A rename by the stored id that arrived while this open was still
+      // starting (adapter creation or launch validation pending) found no
+      // live record to sync — this record registers only now — so without
+      // adopting it here, the writer's first publish and its closing
+      // persist would write the pre-rename snapshot title back over the
+      // renamed stored chat. The rename is already persisted in the stored
+      // file, and only renameChatSession writes that file while this start
+      // holds the writer reservation, so the file's title is authoritative.
+      const renamedWhileStarting = this.readStoredSession(storedId)?.title
+      if (typeof renamedWhileStarting === 'string') {
+        record.title = renamedWhileStarting
+      }
     }
     this.sessions.set(session.id, record)
     if (!stored) {

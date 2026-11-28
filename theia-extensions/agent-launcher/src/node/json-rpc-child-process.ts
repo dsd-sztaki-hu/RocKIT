@@ -460,6 +460,17 @@ export class JsonRpcChildProcess extends EventEmitter {
   protected childExited = false
   /** The retained root entry released when the child exit event fires. */
   protected retainedRootEntry: RetainedOwnedProcess | undefined
+  /**
+   * Descendants captured before a protocol-driven close may let the root
+   * exit on its own (the adapter's `session/close` handshake). A provider
+   * that exits on the close request takes its /proc parentage with it — a
+   * helper it daemonized into its own process group is reparented, so no
+   * later tree walk from the root can find it — but the captured identity
+   * still can. Retained here (and in the exit-sweep registry) so every
+   * later dispose or synchronous kill reaches the helper safely by
+   * identity, never through a possibly recycled pid.
+   */
+  protected capturedDescendantEntries: RetainedOwnedProcess[] = []
   protected pending = new Map<
     string | number,
     { resolve: (value: unknown) => void; reject: (reason: Error) => void }
@@ -586,7 +597,9 @@ export class JsonRpcChildProcess extends EventEmitter {
    *   bound.
    * - An already-exited root is never signaled or retained again: its pid
    *   may have been recycled, so disposal of a dead chat does nothing by
-   *   pid.
+   *   pid — except descendants captured before a protocol close
+   *   (`captureOwnedDescendants`), which a self-exiting root leaves
+   *   reparented; those are killed by their verified identity here.
    * - A force-quit of the RocKIT backend itself (SIGKILL) runs no user-space
    *   cleanup at all, so owned agent processes outlive it — identical to
    *   any other child process.
@@ -652,6 +665,9 @@ export class JsonRpcChildProcess extends EventEmitter {
         for (const entry of escapedEntries) {
           killOwnedProcess(entry, 'SIGKILL')
         }
+        // Descendants captured before a protocol close join the same
+        // bounded follow-up.
+        this.killCapturedDescendants('SIGKILL')
         // Retain only what is still verifiably alive; the exit sweep covers
         // a survivor (for example one that had not died yet when checked).
         pruneGoneOwnedProcesses()
@@ -659,7 +675,11 @@ export class JsonRpcChildProcess extends EventEmitter {
       return
     }
     // The root already exited: its pid may have been recycled, so nothing
-    // is signaled or retained by pid anymore.
+    // is signaled by pid anymore. The descendants captured before the
+    // protocol close that let the root exit are different: their identity
+    // was verified while the root was still alive, so they are still
+    // reachable — and killed — safely by that identity.
+    this.killCapturedDescendants('SIGKILL')
   }
 
   /**
@@ -683,6 +703,10 @@ export class JsonRpcChildProcess extends EventEmitter {
     this.pending.clear()
     liveProcesses.delete(this)
     const pid = this.child.pid
+    // Descendants captured before a protocol close are killed by identity
+    // in every path: the root may already have exited on that close, so
+    // the /proc walk below cannot reach them anymore.
+    this.killCapturedDescendants('SIGKILL')
     if (this.childExited) {
       // The root already exited: its pid (and group) may have been
       // recycled, so no pid-based signal is ever sent to it again.
@@ -710,6 +734,49 @@ export class JsonRpcChildProcess extends EventEmitter {
       // root is still alive here, so the enumeration is complete and no pid
       // can have been reused.
       signalProcessTree(pid, 'SIGKILL')
+    }
+  }
+
+  /**
+   * Captures the owned descendants by identity, ahead of a protocol close
+   * that may let the root process exit on its own (see
+   * {@link capturedDescendantEntries}). The capture walks /proc while the
+   * root is still alive, so a helper the root daemonized into its own
+   * process group is found by parentage exactly once — after the root
+   * exits on the close, no walk could reach it anymore. Only verifiable
+   * (start-time) identities are captured, matching the retained-registry
+   * rule; on platforms without /proc nothing is captured and the close
+   * keeps its documented platform limits.
+   */
+  captureOwnedDescendants(): void {
+    if (this.disposed || this.childExited) {
+      return
+    }
+    const pid = this.child.pid
+    if (!pid) {
+      return
+    }
+    const known = new Set(this.capturedDescendantEntries.map((entry) => entry.ref.pid))
+    const refs = collectDescendantPids(pid)
+      .map((descendant) => trackOwnedProcess(descendant))
+      .filter(
+        (ref): ref is OwnedProcessRef => ref !== undefined && ref.startTime !== undefined,
+      )
+    for (const ref of refs) {
+      if (known.has(ref.pid)) {
+        continue
+      }
+      const entry = retainOwnedProcess(ref)
+      if (entry) {
+        this.capturedDescendantEntries.push(entry)
+      }
+    }
+  }
+
+  /** Identity-checked kill of the descendants captured before a close. */
+  protected killCapturedDescendants(signal: NodeJS.Signals): void {
+    for (const entry of this.capturedDescendantEntries) {
+      killOwnedProcess(entry, signal)
     }
   }
 
