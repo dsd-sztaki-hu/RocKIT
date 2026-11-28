@@ -51,7 +51,7 @@ import {
 } from '../common/native-agent-protocol'
 import {
   isStoredChatScopeReachable,
-  resolveNativeChatLaunchTarget,
+  planNativeChatOpen,
 } from './native-chat-entry'
 import type {
   McpKeepSetting,
@@ -653,10 +653,14 @@ export class AgentLauncherContribution implements MenuContribution, CommandContr
     )
   }
 
-  /** Filesystem path of the first workspace root, or undefined. */
+  /** Filesystem path of the chat target: the selected or explicit workspace root. */
   protected currentWorkspaceCwd(): string | undefined {
-    const root = this.workspaceService.tryGetRoots()[0]?.resource
-    return root ? FileUri.fsPath(root) : undefined
+    // Gating and execution resolve the same root: the workspace root of the
+    // current selection (or the explicit URI the command was invoked with,
+    // falling back to the first root). A multi-root workspace therefore
+    // never gates one crate's stored history while opening another's.
+    const target = this.resolveAgentTargetUri()
+    return target ? FileUri.fsPath(target) : undefined
   }
 
   protected resolveAgentTargetUri(explicitUri?: URI): URI | undefined {
@@ -679,40 +683,19 @@ export class AgentLauncherContribution implements MenuContribution, CommandContr
   ): Promise<void> {
     const directoryUri = await this.resolveDirectoryUri(uri)
     const cwd = FileUri.fsPath(directoryUri)
-    // Every embedded chat, Claude included, receives the RO-Crate MCP server
-    // through ACP session setup; the user-level MCP configuration stays a
-    // terminal-launch concern.
-    let mcpServer: { name: string; command: string; args: string[]; env: Record<string, string> } | undefined
-    try {
-      const mcpLaunch = await this.resolveRocrateMcpLaunchConfig()
-      mcpServer = {
-        name: 'rocrate',
-        command: mcpLaunch.command,
-        args: mcpLaunch.args,
-        env: mcpLaunch.env,
-      }
-    } catch (error) {
-      this.messageService.error(
-        error instanceof Error ? error.message : String(error),
-      )
-      return
-    }
-    if (this.shouldCopyAgentInstructions()) {
-      await this.agentInstructionService.ensureAgentFiles(directoryUri, agentId)
-    }
-    // An installed provider starts a new chat; a disappeared one reopens
-    // the crate's most recent saved chat read-only (the stored transcript
-    // is history RocKIT already owns), so the history entry stays
-    // genuinely reachable from the launcher. New chats stay
-    // installed-only: the backend refuses them for a missing entry point.
-    const storedSessions = this.acpAvailability.get(agentId) === true
-      ? []
-      : await this.nativeAgentService.listChatSessions({ cwd, provider: agentId })
-    const target = resolveNativeChatLaunchTarget(
-      this.acpAvailability.get(agentId),
-      storedSessions,
-    )
-    if (target.kind === 'unavailable') {
+    // The read-only history target is selected before any MCP resolution or
+    // instruction copying: a disappeared provider's saved chat opens
+    // independently of the RO-Crate MCP being resolvable, with zero crate
+    // writes — nothing is started for it. Only an installed provider's new
+    // chat resolves the MCP launch (embedded chat depends on it) and may
+    // copy the user's opted-in agent instruction files.
+    const availability = this.acpAvailability.get(agentId)
+    const storedSessions =
+      availability === true
+        ? []
+        : await this.nativeAgentService.listChatSessions({ cwd, provider: agentId })
+    const plan = planNativeChatOpen(availability, storedSessions)
+    if (plan.kind === 'unavailable') {
       const status = this.acpStatuses.find((entry) => entry.provider === agentId)
       this.messageService.error(
         status?.detail ??
@@ -720,14 +703,60 @@ export class AgentLauncherContribution implements MenuContribution, CommandContr
       )
       return
     }
+    let mcpServer: { name: string; command: string; args: string[]; env: Record<string, string> } | undefined
+    if (plan.wantsMcpServer) {
+      // Every embedded chat, Claude included, receives the RO-Crate MCP
+      // server through ACP session setup; the user-level MCP configuration
+      // stays a terminal-launch concern.
+      try {
+        const mcpLaunch = await this.resolveRocrateMcpLaunchConfig()
+        mcpServer = {
+          name: 'rocrate',
+          command: mcpLaunch.command,
+          args: mcpLaunch.args,
+          env: mcpLaunch.env,
+        }
+      } catch (error) {
+        this.messageService.error(
+          error instanceof Error ? error.message : String(error),
+        )
+        return
+      }
+    } else if (plan.kind === 'stored-history') {
+      // Best effort only: a resolvable MCP launch rides along so a chat
+      // that is reopened later (for example after the provider was
+      // reinstalled and the user continues from the widget's history
+      // picker) still carries it; an unresolvable one never blocks the
+      // read-only reopen.
+      try {
+        const mcpLaunch = await this.resolveRocrateMcpLaunchConfig()
+        mcpServer = {
+          name: 'rocrate',
+          command: mcpLaunch.command,
+          args: mcpLaunch.args,
+          env: mcpLaunch.env,
+        }
+      } catch {
+        mcpServer = undefined
+      }
+    }
+    if (plan.wantsAgentFiles && this.shouldCopyAgentInstructions()) {
+      await this.agentInstructionService.ensureAgentFiles(directoryUri, agentId)
+    }
     try {
       const widget = await this.widgetManager.getOrCreateWidget(NativeAgentChatWidget.ID, {
-        instanceId: `${NativeAgentChatWidget.ID}:${agentId}:${Date.now().toString(36)}`,
+        // A stored chat opens one widget per saved chat (reopening it
+        // reveals the existing widget instead of stacking a duplicate over
+        // the same backend session); a new chat always gets its own.
+        instanceId:
+          plan.kind === 'stored-history'
+            ? `${NativeAgentChatWidget.ID}:${agentId}:${plan.resumeSessionId}`
+            : `${NativeAgentChatWidget.ID}:${agentId}:${Date.now().toString(36)}`,
         provider: agentId,
         cwd,
         mcpServer,
-        ...(target.kind === 'stored-history'
-          ? { resumeSessionId: target.resumeSessionId }
+        ...(plan.kind === 'stored-history'
+          ? { resumeSessionId: plan.resumeSessionId }
           : {}),
       })
       await this.shell.addWidget(widget, { area: 'right' })

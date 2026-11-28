@@ -26,12 +26,18 @@ import {
 } from '../common/native-agent-protocol'
 import {
   Adapter,
+  admitMessage,
   appendMessage,
+  createMessage,
   id,
   nowIso,
   SessionRecord,
 } from './native-agent-chat-model'
 import { AcpAgentAdapter, AcpAgentLaunchConfig } from './acp-agent-adapter'
+import {
+  AcpLaunchProbeResult,
+  probeAcpLaunchMcpSupport,
+} from './acp-launch-probe'
 import {
   DetectedAcpProviderLaunch,
   detectAcpProviderLaunch,
@@ -108,18 +114,107 @@ export class NativeAgentServiceImpl implements NativeAgentServer {
   }
 
   async listAcpProviders(): Promise<NativeAgentProviderStatus[]> {
-    return detectAcpProviderStatuses(this.detectionContext())
+    const statuses = await detectAcpProviderStatuses(this.detectionContext())
+    return this.applyConfiguredLaunchProbe(statuses, false)
   }
 
   async refreshAcpProviders(): Promise<NativeAgentProviderStatus[]> {
     // Detection is a pure scan of the local machine; a fresh run is the
     // refresh, so installing or removing an agent changes availability.
-    return detectAcpProviderStatuses(this.detectionContext())
+    // Launches whose wire MCP advertisement gates embedded chat (the
+    // explicitly configured Pi adapter) are re-probed for real: a stock
+    // build that only fails at the first prompt is never reported
+    // available in the first place.
+    const statuses = await detectAcpProviderStatuses(this.detectionContext())
+    return this.applyConfiguredLaunchProbe(statuses, true)
+  }
+
+  /**
+   * Stores the probe result for the configured Pi entry point, so a later
+   * availability listing of the exact same command and arguments is served
+   * without a fresh spawn (the refresh path always re-probes first).
+   */
+  protected rememberConfiguredLaunchProbe(
+    launch: { command: string; args: readonly string[] },
+    result: AcpLaunchProbeResult,
+  ): AcpLaunchProbeResult {
+    this.configuredLaunchProbeCache = { ...launch, result }
+    return result
+  }
+
+  protected configuredLaunchProbeMatches(
+    launch: { command: string; args: readonly string[] },
+  ): AcpLaunchProbeResult | undefined {
+    const cached = this.configuredLaunchProbeCache
+    if (
+      cached &&
+      cached.command === launch.command &&
+      cached.args.length === launch.args.length &&
+      cached.args.every((arg, index) => arg === launch.args[index])
+    ) {
+      return cached.result
+    }
+    return undefined
+  }
+
+  /**
+   * Genuine detection gating for explicitly configured launches whose wire
+   * MCP advertisement decides embedded chat (Pi, #27724): the configured
+   * entry point is probed with a bounded negotiated initialize — no model
+   * calls, prompts, sessions, or writes — and the availability report tells
+   * the truth about the build. A stock build that accepts the ACP
+   * `mcpServers` but never wires them to the agent is reported unavailable
+   * here, instead of displayed as available and failing the first prompt.
+   */
+  protected async applyConfiguredLaunchProbe(
+    statuses: NativeAgentProviderStatus[],
+    force: boolean,
+  ): Promise<NativeAgentProviderStatus[]> {
+    const launch = this.detectProviderLaunch('pi')
+    if (!launch || launch.source !== 'configured' || !launch.requireSessionMcpServers) {
+      return statuses
+    }
+    const cached = force ? undefined : this.configuredLaunchProbeMatches(launch)
+    const result = cached ?? this.rememberConfiguredLaunchProbe(launch, await probeAcpLaunchMcpSupport(launch))
+    const descriptor = getAcpProviderDescriptor('pi')
+    if (result.supported) {
+      return statuses.map((status) =>
+        status.provider === 'pi'
+          ? {
+              ...status,
+              available: true,
+              detail:
+                `Detected configured entry point: ${launch.command}` +
+                `${launch.args.length ? ` ${launch.args.join(' ')}` : ''}. ` +
+                `Verified during detection: a bounded initialize probe negotiated ACP v${result.wireVersion} ` +
+                'and the build advertises MCP server support on the wire (the stock pi-acp does not).',
+            }
+          : status,
+      )
+    }
+    return statuses.map((status) =>
+      status.provider === 'pi'
+        ? {
+            ...status,
+            available: false,
+            detail:
+              `Entry point detected (${launch.command}` +
+              `${launch.args.length ? ` ${launch.args.join(' ')}` : ''}), but embedded chat is ` +
+              `disabled: ${descriptor.blocker ?? 'the configured build failed its wire validation.'} ` +
+              `Detection probe: ${result.reason}.`,
+          }
+        : status,
+    )
   }
 
   protected detectionContext() {
     return liveDetectionContext()
   }
+
+  /** Cached probe of the configured Pi entry point (see {@link applyConfiguredLaunchProbe}). */
+  protected configuredLaunchProbeCache:
+    | { command: string; args: readonly string[]; result: AcpLaunchProbeResult }
+    | undefined
 
   /**
    * Backend shutdown hook: tear down every live agent process when the
@@ -160,9 +255,15 @@ export class NativeAgentServiceImpl implements NativeAgentServer {
         `Chat ${stored.id} is a ${NATIVE_AGENT_PROVIDER_LABELS[stored.provider]} chat for ${stored.cwd} and cannot be resumed as a ${NATIVE_AGENT_PROVIDER_LABELS[input.provider]} chat for ${input.cwd}.`,
       )
     }
+    // Every open gets its own live identity, resumed or not: two widgets
+    // (or windows) opened on the same stored chat keep independent live
+    // records, so one can never replace or close the other's backend
+    // session. Persistence stays keyed by the stored identity.
+    const liveId = id('session')
     const session: NativeAgentSession = stored
       ? {
-          id: stored.id,
+          id: liveId,
+          storedChatId: stored.id,
           provider: stored.provider,
           cwd: stored.cwd,
           status: 'ready',
@@ -172,7 +273,7 @@ export class NativeAgentServiceImpl implements NativeAgentServer {
           lastError: stored.lastError,
         }
       : {
-          id: id('session'),
+          id: liveId,
           provider: input.provider,
           cwd: input.cwd,
           status: 'ready',
@@ -185,6 +286,7 @@ export class NativeAgentServiceImpl implements NativeAgentServer {
       title: stored?.title,
       providerSessionId: stored?.providerSessionId,
       mcpServer: input.mcpServer,
+      storedId: stored?.id ?? liveId,
     }
     if (stored) {
       // A reopened chat stays readable even when its provider entry point
@@ -194,7 +296,7 @@ export class NativeAgentServiceImpl implements NativeAgentServer {
       // gate below. The read-only session is never presented as
       // send-capable and no adapter is created or started for it.
       try {
-        record.adapter = this.createAdapter(input.provider, record)
+        record.adapter = await this.createAdapter(input.provider, record)
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error)
         session.readOnly = true
@@ -205,7 +307,7 @@ export class NativeAgentServiceImpl implements NativeAgentServer {
         )
       }
     } else {
-      record.adapter = this.createAdapter(input.provider, record)
+      record.adapter = await this.createAdapter(input.provider, record)
     }
     this.sessions.set(session.id, record)
     if (!stored) {
@@ -233,9 +335,15 @@ export class NativeAgentServiceImpl implements NativeAgentServer {
   }
 
   async deleteChatSession(sessionId: string): Promise<void> {
-    const record = this.sessions.get(sessionId)
-    record?.adapter?.dispose()
-    this.sessions.delete(sessionId)
+    // `sessionId` may be a stored chat id (from the history listing) or a
+    // live session id: every live record persisting to the stored chat is
+    // disposed, so deleting an open chat ends all of its windows' records.
+    for (const [liveId, record] of [...this.sessions]) {
+      if (liveId === sessionId || record.storedId === sessionId) {
+        record.adapter?.dispose()
+        this.sessions.delete(liveId)
+      }
+    }
     const index = this.readSessionIndex().filter((entry) => entry.id !== sessionId)
     this.writeSessionIndex(index)
     try {
@@ -250,13 +358,14 @@ export class NativeAgentServiceImpl implements NativeAgentServer {
       return 0
     }
     const deletingIds = new Set(deleting.map((entry) => entry.id))
-    for (const sessionId of deletingIds) {
-      const record = this.sessions.get(sessionId)
-      record?.adapter?.dispose()
-      this.sessions.delete(sessionId)
-      try {
-        fs.rmSync(this.sessionPath(sessionId), { force: true })
-      } catch {}
+    for (const [liveId, record] of [...this.sessions]) {
+      if (deletingIds.has(record.storedId ?? liveId)) {
+        record.adapter?.dispose()
+        this.sessions.delete(liveId)
+        try {
+          fs.rmSync(this.sessionPath(record.storedId ?? liveId), { force: true })
+        } catch {}
+      }
     }
     this.writeSessionIndex(index.filter((entry) => !deletingIds.has(entry.id)))
     return deletingIds.size
@@ -270,13 +379,16 @@ export class NativeAgentServiceImpl implements NativeAgentServer {
     if (!trimmed) {
       return undefined
     }
-    const stored = this.readStoredSession(sessionId)
+    // A live session id resolves to its stored chat; a stored id renames
+    // itself (a chat that is not currently open).
+    const live = this.sessions.get(sessionId)
+    const storedId = live?.storedId ?? sessionId
+    const stored = this.readStoredSession(storedId)
     if (!stored) {
       return undefined
     }
     stored.title = trimmed
     this.writeStoredSession(stored)
-    const live = this.sessions.get(sessionId)
     if (live) {
       live.title = trimmed
       if (!live.session.readOnly) {
@@ -335,33 +447,32 @@ export class NativeAgentServiceImpl implements NativeAgentServer {
       this.notify(record)
       return this.clone(record.session)
     }
-    const userMessage = appendMessage(record.session, 'user', input.text)
-    const promptRecorded = this.recordPrompt(
-      record.session.provider,
-      record.session.cwd,
-      input.text,
-    )
+    // Dispatch-time admission: the user's message is created with a stable
+    // identity but enters the persisted transcript and the prompt history
+    // only when the adapter reports the prompt on the agent's wire — its
+    // synchronous point of no return. A prompt stopped before dispatch (a
+    // stop during setup, a failed negotiation, a session setup failure, or
+    // an initialize timeout) is therefore never persisted as a sent turn
+    // and never replayed as restored context, in any interleaving; there is
+    // no appended-then-removed state to get wrong.
+    const userMessage = createMessage('user', input.text)
+    const onDispatched = (): void => {
+      admitMessage(record.session, userMessage)
+      this.recordPrompt(record.session.provider, record.session.cwd, input.text)
+      this.publish(record)
+    }
     record.session.status = 'running'
     this.publish(record)
     try {
-      await record.adapter.send(this.formatUserInput(input))
+      await record.adapter.send(this.formatUserInput(input), onDispatched)
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
       if ((error as { userStopped?: boolean } | undefined)?.userStopped === true) {
         // The user stopped the turn before the prompt was dispatched: the
-        // agent never saw it, so the prompt must not stay in the
-        // transcript as a sent turn (nor in the prompt history) — it
-        // would otherwise be replayed as restored context on the retry
-        // and persisted as part of the conversation. Dispatched turns
-        // (runtime failures after the prompt reached the agent) keep
-        // their user message; only the never-dispatched one is removed.
-        this.removeMessage(record.session, userMessage)
-        if (promptRecorded) {
-          this.unrecordPrompt(record.session.provider, record.session.cwd, input.text)
-        }
-        // The stop itself is a system note, not a failure. The session
-        // only returns to ready when no later send took over the turn in
-        // the meantime.
+        // agent never saw it, and dispatch-time admission already kept it
+        // out of the transcript and prompt history. The stop itself is a
+        // system note, not a failure. The session only returns to ready
+        // when no later send took over the turn in the meantime.
         appendMessage(record.session, 'system', message)
         if (!record.adapter?.isBusy?.()) {
           record.session.status = 'ready'
@@ -396,6 +507,17 @@ export class NativeAgentServiceImpl implements NativeAgentServer {
     if (!record.adapter?.authenticate) {
       throw new Error(
         `This chat does not support in-chat sign-in. ${NATIVE_AGENT_PROVIDER_LABELS[record.session.provider]} sign-in happens outside RocKIT.`,
+      )
+    }
+    if (record.session.status === 'running' || record.adapter.isBusy?.()) {
+      // A sign-in never races an active send or setup, in either call
+      // order: a prompt between entry and dispatch (or a turn on the wire,
+      // including one whose cancellation is still settling) owns the
+      // connection, and the browser-driven sign-in flow must not interleave
+      // with it. The mirrored gate in `sendMessage` covers the other order
+      // while a sign-in is pending.
+      throw new Error(
+        'The native agent is still working on the previous message. Wait for the turn to finish before signing in.',
       )
     }
     // Parallel authorizations share one run, and the service remembers the
@@ -523,8 +645,10 @@ export class NativeAgentServiceImpl implements NativeAgentServer {
   }
 
   protected toStoredSession(record: SessionRecord): StoredNativeChatSession {
+    // The stored file keeps the stored identity (its filename and index
+    // entry); the live session id is runtime state and never persisted.
     const index = this.toSessionIndex({
-      id: record.session.id,
+      id: record.storedId ?? record.session.id,
       provider: record.session.provider,
       cwd: record.session.cwd,
       createdAt: record.session.createdAt,
@@ -621,9 +745,10 @@ export class NativeAgentServiceImpl implements NativeAgentServer {
   }
 
   /**
-   * Records a sent prompt for the provider+crate prompt history. Returns
-   * true only when a new entry was added, so a stopped send can undo
-   * exactly its own recording (a deduplicated re-send added nothing).
+   * Records a dispatched prompt for the provider+crate prompt history.
+   * Called only from the dispatch admission (when the prompt is on the
+   * agent's wire), so a prompt no agent ever saw is never offered as a
+   * previously sent one.
    */
   protected recordPrompt(provider: NativeAgentProvider, cwd: string, text: string): boolean {
     const trimmed = text.trim()
@@ -645,35 +770,6 @@ export class NativeAgentServiceImpl implements NativeAgentServer {
     return true
   }
 
-  /**
-   * Removes the prompt-history entry a stopped send just recorded, so a
-   * prompt no agent ever saw is never offered as a previously sent one.
-   * Only called for entries {@link recordPrompt} actually added.
-   */
-  protected unrecordPrompt(provider: NativeAgentProvider, cwd: string, text: string): void {
-    const trimmed = text.trim()
-    if (!trimmed) {
-      return
-    }
-    const entries = this.readPromptHistory()
-    const index = entries.findIndex(
-      (entry) => entry.provider === provider && entry.cwd === cwd && entry.text === trimmed,
-    )
-    if (index < 0) {
-      return
-    }
-    entries.splice(index, 1)
-    this.writePromptHistory(entries)
-  }
-
-  /** Removes a message from the live transcript by identity. */
-  protected removeMessage(session: NativeAgentSession, message: NativeAgentMessage): void {
-    const index = session.messages.indexOf(message)
-    if (index >= 0) {
-      session.messages.splice(index, 1)
-    }
-  }
-
   protected isPromptHistoryEntry(value: unknown): value is NativePromptHistoryEntry {
     if (!value || typeof value !== 'object') {
       return false
@@ -687,13 +783,13 @@ export class NativeAgentServiceImpl implements NativeAgentServer {
     )
   }
 
-  protected createAdapter(provider: NativeAgentProvider, record: SessionRecord): Adapter {
+  protected async createAdapter(provider: NativeAgentProvider, record: SessionRecord): Promise<Adapter> {
     if (provider === 'codex') {
       return new CodexAcpAdapter(record, () => this.publish(record))
     }
     // Every provider, Claude included, launches its locally detected or
     // explicitly configured ACP entry point through the shared client.
-    const launch = this.resolveProviderLaunch(provider)
+    const launch = await this.resolveProviderLaunch(provider)
     return new AcpAgentAdapter(launch, record, () => this.publish(record))
   }
 
@@ -706,9 +802,14 @@ export class NativeAgentServiceImpl implements NativeAgentServer {
    * enforce the same rule, so a blocked provider has no enabled embedded
    * chat entry even when its entry point is installed. An explicitly
    * configured entry point that the provider accepts (Pi's MCP-forwarding
-   * adapter opt-in) passes the same rule with the launch in hand.
+   * adapter opt-in) passes the same rule with the launch in hand, and a
+   * launch whose wire MCP advertisement gates embedded chat is re-checked
+   * here against the exact resolved command: an executable that changed
+   * since detection (or a stock build pointed at after a refresh) is
+   * refused before any chat exists, keeping the connect-time capability
+   * guard as the in-session fallback diagnostic.
    */
-  protected resolveProviderLaunch(provider: NativeAgentProvider): AcpAgentLaunchConfig {
+  protected async resolveProviderLaunch(provider: NativeAgentProvider): Promise<AcpAgentLaunchConfig> {
     const launch = this.detectProviderLaunch(provider)
     if (!launch) {
       const descriptor = getAcpProviderDescriptor(provider)
@@ -722,6 +823,20 @@ export class NativeAgentServiceImpl implements NativeAgentServer {
       throw new Error(
         `${descriptor.label} is not enabled for embedded chat: ${blocker}`,
       )
+    }
+    if (launch.requireSessionMcpServers) {
+      // Safe recheck of the exact proven command: the same bounded
+      // initialize probe detection ran, now at launch time, so the gate
+      // cannot be bypassed by an executable that changed after the last
+      // availability scan. No model calls, prompts, sessions, or writes.
+      const result = await probeAcpLaunchMcpSupport(launch)
+      if (!result.supported) {
+        const descriptor = getAcpProviderDescriptor(provider)
+        throw new Error(
+          `${descriptor.label} is not enabled for embedded chat: the configured entry point did not verify as an MCP-forwarding build (${result.reason}). ` +
+            (descriptor.blocker ?? ''),
+        )
+      }
     }
     return launch
   }

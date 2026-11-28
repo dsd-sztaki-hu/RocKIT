@@ -1024,3 +1024,124 @@ test('a programmatic send waits for a pending sign-in over a slow negotiation', 
     }
   })
 })
+
+test('a v1 initialize leg whose structured errorName says auth keeps the hint without text guessing', async () => {
+  await withTempLog(async (logPath, cwd) => {
+    const record = makeRecord(cwd)
+    const adapter = new AcpAgentAdapter(
+      mockLaunch('auth-error-init-v1-structured', logPath, {
+        loginInstructions: 'Sign in to Claude with `claude login` in a terminal.',
+      }),
+      record,
+      () => {},
+    )
+    await assert.rejects(adapter.send('hello'), (error) => {
+      assert.match(error.message, /could not negotiate ACP v1 or v2/)
+      // The v1 leg's message text carries no credential wording at all;
+      // the hint can only have come from the structured data.errorName.
+      assert.doesNotMatch(error.message.split('\n\n')[0], /auth|login|credential|sign in|unauthorized|forbidden/i)
+      assert.match(error.message, /claude login/, 'the structured signal kept the sign-in hint')
+      return true
+    })
+    assert.equal(received(logPath, 'initialize').length, 2)
+    await shutdown(adapter, logPath)
+  })
+})
+
+test('dispatch admission runs exactly at the wire write, never for pre-dispatch failures', async () => {
+  await withTempLog(async (logPath, cwd) => {
+    // A session setup failure: the prompt never left the client, so the
+    // admission must not run.
+    const failed = makeRecord(cwd)
+    const failedAdapter = new AcpAgentAdapter(
+      mockLaunch('fail-session-new', logPath),
+      failed,
+      () => {},
+    )
+    let admitted = 0
+    await assert.rejects(
+      failedAdapter.send('hello', () => {
+        admitted += 1
+      }),
+      /session setup failed/,
+    )
+    assert.equal(admitted, 0, 'a rejected startup never admits the prompt')
+    await shutdown(failedAdapter, logPath)
+
+    // A stop while initialize is pending: same rule.
+    fs.rmSync(logPath, { force: true })
+    const stopped = makeRecord(cwd)
+    const stoppedAdapter = new AcpAgentAdapter(mockLaunch('slow-init', logPath), stopped, () => {})
+    const sent = stoppedAdapter.send('hello', () => {
+      admitted += 1
+    })
+    await waitFor(() => received(logPath, 'initialize').length === 1, 'initialize sent')
+    await stoppedAdapter.cancel()
+    await assert.rejects(sent, /was not sent/)
+    assert.equal(admitted, 0, 'a stopped setup never admits the prompt')
+    await shutdown(stoppedAdapter, logPath)
+
+    // A dispatched turn: the admission runs exactly once, synchronously at
+    // the point of no return — before the send settles, with the turn
+    // already active on the adapter.
+    fs.rmSync(logPath, { force: true })
+    const done = makeRecord(cwd)
+    const doneAdapter = new AcpAgentAdapter(mockLaunch('v2', logPath), done, () => {})
+    let admittedDispatches = 0
+    let admissionBeforeSettle = false
+    let turnActiveAtAdmission = false
+    let settled = false
+    await doneAdapter
+      .send('hello', () => {
+        admittedDispatches += 1
+        admissionBeforeSettle = !settled
+        turnActiveAtAdmission = doneAdapter.isBusy()
+      })
+      .then(() => {
+        settled = true
+      })
+    assert.equal(admittedDispatches, 1, 'exactly one admission per dispatched turn')
+    assert.equal(admissionBeforeSettle, true, 'the admission runs before the send settles')
+    assert.equal(
+      turnActiveAtAdmission,
+      true,
+      'the admission runs with the turn already on the wire',
+    )
+    await shutdown(doneAdapter, logPath)
+  })
+})
+
+test('authenticate is refused while a send is settling or a turn is running', async () => {
+  await withTempLog(async (logPath, cwd) => {
+    // While the send is still settling (slow initialize owns the chain):
+    const record = makeRecord(cwd)
+    const adapter = new AcpAgentAdapter(mockLaunch('slow-init', logPath), record, () => {})
+    try {
+      const sent = adapter.send('hello')
+      await waitFor(() => received(logPath, 'initialize').length === 1, 'initialize sent')
+      await assert.rejects(adapter.authenticate(), /still working on the previous message/)
+      await adapter.cancel()
+      await assert.rejects(sent, /was not sent/)
+    } finally {
+      await shutdown(adapter, logPath)
+    }
+
+    // While a turn is running on the wire:
+    fs.rmSync(logPath, { force: true })
+    const running = makeRecord(cwd)
+    const runningAdapter = new AcpAgentAdapter(
+      mockLaunch('auth-methods', logPath),
+      running,
+      () => {},
+    )
+    try {
+      const sent = runningAdapter.send('hold please')
+      await waitFor(() => received(logPath, 'session/prompt').length === 1, 'prompt dispatched')
+      await assert.rejects(runningAdapter.authenticate(), /still working on the previous message/)
+      await runningAdapter.cancel()
+      await sent
+    } finally {
+      await shutdown(runningAdapter, logPath)
+    }
+  })
+})

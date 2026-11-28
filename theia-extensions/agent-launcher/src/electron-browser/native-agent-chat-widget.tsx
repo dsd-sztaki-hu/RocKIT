@@ -1733,7 +1733,7 @@ export class NativeAgentChatWidget extends ReactWidget {
     await this.nativeAgentService.deleteChatSession(session.id)
     remainingSessions.delete(session.id)
     removeItem()
-    if (this.session?.id === session.id) {
+    if (this.openStoredChatId() === session.id) {
       await this.startFreshChatSession()
     }
   }
@@ -1763,6 +1763,24 @@ export class NativeAgentChatWidget extends ReactWidget {
     await this.startFreshChatSession()
   }
 
+  /** The stored chat id of the open session (its own id for a new chat). */
+  protected openStoredChatId(): string | undefined {
+    return this.session ? this.session.storedChatId ?? this.session.id : undefined
+  }
+
+  /**
+   * Closes a live backend session this widget is done with, so a chat
+   * switch never leaves a second live record (and its agent process)
+   * running behind the widget — each open owns exactly one live session.
+   */
+  protected async closeLiveSession(sessionId: string): Promise<void> {
+    try {
+      await this.nativeAgentService.closeSession(sessionId)
+    } catch (error) {
+      console.warn('Failed to close the previous native agent session:', error)
+    }
+  }
+
   protected async startFreshChatSession(): Promise<void> {
     try {
       this.session = await this.nativeAgentService.startSession({
@@ -1789,11 +1807,12 @@ export class NativeAgentChatWidget extends ReactWidget {
   }
 
   protected async reopenChatSession(sessionId: string): Promise<void> {
-    if (this.session?.id === sessionId) {
+    if (this.openStoredChatId() === sessionId) {
       return
     }
+    let next: NativeAgentSession | undefined
     try {
-      this.session = await this.nativeAgentService.startSession({
+      next = await this.nativeAgentService.startSession({
         provider: this.provider,
         cwd: this.cwd,
         resumeSessionId: sessionId,
@@ -1809,6 +1828,13 @@ export class NativeAgentChatWidget extends ReactWidget {
         ),
       )
       return
+    }
+    // Switch only on success, then close the live session this widget is
+    // moving away from — every open owns exactly one live backend record.
+    const previous = this.session
+    this.session = next
+    if (previous) {
+      await this.closeLiveSession(previous.id)
     }
     await this.refreshPromptHistory()
     this.updateTitle()

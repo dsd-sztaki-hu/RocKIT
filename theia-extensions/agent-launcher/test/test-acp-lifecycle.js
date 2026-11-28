@@ -12,6 +12,7 @@ const {
   collectDescendantPids,
   readProcessStartTime,
   isSameOwnedProcess,
+  retainedOwnedProcessCount,
 } = require('../lib/node/json-rpc-child-process')
 const { ROCKIT_AGENT_CONTEXT_PROMPT } = require('../lib/node/native-agent-chat-model')
 
@@ -853,6 +854,72 @@ test('a root that traps SIGTERM is killed by the real exit hook after close-and-
       () => !isOwnedMarkerAlive(mock.pid, 'daemonize-root-term'),
       'trapping root killed by the real exit hook',
       5000,
+    )
+  })
+})
+
+test('a closed root is retained until its exit event releases it', async () => {
+  await withTempLog(async (logPath, cwd) => {
+    const before = retainedOwnedProcessCount()
+    const rpc = new JsonRpcChildProcess(
+      process.execPath,
+      [MOCK_AGENT, 'v2', logPath],
+      cwd,
+      process.env,
+    )
+    try {
+      await rpc.request('initialize', {
+        protocolVersion: 2,
+        capabilities: {},
+        info: { name: 'rockit', title: 'RocKIT', version: 'test' },
+      })
+      const pid = readLog(logPath)[0].pid
+      assert.equal(isDead(pid), false)
+
+      // Graceful close while the root is alive: the root identity is
+      // retained so the exit sweep can still reach a trapping survivor.
+      rpc.dispose()
+      await waitFor(
+        () => retainedOwnedProcessCount() > before,
+        'the live root was retained at close',
+      )
+
+      // The root does not trap SIGTERM, so it exits — and the moment its
+      // exit event fires, the retained entry is released: the pid may be
+      // recycled from then on, so it can never be signaled again.
+      await waitFor(() => isDead(pid), 'root exited after graceful close')
+      await waitFor(
+        () => retainedOwnedProcessCount() === before,
+        'the closed root was released by its exit event',
+      )
+    } finally {
+      rpc.dispose()
+    }
+  })
+})
+
+test('an already-exited root is never retained or signaled by pid again', async () => {
+  await withTempLog(async (logPath, cwd) => {
+    const before = retainedOwnedProcessCount()
+    // A process that exits on its own, before any disposal: its pid may be
+    // recycled by the OS from the moment it is reaped.
+    const rpc = new JsonRpcChildProcess(
+      process.execPath,
+      ['-e', 'process.exit(0)'],
+      cwd,
+      process.env,
+    )
+    await new Promise((resolve) => rpc.on('exit', resolve))
+
+    // Disposing and hard-killing the dead chat must do nothing by pid: no
+    // retained reference, no group signal, no throw.
+    rpc.dispose()
+    rpc.killTreeSync()
+    killAllJsonRpcProcessesForExit()
+    assert.equal(
+      retainedOwnedProcessCount(),
+      before,
+      'an exited root is never retained in the long-lived cleanup registry',
     )
   })
 })

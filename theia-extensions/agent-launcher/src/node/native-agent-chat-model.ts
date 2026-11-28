@@ -28,7 +28,16 @@ const RESTORED_CHAT_CONTEXT_MAX_CHARS = 24000
 
 /** The per-provider conversation driver behind a native chat session. */
 export interface Adapter {
-  send(text: string): Promise<void>
+  /**
+   * Sends one prompt. `onDispatched` is the dispatch admission: the
+   * adapter invokes it synchronously at its point of no return — the
+   * moment the prompt is written to the agent's wire — so the caller can
+   * admit the user's message into the persisted transcript and prompt
+   * history exactly when the agent actually received it. A prompt stopped
+   * before dispatch (failed negotiation, session setup failure, timeout,
+   * or an explicit stop) is never admitted anywhere.
+   */
+  send(text: string, onDispatched?: () => void): Promise<void>
   /**
    * Requests turn cancellation. Resolves `true` when the turn is over (the
    * chat can accept a new prompt) and `false` when the peer is still working
@@ -70,6 +79,14 @@ export type SessionRecord = {
   title?: string
   providerSessionId?: string
   mcpServer?: NativeAgentMcpServer
+  /**
+   * The stored chat id this live record persists to (`session.id` for a
+   * brand-new chat). Independent of the live session id, so two opens of
+   * the same saved chat keep separate live records — one can never replace
+   * or close the other's — while both accumulate the same stored
+   * transcript.
+   */
+  storedId?: string
 }
 
 export function nowIso(): string {
@@ -88,6 +105,29 @@ export function prettyJson(value: unknown): string {
   }
 }
 
+export function createMessage(
+  role: NativeAgentMessage['role'],
+  text: string,
+  streaming = false,
+  details?: NativeAgentMessage['details'],
+): NativeAgentMessage {
+  return { id: id('msg'), role, text, createdAt: nowIso(), streaming, details }
+}
+
+/**
+ * Admits a message created with {@link createMessage} into the transcript.
+ * Identity-based and idempotent, so a dispatch that reports back twice (or
+ * after a later send already admitted newer messages) never duplicates or
+ * misplaces the turn.
+ */
+export function admitMessage(session: NativeAgentSession, message: NativeAgentMessage): void {
+  if (session.messages.includes(message)) {
+    return
+  }
+  session.messages.push(message)
+  session.updatedAt = message.createdAt
+}
+
 export function appendMessage(
   session: NativeAgentSession,
   role: NativeAgentMessage['role'],
@@ -95,9 +135,8 @@ export function appendMessage(
   streaming = false,
   details?: NativeAgentMessage['details'],
 ): NativeAgentMessage {
-  const message = { id: id('msg'), role, text, createdAt: nowIso(), streaming, details }
-  session.messages.push(message)
-  session.updatedAt = message.createdAt
+  const message = createMessage(role, text, streaming, details)
+  admitMessage(session, message)
   return message
 }
 

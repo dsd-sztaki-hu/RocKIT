@@ -56,6 +56,10 @@
 //   auth-error-init-v1 peer that rejects the v2 initialize with -32022 and
 //                      fails the v1 initialize with an auth-required error
 //                      (the combined negotiation failure keeps the hint)
+//   auth-error-init-v1-structured like auth-error-init-v1, but the v1 leg's
+//                      message text does not look like an auth failure —
+//                      only the structured data.errorName says auth_required
+//                      (the hint must come from the structured signal)
 //   auth-methods       v2 peer advertising authMethods and answering auth/login
 //   auth-methods-slow  v2 peer advertising authMethods whose initialize is
 //                      delayed 300ms and whose auth/login answer is delayed
@@ -669,6 +673,23 @@ function handleMessage(message) {
           message.id,
           -32000,
           'Authentication required. Run `claude login` first.',
+          { errorName: 'auth_required' },
+        )
+        return
+      }
+      if (mode === 'auth-error-init-v1-structured' && requested === 2) {
+        replyError(message.id, -32022, 'Unsupported protocol version')
+        return
+      }
+      if (mode === 'auth-error-init-v1-structured' && requested === 1) {
+        // The message text carries no credential wording at all: only the
+        // structured data.errorName identifies the failure as
+        // authentication, so the sign-in hint must be attached from the
+        // structured signal, not from message guessing.
+        replyError(
+          message.id,
+          -32000,
+          'Please finish the onboarding on your own machine.',
           { errorName: 'auth_required' },
         )
         return

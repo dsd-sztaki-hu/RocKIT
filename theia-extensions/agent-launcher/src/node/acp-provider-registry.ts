@@ -424,7 +424,7 @@ export const ACP_PROVIDER_DESCRIPTORS: readonly AcpProviderDescriptor[] = [
     installHint:
       'Install the Pi ACP adapter and the Pi coding agent: npm install -g pi-acp @earendil-works/pi-coding-agent, or set ROCKIT_ACP_PI_ADAPTER to the entry point of an installed MCP-forwarding pi-acp build.',
     availabilityNote:
-      'discovered but unverified: the first connection must still confirm this build forwards ACP session MCP servers to the Pi agent before any prompt is sent (the v1 http advertisement is the pinned-build discriminator, not itself proof of stdio forwarding); the stock pi-acp does not forward them and is refused at connect time.',
+      'availability is verified during detection: a bounded initialize probe (no model calls, prompts, or sessions) confirms the configured build advertises MCP server support on the wire, and the launch re-checks the same advertisement before the chat starts; the stock pi-acp does not forward them and is refused.',
     // #27724 checkpoint 4: the stock npm pi-acp 0.0.35 accepts the ACP
     // mcpServers and never wires them to the model — the RO-Crate MCP
     // round trip cannot pass (the adapter README documents the same

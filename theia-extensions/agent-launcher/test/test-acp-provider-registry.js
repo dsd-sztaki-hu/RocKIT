@@ -337,7 +337,10 @@ test('Pi resolves from the explicitly configured MCP-forwarding adapter', () => 
   const pi = statuses.find((status) => status.provider === 'pi')
   assert.equal(pi.available, true, 'the explicitly configured adapter is the accepted opt-in')
   assert.match(pi.detail, /configured entry point/)
-  assert.match(pi.detail, /discovered but unverified/, 'the scan does not claim verification')
+  // The scan's note names the real verification: the bounded initialize
+  // probe the service layer runs during detection (and the launch-time
+  // re-check), not a claim this pure scan itself made.
+  assert.match(pi.detail, /availability is verified during detection/)
 
   // The configured adapter still needs the Pi runtime companion.
   const noPi = detectAcpProviderLaunch(

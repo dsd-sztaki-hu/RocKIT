@@ -639,9 +639,17 @@ acceptance rule). All three: **7/7**.
 | Close kills the owned process tree | the entry point, its `pi` child, and the RO-Crate MCP server exited |
 
 Fail-closed verification (live): pointing `ROCKIT_ACP_PI_ADAPTER` at the
-**stock** npm `pi-acp` 0.0.35 resolves through the registry with no
-blocker (the opt-in is the user's explicit choice), and the backend then
-**refuses the launch before `session/new`** with the actionable error
+**stock** npm `pi-acp` 0.0.35 never reaches a chat. Detection genuinely
+gates the build: the availability scan (`listAcpProviders` /
+`refreshAcpProviders`) runs a bounded negotiated `initialize` probe against
+the exact configured command — no model calls, no prompt, no session
+creation, no writes; the process runs in a temp directory and is
+hard-killed once the negotiation answers — reads the peer's own wire
+advertisement, and reports Pi **unavailable** with the actionable blocker.
+The launch path re-runs the same probe as a safe recheck of the exact
+proven command, and the in-connection capability guard
+(`assertRequiredSessionMcpSupport`, the fallback diagnostic) still refuses
+before `session/new` with the same error
 (`does not advertise MCP server support on the negotiated ACP wire …`),
 so the RO-Crate MCP servers can never silently disappear again.
 
@@ -706,8 +714,10 @@ export ROCKIT_ACP_PI_ADAPTER=/absolute/path/to/pi-acp/dist/index.js
 ```
 
 The stock `npm install -g pi-acp` **without** step 3 keeps Pi disabled
-with the MCP-wiring blocker, and even with step 3 pointed at the stock
-install the backend refuses the connect (verified above).
+with the MCP-wiring blocker. With step 3 pointed at the stock install, the
+detection probe reports the build unavailable and the launch re-check
+refuses it (verified above); the connect-time capability guard is the
+in-session fallback diagnostic.
 
 ### ZCode — platform blocker reclassified to authentication
 

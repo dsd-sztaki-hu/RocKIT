@@ -11,6 +11,7 @@ import type {
 } from '../common/native-agent-protocol'
 import {
   isStoredChatScopeReachable,
+  planNativeChatOpen,
   resolveNativeChatLaunchTarget,
 } from './native-chat-entry'
 
@@ -65,6 +66,45 @@ describe('native chat launch target', () => {
     })
     expect(resolveNativeChatLaunchTarget(undefined, [])).to.deep.equal({
       kind: 'unavailable',
+    })
+  })
+})
+
+describe('native chat open plan', () => {
+  it('selects the read-only history target before MCP resolution or crate writes', () => {
+    const sessions = [
+      storedSession({ id: 'newest', updatedAt: '2026-02-01T00:00:00.000Z' }),
+    ]
+    // A disappeared provider's saved chat opens read-only: no MCP launch
+    // is required (the reopen stays independent of its availability) and
+    // no agent instruction files are written into the crate.
+    expect(planNativeChatOpen(false, sessions)).to.deep.equal({
+      kind: 'stored-history',
+      resumeSessionId: 'newest',
+      wantsMcpServer: false,
+      wantsAgentFiles: false,
+    })
+    expect(planNativeChatOpen(undefined, sessions)).to.deep.equal({
+      kind: 'stored-history',
+      resumeSessionId: 'newest',
+      wantsMcpServer: false,
+      wantsAgentFiles: false,
+    })
+  })
+
+  it('a new chat for an installed provider requires the MCP launch and may write instructions', () => {
+    expect(planNativeChatOpen(true, [storedSession({ id: 's1' })])).to.deep.equal({
+      kind: 'new-chat',
+      wantsMcpServer: true,
+      wantsAgentFiles: true,
+    })
+  })
+
+  it('an unavailable provider with no saved chats opens nothing', () => {
+    expect(planNativeChatOpen(false, [])).to.deep.equal({
+      kind: 'unavailable',
+      wantsMcpServer: true,
+      wantsAgentFiles: true,
     })
   })
 })

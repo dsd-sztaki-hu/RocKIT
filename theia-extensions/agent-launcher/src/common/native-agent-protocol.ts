@@ -93,6 +93,15 @@ export interface NativeAgentSession {
   messages: NativeAgentMessage[]
   lastError?: string
   /**
+   * The stored chat this live session persists to. Every open of a saved
+   * chat gets its own independent live {@link id} (so one widget or window
+   * can never replace or close another's live backend record), while the
+   * transcript keeps accumulating under this stored identity. A brand-new
+   * chat persists under its own live id. Runtime state; never persisted —
+   * the stored file carries the stored id, not the live one.
+   */
+  storedChatId?: string
+  /**
    * True while the chat is reopened read-only because its provider entry
    * point is no longer installed: the transcript is history RocKIT already
    * owns, so it stays readable (and listed in the chat history), but the

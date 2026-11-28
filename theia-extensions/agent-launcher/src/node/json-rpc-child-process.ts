@@ -54,37 +54,71 @@ let exitHookRegistered = false
  * root itself whenever it traps SIGTERM and survives the close-time group
  * signal. Both the root and the captured descendants are therefore retained
  * here by identity; the exit hook sweeps this registry with identity-checked
- * kills, closing both gaps, and entries are pruned as soon as a sweep
- * observes the process gone.
+ * kills, closing both gaps.
+ *
+ * Every entry is identity-paired to its owner's OS exit semantics: the
+ * moment the transport's child `exit` event fires, the entry is released
+ * and can never be signaled again (the pid may be recycled from then on).
+ * While an entry is retained, its pid is still held by the live or not yet
+ * reaped child, so a recycled pid is never signaled:
+ *
+ * - Linux: escaped descendants carry the `/proc/<pid>/stat` start time and
+ *   are re-verified against it before every signal; a reused pid with a
+ *   new start time is skipped.
+ * - Other POSIX platforms (no `/proc`): only the root is retained, and only
+ *   while its child exit event has not fired. This is the documented
+ *   unverified limit of the platform fallback: liveness is paired to the
+ *   child exit event rather than kernel identity, so a signal racing the
+ *   event's delivery could observe a just-reaped pid. The pid is not
+ *   reusable before the reap, which keeps the window closed in practice.
  */
-const retainedOwnedProcesses = new Set<OwnedProcessRef>()
-
-/** Starts retaining identity-checked owned processes for the exit sweep. */
-function retainOwnedProcesses(refs: Iterable<OwnedProcessRef | undefined>): void {
-  for (const ref of refs) {
-    if (ref !== undefined) {
-      retainedOwnedProcesses.add(ref)
-    }
-  }
+interface RetainedOwnedProcess {
+  readonly ref: OwnedProcessRef
+  /** Set once the owning transport observed the process exit event. */
+  released: boolean
 }
 
-/** Removes registry entries whose process is verified gone. */
+const retainedOwnedProcesses = new Set<RetainedOwnedProcess>()
+
+/** Retains one owned process identity for the exit sweep. */
+function retainOwnedProcess(ref: OwnedProcessRef): RetainedOwnedProcess {
+  const entry = { ref, released: false }
+  retainedOwnedProcesses.add(entry)
+  return entry
+}
+
+/**
+ * Identity-safe removal as the owner's exit event fires: the entry is
+ * dropped and marked released, so no later sweep or follow-up can signal a
+ * pid the OS may have recycled.
+ */
+function releaseOwnedProcess(entry: RetainedOwnedProcess | undefined): void {
+  if (!entry) {
+    return
+  }
+  entry.released = true
+  retainedOwnedProcesses.delete(entry)
+}
+
+/** Removes registry entries that are released or verified gone. */
 function pruneGoneOwnedProcesses(): void {
-  for (const ref of [...retainedOwnedProcesses]) {
-    if (!isSameOwnedProcess(ref)) {
-      retainedOwnedProcesses.delete(ref)
+  for (const entry of [...retainedOwnedProcesses]) {
+    if (entry.released || !isSameOwnedProcess(entry.ref)) {
+      retainedOwnedProcesses.delete(entry)
     }
   }
 }
 
 /** Identity-checked kill of every still-retained owned process. */
 function killRetainedOwnedProcesses(signal: NodeJS.Signals): void {
-  for (const ref of [...retainedOwnedProcesses]) {
-    killOwnedProcess(ref, signal)
+  for (const entry of [...retainedOwnedProcesses]) {
+    killOwnedProcess(entry, signal)
   }
 }
 
-/** Synchronously kills every live agent transport. Invoked on process exit. */
+/**
+ * Synchronously kills every live agent transport. Invoked on process exit.
+ */
 export function killAllJsonRpcProcessesForExit(): void {
   for (const rpc of [...liveProcesses]) {
     try {
@@ -93,8 +127,9 @@ export function killAllJsonRpcProcessesForExit(): void {
   }
   // Also the owned processes of chats closed before shutdown: their
   // transport already left `liveProcesses`, and their root may have exited
-  // already or trap SIGTERM, so only the retained identities can still
-  // reach them.
+  // already or trap SIGTERM. Only the retained identities can still reach
+  // them — entries released by a child exit event (whose pid may have been
+  // recycled) are never signaled.
   killRetainedOwnedProcesses('SIGKILL')
   pruneGoneOwnedProcesses()
 }
@@ -207,8 +242,11 @@ export function trackOwnedProcess(pid: number): OwnedProcessRef | undefined {
 
 /**
  * True when the pid still names the captured process instance. Without a
- * start time (non-Linux) the pid is assumed unchanged, matching the
- * platform's best-effort guarantee.
+ * start time (non-Linux) the pid is assumed unchanged — that best-effort
+ * guarantee is only sound because identity-less refs are never kept past
+ * their owner's child exit event (see {@link RetainedOwnedProcess}); a pid
+ * cannot be recycled while its (possibly zombie) child is unreaped, and the
+ * exit event fires at the reap.
  */
 export function isSameOwnedProcess(
   ref: OwnedProcessRef,
@@ -240,14 +278,19 @@ function signalProcessTree(pid: number, signal: NodeJS.Signals): void {
   }
 }
 
-/** Signals a captured process only when its pid was not reused. */
-function killOwnedProcess(ref: OwnedProcessRef | undefined, signal: NodeJS.Signals): void {
-  if (!ref || !isSameOwnedProcess(ref)) {
+/** Signals a captured process only when its identity still verifies. */
+function killOwnedProcess(entry: RetainedOwnedProcess | undefined, signal: NodeJS.Signals): void {
+  if (!entry || entry.released || !isSameOwnedProcess(entry.ref)) {
     return
   }
   try {
-    process.kill(ref.pid, signal)
+    process.kill(entry.ref.pid, signal)
   } catch {}
+}
+
+/** Number of retained owned processes (test seam for the cleanup bounds). */
+export function retainedOwnedProcessCount(): number {
+  return retainedOwnedProcesses.size
 }
 
 export interface JsonRpcLaunch {
@@ -284,6 +327,15 @@ export class JsonRpcChildProcess extends EventEmitter {
   protected nextId = 1
   protected stdoutBuffer = ''
   protected disposed = false
+  /**
+   * True once the child `exit` event fired. From that moment the pid may be
+   * recycled by the OS, so no pid- or group-based signal is ever sent to it
+   * again and any retained reference is released (see
+   * {@link RetainedOwnedProcess}).
+   */
+  protected childExited = false
+  /** The retained root entry released when the child exit event fires. */
+  protected retainedRootEntry: RetainedOwnedProcess | undefined
   protected pending = new Map<
     string | number,
     { resolve: (value: unknown) => void; reject: (reason: Error) => void }
@@ -311,6 +363,12 @@ export class JsonRpcChildProcess extends EventEmitter {
     this.child.stdin.on('error', () => undefined)
     this.child.on('error', (error) => this.emit('error', error))
     this.child.on('exit', (code, signal) => {
+      // Pair OS exit semantics to identity-safe removal FIRST: once this
+      // event fires the pid can be recycled, so the retained root entry is
+      // released and no signal path may reach the pid or its group again.
+      this.childExited = true
+      releaseOwnedProcess(this.retainedRootEntry)
+      this.retainedRootEntry = undefined
       liveProcesses.delete(this)
       const error = new Error(`JSON-RPC process exited (code=${code ?? 'null'}, signal=${signal ?? 'null'})`)
       for (const request of this.pending.values()) {
@@ -379,8 +437,9 @@ export class JsonRpcChildProcess extends EventEmitter {
    * Graceful teardown for chat close: SIGTERM to the process tree (group
    * signal plus every descendant that daemonized out of the group), then a
    * bounded follow-up SIGKILL after 2s. The follow-up re-signals the tree
-   * while the root still lives and otherwise kills only descendants whose
-   * captured start time still matches, so a reused pid is never signaled.
+   * only while the root still lives (its exit event has not fired) and
+   * otherwise kills only descendants whose captured start time still
+   * matches, so a reused pid is never signaled.
    *
    * The root and the captured descendants are retained by identity in the
    * exit-sweep registry until a sweep observes them gone: the follow-up is
@@ -394,13 +453,18 @@ export class JsonRpcChildProcess extends EventEmitter {
    * - macOS: `/proc` does not exist; only the process group is signaled. A
    *   helper that left the group and whose parent already exited cannot be
    *   reached by RocKIT (no identity could be captured without /proc), but
-   *   the retained root is still killed by the exit sweep.
+   *   the retained root is still killed by the exit sweep — and only while
+   *   its child exit event has not fired, so a recycled root pid or group
+   *   is never signaled.
    * - Windows: `taskkill /T` walks the process tree by parentage and forces
    *   termination, so a trapping root cannot survive it; a detached process
    *   whose parent already exited is not reachable.
    * - A descendant spawned after the SIGTERM snapshot can survive this path;
    *   the retained identities are re-killed by the process-exit sweep, and
    *   the synchronous shutdown kill (`killTreeSync`) is the harder bound.
+   * - An already-exited root is never signaled or retained again: its pid
+   *   may have been recycled, so disposal of a dead chat does nothing by
+   *   pid.
    * - A force-quit of the RocKIT backend itself (SIGKILL) runs no user-space
    *   cleanup at all, so owned agent processes outlive it — identical to any
    *   other child process.
@@ -417,38 +481,43 @@ export class JsonRpcChildProcess extends EventEmitter {
     this.pending.clear()
     liveProcesses.delete(this)
     const pid = this.child.pid
-    if (process.platform === 'win32' && pid) {
+    if (process.platform === 'win32' && pid && !this.childExited) {
       const taskkill = spawn('taskkill.exe', ['/PID', String(pid), '/T', '/F'], {
         stdio: 'ignore',
         // The kill helper itself must not flash a console window either.
         windowsHide: true,
       })
-      taskkill.on('error', () => this.child.kill())
+      taskkill.on('error', () => {
+        if (!this.childExited) {
+          this.child.kill()
+        }
+      })
       return
     }
-    if (pid) {
+    if (pid && !this.childExited) {
       // Snapshot identities while the tree is alive: the root, and every
       // descendant that daemonized out of the process group (which a group
       // signal can never reach). Both stay retained in the exit-sweep
-      // registry until observed gone: this transport leaves `liveProcesses`
-      // here, and the root may trap SIGTERM or exit before the follow-up
-      // timer runs — after that, no tree walk can find the daemons, and a
-      // root that traps SIGTERM survives the group signal.
+      // registry — the root until its exit event releases it, the captured
+      // descendants until a sweep observes them gone.
       const rootRef = trackOwnedProcess(pid)
       const escapedRefs = collectDescendantPids(pid)
         .map((descendant) => trackOwnedProcess(descendant))
         .filter((ref) => ref !== undefined)
-      retainOwnedProcesses([rootRef, ...escapedRefs])
+      this.retainedRootEntry = rootRef ? retainOwnedProcess(rootRef) : undefined
+      const escapedEntries = escapedRefs.map((ref) => retainOwnedProcess(ref))
       signalProcessTree(pid, 'SIGTERM')
       setTimeout(() => {
-        // Bound the graceful close: re-reach the whole tree while the root
-        // still lives, then identity-verified kills for the captured
-        // daemons (start-time match, so a reused pid is never signaled).
-        if (rootRef && isSameOwnedProcess(rootRef)) {
+        // Bound the graceful close: re-reach the whole tree only while the
+        // root still lives (its exit event has not fired — on any platform
+        // that is the recycle guard, on Linux the start-time identity check
+        // guards it twice), then identity-verified kills for the captured
+        // daemons.
+        if (rootRef && !this.childExited && isSameOwnedProcess(rootRef)) {
           signalProcessTree(pid, 'SIGKILL')
         }
-        for (const ref of escapedRefs) {
-          killOwnedProcess(ref, 'SIGKILL')
+        for (const entry of escapedEntries) {
+          killOwnedProcess(entry, 'SIGKILL')
         }
         // Retain only what is still verifiably alive; the exit sweep covers
         // a survivor (for example one that had not died yet when checked).
@@ -456,13 +525,15 @@ export class JsonRpcChildProcess extends EventEmitter {
       }, 2000).unref()
       return
     }
-    this.child.kill()
+    // The root already exited: its pid may have been recycled, so nothing
+    // is signaled or retained by pid anymore.
   }
 
   /**
    * Synchronous hard kill of the whole process tree. Safe to call from a
    * process `exit` handler: it relies only on synchronous system calls and is
-   * bounded on every platform.
+   * bounded on every platform. An already-exited root is never signaled: its
+   * pid (and group) may have been recycled.
    */
   killTreeSync(): void {
     this.disposed = true
@@ -473,6 +544,11 @@ export class JsonRpcChildProcess extends EventEmitter {
     this.pending.clear()
     liveProcesses.delete(this)
     const pid = this.child.pid
+    if (this.childExited) {
+      // The root already exited: its pid (and group) may have been
+      // recycled, so no pid-based signal is ever sent to it again.
+      return
+    }
     if (process.platform === 'win32' && pid) {
       try {
         execFileSync('taskkill.exe', ['/PID', String(pid), '/T', '/F'], {
@@ -480,21 +556,22 @@ export class JsonRpcChildProcess extends EventEmitter {
           windowsHide: true,
           timeout: WINDOWS_TREE_KILL_TIMEOUT_MS,
         })
-        return
       } catch {
-        // Fall through to a direct kill below.
+        // The tree kill helper failed; the still-live root gets a direct
+        // kill instead (safe: it has not exited, so the pid is its own).
+        try {
+          this.child.kill('SIGKILL')
+        } catch {}
       }
-    } else if (pid) {
+      return
+    }
+    if (pid) {
       // Descendants that daemonized out of the process group are enumerated
       // and killed synchronously; nothing owned survives this call. The
       // root is still alive here, so the enumeration is complete and no pid
       // can have been reused.
       signalProcessTree(pid, 'SIGKILL')
-      return
     }
-    try {
-      this.child.kill('SIGKILL')
-    } catch {}
   }
 
   protected write(message: JsonRpcMessage): void {

@@ -42,6 +42,40 @@ export function resolveNativeChatLaunchTarget(
 }
 
 /**
+ * What opening a provider's embedded chat must do for one crate, beyond
+ * resolving the target itself (#27724): a new chat needs the RO-Crate MCP
+ * launch (embedded chat depends on it) and the user's opted-in agent
+ * instruction files, while a read-only history reopen must stay independent
+ * of MCP availability and make zero crate writes — the stored transcript is
+ * history RocKIT already owns, so it opens without starting anything.
+ */
+export type NativeChatOpenPlan = NativeChatLaunchTarget & {
+  /** True when the open must resolve the RO-Crate MCP launch first. */
+  readonly wantsMcpServer: boolean
+  /** True when the open may copy agent instruction files into the crate. */
+  readonly wantsAgentFiles: boolean
+}
+
+/**
+ * Selects the read-only history target before any MCP resolution or
+ * instruction copying, and derives what the open still needs: only an
+ * installed provider's new chat requires the MCP server and the crate
+ * writes. `storedSessions` must be the provider+crate-scoped saved chats
+ * sorted newest first (the order {@link NativeAgentService.listChatSessions}
+ * returns).
+ */
+export function planNativeChatOpen(
+  available: boolean | undefined,
+  storedSessions: NativeChatSessionIndex[],
+): NativeChatOpenPlan {
+  const target = resolveNativeChatLaunchTarget(available, storedSessions)
+  if (target.kind === 'stored-history') {
+    return { ...target, wantsMcpServer: false, wantsAgentFiles: false }
+  }
+  return { ...target, wantsMcpServer: true, wantsAgentFiles: true }
+}
+
+/**
  * True when a provider has saved chats in the given crate, so its chat
  * entry stays reachable even though the entry point is not installed:
  * the stored transcripts are history RocKIT already owns. The scope map

@@ -123,18 +123,18 @@ const ACP_AUTHENTICATE_TIMEOUT_MS = 10 * 60 * 1000
 /** Fallback key for v1 message chunks that carry no `messageId`. */
 const UNKEYED_MESSAGE_KEY = 'unkeyed'
 
-const CLIENT_INFO = { name: 'rockit', title: 'RocKIT', version: '1.1.0' } as const
+export const ACP_CLIENT_INFO = { name: 'rockit', title: 'RocKIT', version: '1.1.0' } as const
 
-const V2_INITIALIZE_PARAMS = {
+export const ACP_V2_INITIALIZE_PARAMS = {
   protocolVersion: 2,
   capabilities: {},
-  info: { ...CLIENT_INFO },
+  info: { ...ACP_CLIENT_INFO },
 }
 
-const V1_INITIALIZE_PARAMS = {
+export const ACP_V1_INITIALIZE_PARAMS = {
   protocolVersion: 1,
   clientCapabilities: {},
-  clientInfo: { ...CLIENT_INFO },
+  clientInfo: { ...ACP_CLIENT_INFO },
 }
 
 /** An error whose text was already appended to the chat session. */
@@ -169,7 +169,7 @@ function looksLikeAuthFailure(message: string, errorName?: unknown): boolean {
  * peer answers — internal errors, unknown methods — say nothing about the
  * wire version, so the v1 retry must not duplicate or mask them.
  */
-function isProtocolVersionRejection(error: JsonRpcResponseError): boolean {
+export function isProtocolVersionRejection(error: JsonRpcResponseError): boolean {
   if (error.code === -32022) {
     return true
   }
@@ -233,6 +233,13 @@ export class AcpAgentAdapter implements Adapter {
   protected activeSend: { cancelled: boolean } | undefined
   protected restoredContextPending: boolean
   /**
+   * The stable transcript snapshot the armed fallback restores: captured by
+   * identity when the fallback is armed, never re-derived by slicing the
+   * live message list. A prompt stopped before dispatch therefore can never
+   * be replayed as restored context on the retry.
+   */
+  protected restoredContextMessages: NativeAgentMessage[] = []
+  /**
    * Armed until the negotiated peer is known to support the ACP system
    * prompt. When the peer does not, the RocKIT workspace context rides along
    * with the first prompt as an assistant-audience content block, separate
@@ -266,14 +273,17 @@ export class AcpAgentAdapter implements Adapter {
     protected readonly record: SessionRecord,
     protected readonly publish: () => void,
   ) {
-    this.restoredContextPending = hasRestorableConversation(record.session.messages) && !record.providerSessionId
+    if (hasRestorableConversation(record.session.messages) && !record.providerSessionId) {
+      this.restoredContextPending = true
+      this.restoredContextMessages = [...record.session.messages]
+    }
   }
 
   get negotiatedVersion(): AcpWireVersion | undefined {
     return this.wireVersion
   }
 
-  async send(text: string): Promise<void> {
+  async send(text: string, onDispatched?: () => void): Promise<void> {
     if (this.turnActive) {
       // Backstop for the cancel-during-startup race: the service gate can
       // accept a new prompt while a later send already owns the turn.
@@ -299,17 +309,16 @@ export class AcpAgentAdapter implements Adapter {
       if (this.restoredContextPending) {
         // The transcript fallback is consumed by this prompt: the earlier
         // transcript rides along as context and the user is told, once,
-        // that a new agent session carries it. The armed flag is the
-        // duplicate guard: it is cleared below and only a new fallback
-        // event (a later stored provider session going stale again)
-        // re-arms it, so retries and reconnects never repeat the notice.
-        inputText = formatRestoredConversationContext(
-          this.record.session.messages.slice(0, -1),
-          text,
-        )
+        // that a new agent session carries it. The fallback is built from
+        // the stable snapshot captured when it was armed — never from the
+        // live message list, whose tail may have changed (setup activity,
+        // a stopped send, a newer turn) — and the armed flag is the
+        // duplicate guard: retries and reconnects never repeat it.
+        inputText = formatRestoredConversationContext(this.restoredContextMessages, text)
         this.announceTranscriptFallback()
       }
       this.restoredContextPending = false
+      this.restoredContextMessages = []
       const prompt: Array<Record<string, unknown>> = []
       if (this.rockitContextPending) {
         this.rockitContextPending = false
@@ -321,11 +330,29 @@ export class AcpAgentAdapter implements Adapter {
       }
       prompt.push({ type: 'text', text: inputText })
       this.turnActive = true
+      let request: Promise<unknown>
+      try {
+        request = this.rpc!.request('session/prompt', {
+          sessionId: this.record.providerSessionId,
+          prompt,
+        })
+      } catch (error) {
+        // The request never left the client, so nothing was dispatched.
+        this.turnActive = false
+        throw error
+      }
       promptDispatched = true
-      const result = await this.rpc!.request('session/prompt', {
-        sessionId: this.record.providerSessionId,
-        prompt,
-      })
+      // Keep the in-flight request supervised even if the admission
+      // callback throws: an unsupervised later rejection (peer error,
+      // timeout, dispose) would crash the backend.
+      request.catch(() => undefined)
+      // Synchronous point of no return: `rpc.request` wrote the prompt to
+      // the agent's stdin before returning, so the turn is on the wire
+      // exactly now. The dispatch admission runs here — after the write
+      // and before any await — so the caller's transcript and prompt
+      // history record the turn precisely when the agent received it.
+      onDispatched?.()
+      const result = await request
       // ACP v1 answers `session/prompt` when the turn ends, carrying the
       // stop reason. ACP v2 answers once the user message is inserted and
       // reports completion through `state_update` notifications instead.
@@ -408,6 +435,16 @@ export class AcpAgentAdapter implements Adapter {
    */
   async authenticate(): Promise<void> {
     this.assertOpen()
+    if (this.isBusy()) {
+      // A sign-in never races an active send or setup on this adapter: a
+      // prompt between entry and dispatch (or a turn on the wire) owns the
+      // connection, and the browser-driven sign-in flow would interleave
+      // with it. The service gate rejects this earlier for the chat; this
+      // is the same rule for direct adapter callers.
+      throw new Error(
+        'The native agent is still working on the previous message. Wait for the turn to finish before signing in.',
+      )
+    }
     // Concurrent sign-ins share one run; the shared startup serialization
     // (see `runExclusive`) keeps the sign-in from ever racing a prompt's
     // negotiation or session setup.
@@ -775,7 +812,7 @@ export class AcpAgentAdapter implements Adapter {
     let initialized: Record<string, any> | undefined
     let v2Failure: unknown
     try {
-      initialized = await this.initializeConnection(V2_INITIALIZE_PARAMS)
+      initialized = await this.initializeConnection(ACP_V2_INITIALIZE_PARAMS)
     } catch (error) {
       if (this.runtimeFailure) {
         // The process failed to launch or died before answering. This is a
@@ -825,7 +862,7 @@ export class AcpAgentAdapter implements Adapter {
       this.assertOpen()
       this.releaseConnection()
       try {
-        initialized = await this.initializeConnection(V1_INITIALIZE_PARAMS)
+        initialized = await this.initializeConnection(ACP_V1_INITIALIZE_PARAMS)
       } catch (v1Failure) {
         throw this.describeNegotiationFailure(v2Failure, v1Failure)
       }
@@ -1091,6 +1128,9 @@ export class AcpAgentAdapter implements Adapter {
    */
   protected startTranscriptFallback(): void {
     this.restoredContextPending = hasRestorableConversation(this.record.session.messages)
+    this.restoredContextMessages = this.restoredContextPending
+      ? [...this.record.session.messages]
+      : []
   }
 
   /**
@@ -1546,17 +1586,28 @@ export class AcpAgentAdapter implements Adapter {
     }
     const describe = (error: unknown): string =>
       error instanceof Error ? error.message : String(error)
+    // The structured error identity of each leg (`data.errorName` per the
+    // ACP error shape) is inspected before wrapping, not only the combined
+    // message text: a v1 initialize leg that answers an auth-required
+    // errorName with a message that does not textually look like one still
+    // gets the provider's actionable sign-in instructions.
+    const errorNameOf = (error: unknown): unknown =>
+      error instanceof JsonRpcResponseError
+        ? (error.data as { errorName?: unknown } | undefined)?.errorName
+        : undefined
     const parts: string[] = []
     if (v2Failure) {
       parts.push(`v2 attempt: ${describe(v2Failure)}`)
     }
     parts.push(`v1 attempt: ${describe(v1Failure)}`)
+    const errorName = errorNameOf(v1Failure) ?? errorNameOf(v2Failure)
     // An initialize failure about credentials (the v1 leg of a genuine
     // version down-negotiation can require sign-in) keeps the provider's
     // sign-in instructions, so the combined error stays actionable.
     return new Error(
       this.decorateAuthError(
         `The ${this.launchConfig.label} could not negotiate ACP v1 or v2 (${parts.join('; ')}).`,
+        errorName,
       ),
     )
   }

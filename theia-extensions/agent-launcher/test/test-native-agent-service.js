@@ -60,19 +60,24 @@ async function withService(run) {
   try {
     return await run(service)
   } finally {
-    fs.rmSync(dir, { recursive: true, force: true })
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
   }
 }
 
 function fakeAdapter(behavior = {}) {
   return {
     sentTexts: [],
+    dispatched: 0,
     disposed: false,
     shutdownDisposed: false,
     permissionAnswers: [],
     authenticated: 0,
-    async send(text) {
+    async send(text, onDispatched) {
       this.sentTexts.push(text)
+      // Dispatch-time admission, like the real adapter: the prompt counts
+      // as on the wire once this runs.
+      this.dispatched += 1
+      onDispatched?.()
     },
     async cancel() {
       return behavior.cancelResult !== undefined ? behavior.cancelResult : true
@@ -179,12 +184,13 @@ test('a prompt stopped during startup is a system note, not an error, and stays 
     const adapter = fakeAdapter()
     const record = service.sessions.get(session.id)
     let calls = 0
-    adapter.send = async (text) => {
+    adapter.send = async (text, onDispatched) => {
       calls += 1
       if (calls === 1) {
         throw stoppedError
       }
       adapter.sentTexts.push(text)
+      onDispatched?.()
       // A real adapter completes the turn and publishes the ready status.
       record.session.status = 'ready'
     }
@@ -321,12 +327,27 @@ test('starting a chat with an installed but blocked provider fails with the bloc
   }
 })
 
-test('a configured Pi adapter is the accepted opt-in and arms the runtime MCP check', async () => {
+test('a configured Pi adapter is gated by the negotiated initialize probe, honestly', async () => {
   const binDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rockit-pi-acp-'))
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rockit-pi-acp-log-'))
+  const logPath = path.join(dir, 'mock-agent-log.jsonl')
   const piBin = path.join(binDir, 'pi')
-  const adapterBin = path.join(binDir, 'pi-acp-forwarding')
   fs.writeFileSync(piBin, '#!/bin/sh\nexit 0\n', { mode: 0o755 })
-  fs.writeFileSync(adapterBin, '#!/bin/sh\nexit 0\n', { mode: 0o755 })
+  // The configured adapter entry points are wrappers around the real mock
+  // agent: one shaped like the stock pi-acp (accepts MCP servers but
+  // advertises http:false — never wires them), one like the verified
+  // MCP-forwarding build (http:true).
+  const writeAdapterWrapper = (name, mode) => {
+    const wrapper = path.join(binDir, name)
+    fs.writeFileSync(
+      wrapper,
+      `#!/bin/sh\nexec "${process.execPath}" "${MOCK_AGENT}" ${mode} "${logPath}"\n`,
+      { mode: 0o755 },
+    )
+    return wrapper
+  }
+  const stockLike = writeAdapterWrapper('pi-acp-stock-like', 'v1-no-mcp')
+  const forwarding = writeAdapterWrapper('pi-acp-forwarding', 'v1-mcp')
   const previousPath = process.env.PATH
   const previousAdapter = process.env.ROCKIT_ACP_PI_ADAPTER
   process.env.PATH = `${binDir}:${previousPath}`
@@ -342,20 +363,37 @@ test('a configured Pi adapter is the accepted opt-in and arms the runtime MCP ch
       )
       fs.rmSync(stockAcp)
 
-      // With the explicit opt-in, the configured adapter launches through
-      // the shared client with the connect-time MCP verification armed.
-      process.env.ROCKIT_ACP_PI_ADAPTER = adapterBin
+      // A configured entry point shaped like the stock build is genuinely
+      // gated during detection: the bounded initialize probe negotiates,
+      // reads the wire advertisement, and reports the build unavailable —
+      // it is never displayed as available to fail the first prompt later.
+      process.env.ROCKIT_ACP_PI_ADAPTER = stockLike
+      let statuses = await service.listAcpProviders()
+      let pi = statuses.find((status) => status.provider === 'pi')
+      assert.equal(pi.available, false, 'the stock-shaped configured build is unavailable')
+      assert.match(pi.detail, /embedded chat is disabled/)
+      assert.match(pi.detail, /does not advertise MCP server support/)
+      await assert.rejects(
+        service.startSession({ provider: 'pi', cwd: '/tmp/crate' }),
+        /Pi Coding Agent is not enabled for embedded chat: .*did not verify as an MCP-forwarding build/,
+      )
+
+      // The verified MCP-forwarding build shape passes the same probe and
+      // launches through the shared client with the connect-time MCP
+      // verification still armed as the in-session fallback diagnostic.
+      process.env.ROCKIT_ACP_PI_ADAPTER = forwarding
+      statuses = await service.refreshAcpProviders()
+      pi = statuses.find((status) => status.provider === 'pi')
+      assert.equal(pi.available, true, 'the forwarding configured build is available')
+      assert.match(pi.detail, /configured entry point/)
+      assert.match(pi.detail, /Verified during detection/)
+      assert.match(pi.detail, /negotiated ACP v1/)
       const session = await service.startSession({ provider: 'pi', cwd: '/tmp/crate' })
       const adapter = service.sessions.get(session.id).adapter
-      assert.equal(adapter.launchConfig.command, adapterBin)
+      assert.equal(adapter.launchConfig.command, forwarding)
       assert.deepEqual(adapter.launchConfig.args, [])
       assert.equal(adapter.launchConfig.requireSessionMcpServers, true)
-
-      const statuses = await service.listAcpProviders()
-      const pi = statuses.find((status) => status.provider === 'pi')
-      assert.equal(pi.available, true)
-      assert.match(pi.detail, /configured entry point/)
-      assert.match(pi.detail, /discovered but unverified/)
+      await service.closeSession(session.id)
     })
   } finally {
     process.env.PATH = previousPath
@@ -365,6 +403,53 @@ test('a configured Pi adapter is the accepted opt-in and arms the runtime MCP ch
       process.env.ROCKIT_ACP_PI_ADAPTER = previousAdapter
     }
     fs.rmSync(binDir, { recursive: true, force: true })
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+  }
+})
+
+test('an unavailable configured Pi probe makes the refresh path re-verify and the cache follow the exact command', async () => {
+  const binDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rockit-pi-acp-cache-'))
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rockit-pi-acp-cache-log-'))
+  const logPath = path.join(dir, 'mock-agent-log.jsonl')
+  const piBin = path.join(binDir, 'pi')
+  fs.writeFileSync(piBin, '#!/bin/sh\nexit 0\n', { mode: 0o755 })
+  const wrapper = (name, mode) => {
+    const file = path.join(binDir, name)
+    fs.writeFileSync(
+      file,
+      `#!/bin/sh\nexec "${process.execPath}" "${MOCK_AGENT}" ${mode} "${logPath}"\n`,
+      { mode: 0o755 },
+    )
+    return file
+  }
+  const previousPath = process.env.PATH
+  const previousAdapter = process.env.ROCKIT_ACP_PI_ADAPTER
+  process.env.PATH = `${binDir}:${previousPath}`
+  try {
+    await withService(async (service) => {
+      process.env.ROCKIT_ACP_PI_ADAPTER = wrapper('pi-forwarding', 'v1-mcp')
+      const first = await service.listAcpProviders()
+      assert.equal(first.find((status) => status.provider === 'pi').available, true)
+
+      // The same command is served from the probe cache without a fresh
+      // spawn; a different exact command (a changed build) is re-probed.
+      process.env.ROCKIT_ACP_PI_ADAPTER = wrapper('pi-stock', 'v1-no-mcp')
+      const second = await service.listAcpProviders()
+      assert.equal(
+        second.find((status) => status.provider === 'pi').available,
+        false,
+        'a changed configured build is re-probed, not served from the cache',
+      )
+    })
+  } finally {
+    process.env.PATH = previousPath
+    if (previousAdapter === undefined) {
+      delete process.env.ROCKIT_ACP_PI_ADAPTER
+    } else {
+      process.env.ROCKIT_ACP_PI_ADAPTER = previousAdapter
+    }
+    fs.rmSync(binDir, { recursive: true, force: true })
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
   }
 })
 
@@ -423,7 +508,8 @@ test('claude launches through the shared ACP client once its adapter is detected
         cwd: '/tmp/crate',
         resumeSessionId: 'session-claude-legacy',
       })
-      assert.equal(resumed.id, 'session-claude-legacy')
+      assert.equal(resumed.storedChatId, 'session-claude-legacy')
+      assert.notEqual(resumed.id, 'session-claude-legacy', 'every open gets its own live identity')
       assert.equal(resumed.messages.length, 2, 'legacy Claude history stays readable')
       const resumedRecord = service.sessions.get(resumed.id)
       assert.equal(resumedRecord.providerSessionId, undefined)
@@ -505,7 +591,7 @@ test('resuming stays scoped to the stored provider and crate', async () => {  aw
       cwd: '/tmp/crate',
       resumeSessionId: 'session-codex-legacy',
     })
-    assert.equal(resumed.id, 'session-codex-legacy')
+    assert.equal(resumed.storedChatId, 'session-codex-legacy')
     assert.equal(resumed.provider, 'codex')
     assert.equal(resumed.messages.length, 2, 'the stored transcript stays readable')
 
@@ -585,7 +671,7 @@ test('stored chats keep working for new and legacy provider IDs', async () => {
       cwd: '/tmp/crate',
       resumeSessionId: 'session-opencode-new',
     })
-    assert.equal(resumed.id, 'session-opencode-new')
+    assert.equal(resumed.storedChatId, 'session-opencode-new')
     assert.equal(resumed.messages.length, 2)
     assert.equal(service.sessions.get(resumed.id).providerSessionId, 'ses_oc_1')
 
@@ -635,7 +721,8 @@ test('a stored chat stays readable when its provider entry point is gone', async
     } finally {
       process.env.PATH = previousPath
     }
-    assert.equal(resumed.id, stored.id)
+    assert.equal(resumed.storedChatId, stored.id)
+    assert.notEqual(resumed.id, stored.id, 'the reopen has its own live identity')
     assert.equal(resumed.messages.length, 3, 'transcript plus the read-only note')
     assert.ok(
       resumed.messages.some(
@@ -745,20 +832,19 @@ test('a sign-in completion never clobbers a newer failure or a busy session', as
     assert.equal(result.status, 'error', 'the newer failure is kept')
     assert.equal(result.lastError, 'The agent exited unexpectedly.')
 
-    // A sign-in completing while a later send owns the session (the error
-    // state is still current but the adapter is busy) stays unresolved.
+    // A sign-in requested while a later send owns the session is refused
+    // outright instead of racing it: the busy adapter never runs a second
+    // authorization mid-turn.
     const busy = fakeAdapter()
-    let resolveBusyAuth
-    busy.authenticate = () => new Promise((resolve) => { resolveBusyAuth = resolve })
     busy.isBusy = () => true
     service.sessions.get(session.id).adapter = busy
     session.status = 'error'
     session.lastError = 'Authentication required.'
-    const busyAuth = service.authenticate(session.id)
-    resolveBusyAuth()
-    const busyResult = await busyAuth
-    assert.equal(busyResult.status, 'error', 'the busy session is not marked ready')
-    assert.equal(busyResult.lastError, 'Authentication required.')
+    await assert.rejects(
+      service.authenticate(session.id),
+      /still working on the previous message/,
+    )
+    assert.equal(busy.authenticated, 0, 'the busy adapter never started a sign-in')
   })
 })
 
@@ -864,12 +950,13 @@ test('a prompt stopped during setup is not persisted as sent nor replayed on the
     const adapter = fakeAdapter()
     const record = service.sessions.get(session.id)
     let calls = 0
-    adapter.send = async (text) => {
+    adapter.send = async (text, onDispatched) => {
       calls += 1
       if (calls === 1) {
         throw stoppedError
       }
       adapter.sentTexts.push(text)
+      onDispatched?.()
       // A real adapter completes the turn and publishes the ready status.
       record.session.status = 'ready'
     }
@@ -961,8 +1048,8 @@ test('a prompt stopped during setup is not replayed as restored context on the r
         record,
         () => service.publish(record),
       )
-
-      const first = service.sendMessage({ sessionId: resumed.id, text: 'try me' })
+      try {
+        const first = service.sendMessage({ sessionId: resumed.id, text: 'try me' })
       await waitFor(() => received(logPath, 'initialize').length === 1, 'initialize sent')
       await service.cancel(resumed.id)
       const stopped = await first
@@ -979,9 +1066,6 @@ test('a prompt stopped during setup is not replayed as restored context on the r
         'retry prompt dispatched',
       )
 
-      // Inspect the retry input on the wire: the restored transcript must
-      // carry the real stored conversation only. The never-dispatched
-      // prompt must not be replayed inside it.
       const prompt = received(logPath, 'session/prompt')[0]
       const promptText = prompt.params.prompt.map((block) => block.text ?? '').join('')
       assert.match(promptText, /<restored_chat_transcript>/)
@@ -1005,7 +1089,7 @@ test('a prompt stopped during setup is not replayed as restored context on the r
         'the new-provider-session notice appears exactly once',
       )
       // The legitimately sent retry is kept as a sent turn.
-      const storedAfterRetry = service.readStoredSession(resumed.id)
+      const storedAfterRetry = service.readStoredSession('session-codex-replay')
       assert.equal(
         storedAfterRetry.messages.filter(
           (message) => message.role === 'user' && message.text === 'try me',
@@ -1013,10 +1097,397 @@ test('a prompt stopped during setup is not replayed as restored context on the r
         1,
         'exactly the sent retry is persisted',
       )
-      await service.closeSession(resumed.id)
+      } finally {
+        // A failed assertion must not leak the mock agent process.
+        record.adapter?.dispose?.()
+      }
     })
   } finally {
-    fs.rmSync(dir, { recursive: true, force: true })
-    fs.rmSync(crateDir, { recursive: true, force: true })
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+    fs.rmSync(crateDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
   }
+})
+
+test('an immediate second send while the first is still settling persists and replays only the dispatched turn', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rockit-agent-service-immediate-'))
+  const logPath = path.join(dir, 'mock-agent-log.jsonl')
+  const crateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rockit acp fixture '))
+  try {
+    await withService(async (service) => {
+      const stored = {
+        id: 'session-codex-immediate',
+        provider: 'codex',
+        cwd: crateDir,
+        title: 'Immediate retry chat',
+        preview: 'old answer',
+        createdAt: '2026-01-01T00:00:00.000Z',
+        updatedAt: '2026-01-01T00:00:01.000Z',
+        messageCount: 2,
+        messages: [
+          { id: 'm1', role: 'user', text: 'old question', createdAt: '2026-01-01T00:00:00.000Z' },
+          { id: 'm2', role: 'assistant', text: 'old answer', createdAt: '2026-01-01T00:00:01.000Z' },
+        ],
+      }
+      fs.mkdirSync(service.sessionsRoot, { recursive: true })
+      fs.writeFileSync(
+        path.join(service.sessionsRoot, `${stored.id}.json`),
+        JSON.stringify(stored),
+      )
+      fs.writeFileSync(
+        path.join(service.historyRoot, 'sessions-index.json'),
+        JSON.stringify([stored]),
+      )
+
+      const resumed = await service.startSession({
+        provider: 'codex',
+        cwd: crateDir,
+        resumeSessionId: stored.id,
+      })
+      const record = service.sessions.get(resumed.id)
+      record.adapter = new AcpAgentAdapter(
+        mockLaunch('slow-init', logPath),
+        record,
+        () => service.publish(record),
+      )
+      try {
+        // The first send starts settling (slow initialize), the user stops
+        // it, and a second send follows immediately — while the first is
+        // still waiting for the same setup.
+        const first = service.sendMessage({ sessionId: resumed.id, text: 'try me' })
+        await waitFor(() => received(logPath, 'initialize').length === 1, 'initialize sent')
+        await service.cancel(resumed.id)
+        const second = service.sendMessage({ sessionId: resumed.id, text: 'try again' })
+        const stopped = await first
+        assert.notEqual(stopped.status, 'error', 'the stop is not a failure')
+        assert.equal(
+          stopped.status,
+          'running',
+          'the second send already owns the turn, so the stopped first send leaves it running',
+        )
+        assert.equal(
+          stopped.messages.some((message) => message.role === 'user' && message.text === 'try me'),
+          false,
+          'the never-dispatched prompt is not kept as a sent turn',
+        )
+        await second
+
+        // Exactly the second prompt reached the agent, and the restored
+        // context is the stable stored transcript: the stopped prompt is
+        // neither dispatched nor replayed.
+        const prompts = received(logPath, 'session/prompt')
+        assert.equal(prompts.length, 1, 'only the second prompt was dispatched')
+        const promptText = prompts[0].params.prompt.map((block) => block.text ?? '').join('')
+        assert.match(promptText, /old question/)
+        assert.match(promptText, /old answer/)
+        assert.equal(
+          promptText.split('try me').length - 1,
+          0,
+          'the stopped first text never reached the agent in any form',
+        )
+        assert.equal(
+          promptText.split('try again').length - 1,
+          1,
+          'the dispatched second text appears exactly once (as the newest message)',
+        )
+
+        // The persisted transcript and prompt history saw only the
+        // dispatched turn.
+        const storedAfter = service.readStoredSession(stored.id)
+        assert.equal(
+          storedAfter.messages.some((message) => message.role === 'user' && message.text === 'try me'),
+          false,
+          'the stopped prompt never persisted',
+        )
+        assert.equal(
+          storedAfter.messages.filter(
+            (message) => message.role === 'user' && message.text === 'try again',
+          ).length,
+          1,
+          'exactly the dispatched retry persisted',
+        )
+        const promptHistory = await service.listPromptHistory({
+          cwd: crateDir,
+          provider: 'codex',
+        })
+        assert.deepEqual(
+          promptHistory.map((entry) => entry.text),
+          ['try again'],
+          'only the dispatched prompt is recorded as sent',
+        )
+      } finally {
+        record.adapter?.dispose?.()
+      }
+    })
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+    fs.rmSync(crateDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+  }
+})
+
+test('a prompt rejected by failed session setup is never persisted as a sent turn', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rockit-agent-service-rejected-'))
+  const logPath = path.join(dir, 'mock-agent-log.jsonl')
+  const crateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rockit acp fixture '))
+  try {
+    await withService(async (service) => {
+      const session = await service.startSession({ provider: 'codex', cwd: crateDir })
+      const record = service.sessions.get(session.id)
+      record.adapter = new AcpAgentAdapter(
+        mockLaunch('fail-session-new', logPath),
+        record,
+        () => service.publish(record),
+      )
+      try {
+        const failed = await service.sendMessage({ sessionId: session.id, text: 'hello' })
+        assert.equal(failed.status, 'error', 'the setup failure is reported')
+        assert.match(failed.lastError, /session setup failed/)
+        assert.equal(
+          failed.messages.some((message) => message.role === 'user' && message.text === 'hello'),
+          false,
+          'the never-dispatched prompt is not kept as a sent turn',
+        )
+        const storedAfterFailure = service.readStoredSession(session.id)
+        assert.equal(
+          storedAfterFailure.messages.some(
+            (message) => message.role === 'user' && message.text === 'hello',
+          ),
+          false,
+          'the stored transcript never recorded the unsent prompt',
+        )
+        let promptHistory = await service.listPromptHistory({ cwd: crateDir, provider: 'codex' })
+        assert.deepEqual(promptHistory, [], 'no prompt history for a rejected startup')
+
+        // The retry on a working launch persists its dispatched turn.
+        record.adapter = new AcpAgentAdapter(
+          mockLaunch('v2', logPath),
+          record,
+          () => service.publish(record),
+        )
+        const retried = await service.sendMessage({ sessionId: session.id, text: 'hello' })
+        assert.equal(
+          retried.messages.some((message) => message.role === 'user' && message.text === 'hello'),
+          true,
+          'the dispatched retry keeps its user message',
+        )
+        promptHistory = await service.listPromptHistory({ cwd: crateDir, provider: 'codex' })
+        assert.deepEqual(
+          promptHistory.map((entry) => entry.text),
+          ['hello'],
+        )
+      } finally {
+        record.adapter?.dispose?.()
+      }
+    })
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+    fs.rmSync(crateDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+  }
+})
+
+test('setup activity appended before dispatch never displaces the restored transcript snapshot', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rockit-agent-service-activity-'))
+  const logPath = path.join(dir, 'mock-agent-log.jsonl')
+  const crateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rockit acp fixture '))
+  try {
+    await withService(async (service) => {
+      // An SDK-era saved chat: the transcript fallback is armed for the
+      // next prompt.
+      const stored = {
+        id: 'session-codex-activity',
+        provider: 'codex',
+        cwd: crateDir,
+        title: 'Activity guard chat',
+        preview: 'old answer',
+        createdAt: '2026-01-01T00:00:00.000Z',
+        updatedAt: '2026-01-01T00:00:01.000Z',
+        messageCount: 2,
+        messages: [
+          { id: 'm1', role: 'user', text: 'old question', createdAt: '2026-01-01T00:00:00.000Z' },
+          { id: 'm2', role: 'assistant', text: 'old answer', createdAt: '2026-01-01T00:00:01.000Z' },
+        ],
+      }
+      fs.mkdirSync(service.sessionsRoot, { recursive: true })
+      fs.writeFileSync(
+        path.join(service.sessionsRoot, `${stored.id}.json`),
+        JSON.stringify(stored),
+      )
+      fs.writeFileSync(
+        path.join(service.historyRoot, 'sessions-index.json'),
+        JSON.stringify([stored]),
+      )
+
+      const resumed = await service.startSession({
+        provider: 'codex',
+        cwd: crateDir,
+        resumeSessionId: stored.id,
+      })
+      const record = service.sessions.get(resumed.id)
+      // trust-refused appends stderr activity during setup, before the
+      // prompt is dispatched.
+      record.adapter = new AcpAgentAdapter(
+        mockLaunch('trust-refused', logPath),
+        record,
+        () => service.publish(record),
+      )
+      try {
+        await service.sendMessage({ sessionId: resumed.id, text: 'try me' })
+
+        const prompt = received(logPath, 'session/prompt')[0]
+        const promptText = prompt.params.prompt.map((block) => block.text ?? '').join('')
+        // The restored context is the stable snapshot: the stored
+        // conversation, never the setup activity and never the prompt
+        // itself as restored context.
+        assert.match(promptText, /old question/)
+        assert.match(promptText, /old answer/)
+        assert.equal(
+          promptText.split('try me').length - 1,
+          1,
+          'the prompt text appears exactly once (as the newest message)',
+        )
+        assert.doesNotMatch(promptText, /untrusted folder/)
+        // The dispatch-time admission puts the user turn after the setup
+        // activity in the live transcript, keeping real chronology.
+        const activityIndex = resumed.messages.findIndex(
+          (message) =>
+            message.role === 'activity' &&
+            (message.details ?? []).some((detail) => /untrusted folder/.test(detail.text)),
+        )
+        const userIndex = resumed.messages.findIndex(
+          (message) => message.role === 'user' && message.text === 'try me',
+        )
+        assert.ok(activityIndex >= 0, 'the stderr activity landed in the transcript')
+        assert.ok(userIndex > activityIndex, 'the user turn follows the setup activity')
+      } finally {
+        record.adapter?.dispose?.()
+      }
+    })
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+    fs.rmSync(crateDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+  }
+})
+
+test('authenticate is refused while a send is settling and while a cancellation is pending', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rockit-agent-service-authrace-'))
+  const logPath = path.join(dir, 'mock-agent-log.jsonl')
+  const crateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rockit acp fixture '))
+  try {
+    await withService(async (service) => {
+      const session = await service.startSession({ provider: 'codex', cwd: crateDir })
+      const record = service.sessions.get(session.id)
+      record.adapter = new AcpAgentAdapter(
+        mockLaunch('slow-init', logPath),
+        record,
+        () => service.publish(record),
+      )
+      try {
+        // A send is settling (slow initialize): the sign-in is refused
+        // instead of racing the setup on the same connection.
+        const first = service.sendMessage({ sessionId: session.id, text: 'try me' })
+        await waitFor(() => received(logPath, 'initialize').length === 1, 'initialize sent')
+        await assert.rejects(
+          service.authenticate(session.id),
+          /still working on the previous message/,
+        )
+
+        // While the cancellation is still pending, the sign-in is refused
+        // too; once the turn has settled it runs (this mock advertises no
+        // sign-in method, so it fails with that honest error).
+        const canceling = service.cancel(session.id)
+        await assert.rejects(
+          service.authenticate(session.id),
+          /still working on the previous message/,
+        )
+        await canceling
+        await first
+        const settled = await service.authenticate(session.id)
+        assert.match(
+          settled.lastError,
+          /no in-chat sign-in method/,
+          'once the turn settled, the sign-in itself runs (this mock advertises none)',
+        )
+      } finally {
+        record.adapter?.dispose?.()
+      }
+    })
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+    fs.rmSync(crateDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+  }
+})
+
+test('two opens of the same stored chat keep independent live backend records', async () => {
+  await withService(async (service) => {
+    const stored = {
+      id: 'session-codex-dual',
+      provider: 'codex',
+      cwd: '/tmp/crate',
+      title: 'Dual open chat',
+      preview: 'old answer',
+      createdAt: '2026-01-01T00:00:00.000Z',
+      updatedAt: '2026-01-01T00:00:01.000Z',
+      messageCount: 2,
+      messages: [
+        { id: 'm1', role: 'user', text: 'old question', createdAt: '2026-01-01T00:00:00.000Z' },
+        { id: 'm2', role: 'assistant', text: 'old answer', createdAt: '2026-01-01T00:00:01.000Z' },
+      ],
+    }
+    fs.mkdirSync(service.sessionsRoot, { recursive: true })
+    fs.writeFileSync(
+      path.join(service.sessionsRoot, `${stored.id}.json`),
+      JSON.stringify(stored),
+    )
+    fs.writeFileSync(
+      path.join(service.historyRoot, 'sessions-index.json'),
+      JSON.stringify([stored]),
+    )
+    const mcpServer = {
+      name: 'rocrate',
+      command: '/mock/rocrate mcp server',
+      args: ['--stdio'],
+      env: { ROCKIT_MCP: '1' },
+    }
+
+    // Two opens of the same stored chat (two widgets or windows): each
+    // gets its own live identity, and the saved underlying launch still
+    // carries the MCP server for the installed provider.
+    const first = await service.startSession({
+      provider: 'codex',
+      cwd: '/tmp/crate',
+      resumeSessionId: stored.id,
+      mcpServer,
+    })
+    const second = await service.startSession({
+      provider: 'codex',
+      cwd: '/tmp/crate',
+      resumeSessionId: stored.id,
+      mcpServer,
+    })
+    assert.notEqual(first.id, second.id, 'each open has its own live identity')
+    assert.equal(first.storedChatId, stored.id)
+    assert.equal(second.storedChatId, stored.id)
+    assert.equal(service.sessions.size, 2, 'no live record was replaced')
+    assert.deepEqual(service.sessions.get(second.id).mcpServer, mcpServer)
+
+    // Closing one open never closes the other's live record: the surviving
+    // open still sends on its own backend session.
+    await service.closeSession(first.id)
+    assert.equal(service.sessions.has(first.id), false)
+    assert.equal(service.sessions.has(second.id), true)
+    const survivingAdapter = fakeAdapter()
+    service.sessions.get(second.id).adapter = survivingAdapter
+    const sent = await service.sendMessage({ sessionId: second.id, text: 'still here' })
+    assert.deepEqual(survivingAdapter.sentTexts, ['still here'])
+    assert.equal(
+      sent.messages.some((message) => message.role === 'user' && message.text === 'still here'),
+      true,
+    )
+
+    // Deleting the stored chat disposes every live record persisting to
+    // it, keyed by the stored identity.
+    await service.deleteChatSession(stored.id)
+    assert.equal(service.sessions.has(second.id), false, 'the surviving open was disposed')
+    assert.equal(survivingAdapter.disposed, true)
+    assert.equal((await service.listChatSessions({ cwd: '/tmp/crate' })).length, 0)
+  })
 })
