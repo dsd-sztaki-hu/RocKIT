@@ -303,13 +303,17 @@ export const ACP_PROVIDER_DESCRIPTORS: readonly AcpProviderDescriptor[] = [
     label: NATIVE_AGENT_PROVIDER_LABELS.claude,
     // The installed ACP adapter, not the Claude CLI and not ~/.claude.
     // The current published release lives in the @agentclientprotocol
-    // scope; the unscoped `claude-agent-acp` package stopped at 0.100.3,
-    // whose session/cancel handling predates the ACP v2 alignment fix.
+    // scope; the unscoped `claude-agent-acp` package stopped at 0.100.3.
+    // That old release still answers the `session/cancel` notification
+    // (Stop works; the supervisor's rerun of the real 0.100.3 through the
+    // fixture/MCP harness passed 7/7 — the earlier -32601 was observed for
+    // request-style cancellation, which the ACP spec and RocKIT do not
+    // use), so it is a recommendation, not a Stop blocker.
     executables: ['claude-agent-acp'],
     args: [],
     extraBinDirs: npmGlobalBinDirs,
     availabilityNote:
-      'old unscoped claude-agent-acp installs (0.100.3 and earlier) predate the ACP session/cancel alignment fix; if Stop leaves a Claude turn running, reinstall the adapter from the @agentclientprotocol scope. RocKIT does not gate on the package version it guesses from an executable name — a broken install surfaces as that symptom instead.',
+      'the unscoped claude-agent-acp package stopped at 0.100.3; installing the adapter from the @agentclientprotocol scope is recommended (the maintained release with the newer fixes). Stop keeps working in the old unscoped 0.100.3 through the session/cancel notification.',
     loginInstructions: 'Sign in to Claude with `claude login` in a terminal.',
     installHint:
       'Install the Claude ACP adapter: npm install -g @agentclientprotocol/claude-agent-acp',

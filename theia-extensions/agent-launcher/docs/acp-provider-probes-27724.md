@@ -161,11 +161,15 @@ with an empty throwaway `HOME`/`CLAUDE_CONFIG_DIR` and no credentials:
   and secrets are out of scope, so streaming, cancel-during-turn, and the
   MCP tool call could not be exercised against a live model. The wire path,
   session setup, auth error surfacing, and cleanup are verified above.
-- Adapter limitation observed while probing: `session/cancel` answers
-  `-32601 Method not found` in claude-agent-acp 0.100.3, so RocKIT's Stop
-  button cannot end a running Claude turn through this adapter version; the
-  bounded cancel wait keeps the chat honest and the limitation is recorded
-  for the checkpoint 4 review.
+- **Adapter cancellation, corrected:** the original probe observed
+  `-32601 Method not found` for `session/cancel` in claude-agent-acp 0.100.3
+  and read it as a Stop blocker. That observation was wrong: the -32601
+  answered a **request-style** cancellation (an id-carrying `session/cancel`
+  request), which the ACP spec and RocKIT's client do not use — Stop sends
+  the `session/cancel` **notification**. The supervisor's rerun of the real
+  unscoped 0.100.3 through the same fixture/MCP harness passed **7/7
+  including Stop** (see "Supervisor review round 2"); the original
+  observation is recorded here together with why it was misread.
 
 ### Process cleanup model and limits (checkpoint 3)
 
@@ -311,15 +315,17 @@ configured MCP-forwarding adapter opt-in — stock pi-acp stays disabled.)
 | Negotiation + session setup | **v2** (capabilities incl. `session.prompt{embeddedContext,image}`, `mcp{stdio,http}`) |
 | First turn (numbers 1–20) | completed; reply correct |
 | Incremental streaming | 20 text growth events while running |
-| Cancel mid-turn | **streaming observed, `session/cancel` acknowledged, status ready after** — the checkpoint 3 blocker is gone in the current release (the fix landed in 0.100.0, "align session/cancel … with the ACP v2 spec") |
+| Cancel mid-turn | **streaming observed, `session/cancel` acknowledged, status ready after** — Stop works through the protocol notification (the checkpoint 3 "-32601 blocker" was later shown to be an artifact of request-style cancellation, not a user-facing Stop failure; see "Supervisor review round 2") |
 | Same chat accepts another prompt | completed ("again") |
 | RO-Crate MCP tool call | real `mcp__rocrate__read_crate` activity via Claude Code's `ToolSearch` deferred-tool flow; reply contains the fixture root title; the agent asks `session/request_permission` (Yes/No) for the tool |
 | Close kills the owned process tree | the SDK-spawned `claude` CLI child and the RO-Crate MCP server exited |
 
 - **Scope move:** the current published release lives in the
   `@agentclientprotocol` scope; the unscoped `claude-agent-acp` npm
-  package is frozen at 0.100.3 (the version with the cancel limitation).
-  The registry's install hint now names
+  package is frozen at 0.100.3. That old release still handles Stop
+  correctly through the `session/cancel` notification (see "Supervisor
+  review round 2"), so this is a maintenance recommendation, not a
+  compatibility gate. The registry's install hint now names
   `npm install -g @agentclientprotocol/claude-agent-acp`.
 - **Permission mode:** the adapter starts sessions in Claude Code's
   **Auto** mode, whose model-based safety check decides tool approvals
@@ -767,3 +773,52 @@ supported platform.
   the registry blocker and here. **RocKIT never synthesizes streaming**
   from the committed messages: the incremental-streaming acceptance
   check stays failed until upstream ships real deltas.
+
+## Supervisor review round 2 · 2026-11-28
+
+- **Date:** 2026-11-28 · **OS:** Linux x64 (`linux 6.x`, Node v24.22.3) ·
+  **Scope:** the Claude 0.100.3 cancellation-compatibility claim from
+  checkpoint 3, which this round corrects. No protocol, registry
+  enablement, or scope change: Claude stays enabled, the blocked
+  providers (DeepSeek, ZCode, stock Pi) keep their blockers, and the
+  latest permission/cleanup/auth concurrency fixes are untouched.
+- **Method:** the supervisor reran the real **unscoped `claude-agent-acp`
+  0.100.3** (isolated throwaway install, as in checkpoint 3) through the
+  same fixture/MCP harness as checkpoint 4 — real adapter, real
+  `AcpAgentAdapter`, real RO-Crate MCP server through ACP session setup,
+  spaced-path crate, scripted Anthropic-messages model fixture with a
+  dummy API key.
+
+### Result — 7/7, including Stop
+
+| Check | Result |
+| --- | --- |
+| Negotiation + session setup | **v2** |
+| First turn | completed; reply correct |
+| Incremental streaming | observed while running |
+| Cancel mid-turn (Stop) | **streaming observed, `session/cancel` notification acknowledged, status ready after** |
+| Same chat accepts another prompt | completed |
+| RO-Crate MCP tool call | real `read_crate` round trip returning the fixture root title |
+| Close kills the owned process tree | the SDK-spawned `claude` CLI child and the MCP server exited |
+
+### Why the checkpoint 3 note was wrong
+
+The checkpoint 3 probe sent `session/cancel` as a **JSON-RPC request**
+(with an id, awaiting a response) and received `-32601 Method not found`.
+The ACP cancellation operation is a **notification** (no id, no response),
+which is what RocKIT's Stop actually sends (`JsonRpcChildProcess.notify`),
+and 0.100.3 handles it: the turn ends and the session returns to ready.
+The -32601 therefore demonstrated only that the adapter does not answer
+an incorrectly shaped request-style cancellation — not a user-facing Stop
+failure. The registry's availability note and this document are corrected
+accordingly; the recommendation to install the maintained
+`@agentclientprotocol/claude-agent-acp` release stands (newer fixes,
+actively published), but old unscoped 0.100.3 installs are not broken for
+Stop and need no urgent reinstall.
+
+**Local fixture vs hosted, kept distinct:** like every checkpoint 4 round,
+this rerun used the scripted model fixture — the adapter, ACP protocol,
+streaming, cancellation, permission prompts, and the RO-Crate MCP round
+trip are real, but the model weights are scripted and no hosted Claude
+auth/platform behavior (OAuth, quota, hosted-model quality) was exercised.
+Hosted verification remains user-provided, for 0.100.3 and 0.113.0 alike.

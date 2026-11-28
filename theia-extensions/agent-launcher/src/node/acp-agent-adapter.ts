@@ -295,9 +295,20 @@ export class AcpAgentAdapter implements Adapter {
           `The prompt was not sent: the turn was stopped while the ${this.launchConfig.label} was starting.`,
         )
       }
-      const inputText = this.restoredContextPending
-        ? formatRestoredConversationContext(this.record.session.messages.slice(0, -1), text)
-        : text
+      let inputText = text
+      if (this.restoredContextPending) {
+        // The transcript fallback is consumed by this prompt: the earlier
+        // transcript rides along as context and the user is told, once,
+        // that a new agent session carries it. The armed flag is the
+        // duplicate guard: it is cleared below and only a new fallback
+        // event (a later stored provider session going stale again)
+        // re-arms it, so retries and reconnects never repeat the notice.
+        inputText = formatRestoredConversationContext(
+          this.record.session.messages.slice(0, -1),
+          text,
+        )
+        this.announceTranscriptFallback()
+      }
       this.restoredContextPending = false
       const prompt: Array<Record<string, unknown>> = []
       if (this.rockitContextPending) {
@@ -787,8 +798,18 @@ export class AcpAgentAdapter implements Adapter {
         // version; only a peer that actually answered with a version
         // rejection justifies the v1 retry below.
         if (error instanceof JsonRpcResponseError) {
+          // A real peer answer that is not a version rejection (for
+          // example an authentication-required initialize error): report
+          // it as-is, with the provider's sign-in instructions appended
+          // when it is about credentials. It must never be retried over a
+          // fresh v1 connection — only the version-rejection check above
+          // decides that — so the strict negotiation is not weakened.
+          const data = error.data as { errorName?: unknown } | undefined
           throw new Error(
-            `The ${this.launchConfig.label} rejected the ACP v2 handshake: ${error.message}`,
+            this.decorateAuthError(
+              `The ${this.launchConfig.label} rejected the ACP v2 handshake: ${error.message}`,
+              data?.errorName,
+            ),
           )
         }
         throw error
@@ -1061,20 +1082,29 @@ export class AcpAgentAdapter implements Adapter {
   }
 
   /**
-   * Arms the transcript fallback and tells the user, visibly, that the next
-   * prompt starts a new provider session instead of resuming the stored
-   * one — the chat continues, but through a fresh agent session with the
-   * earlier transcript passed along as context.
+   * Arms the transcript fallback: the next prompt starts a new provider
+   * session and carries the earlier transcript along as context. The
+   * visible announcement happens where the fallback is actually consumed
+   * (see {@link announceTranscriptFallback}), so it appears exactly when
+   * a new agent session takes over — never for a fallback a stop or a
+   * failed setup prevented from being used.
    */
   protected startTranscriptFallback(): void {
     this.restoredContextPending = hasRestorableConversation(this.record.session.messages)
-    if (this.restoredContextPending) {
-      appendMessage(
-        this.record.session,
-        'system',
-        `This chat could not be resumed in the ${this.launchConfig.label}; a new agent session will be started and the earlier transcript passed along as context.`,
-      )
-    }
+  }
+
+  /**
+   * Tells the user, visibly, that the prompt continues in a new provider
+   * session with the earlier transcript passed along as context — for a
+   * stale stored provider session, a peer without resume support, and an
+   * SDK-era saved chat that never carried a provider session id alike.
+   */
+  protected announceTranscriptFallback(): void {
+    appendMessage(
+      this.record.session,
+      'system',
+      `This chat could not be resumed in the ${this.launchConfig.label}; a new agent session will be started and the earlier transcript passed along as context.`,
+    )
   }
 
   /**
@@ -1521,8 +1551,13 @@ export class AcpAgentAdapter implements Adapter {
       parts.push(`v2 attempt: ${describe(v2Failure)}`)
     }
     parts.push(`v1 attempt: ${describe(v1Failure)}`)
+    // An initialize failure about credentials (the v1 leg of a genuine
+    // version down-negotiation can require sign-in) keeps the provider's
+    // sign-in instructions, so the combined error stays actionable.
     return new Error(
-      `The ${this.launchConfig.label} could not negotiate ACP v1 or v2 (${parts.join('; ')}).`,
+      this.decorateAuthError(
+        `The ${this.launchConfig.label} could not negotiate ACP v1 or v2 (${parts.join('; ')}).`,
+      ),
     )
   }
 }

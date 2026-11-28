@@ -50,6 +50,12 @@
 //   auth-error         v2 peer whose prompt fails with an auth-required error
 //   auth-error-session-new v2 peer whose session/new fails with an
 //                      auth-required error
+//   auth-error-init    v2 peer whose initialize fails with an auth-required
+//                      error (the client must surface the sign-in hint and
+//                      must not retry over v1)
+//   auth-error-init-v1 peer that rejects the v2 initialize with -32022 and
+//                      fails the v1 initialize with an auth-required error
+//                      (the combined negotiation failure keeps the hint)
 //   auth-methods       v2 peer advertising authMethods and answering auth/login
 //   auth-methods-slow  v2 peer advertising authMethods whose initialize is
 //                      delayed 300ms and whose auth/login answer is delayed
@@ -638,6 +644,33 @@ function handleMessage(message) {
       const requested = message.params && message.params.protocolVersion
       if (mode === 'reject-v2' && requested === 2) {
         replyError(message.id, -32022, 'Unsupported protocol version')
+        return
+      }
+      if (mode === 'auth-error-init' && requested === 2) {
+        // An initialize failure about credentials: the client must report
+        // it with its sign-in instructions instead of treating it as a
+        // version negotiation result.
+        replyError(
+          message.id,
+          -32000,
+          'Authentication required. Run `claude login` first.',
+          { errorName: 'auth_required' },
+        )
+        return
+      }
+      if (mode === 'auth-error-init-v1' && requested === 2) {
+        replyError(message.id, -32022, 'Unsupported protocol version')
+        return
+      }
+      if (mode === 'auth-error-init-v1' && requested === 1) {
+        // A genuine version down-negotiation whose v1 leg needs sign-in:
+        // the combined failure must keep the sign-in instructions.
+        replyError(
+          message.id,
+          -32000,
+          'Authentication required. Run `claude login` first.',
+          { errorName: 'auth_required' },
+        )
         return
       }
       if (mode === 'reject-v2-internal' && requested === 2) {

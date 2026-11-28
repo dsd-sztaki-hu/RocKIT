@@ -40,6 +40,11 @@ export interface NativeAgentChatWidgetOptions {
   provider: NativeAgentProvider
   cwd: string
   mcpServer?: NativeAgentMcpServer
+  /**
+   * Stored chat to reopen instead of starting a new one — how the launcher
+   * reaches a disappeared provider's saved history (read-only).
+   */
+  resumeSessionId?: string
 }
 
 type NativeAgentTimelineItem =
@@ -1759,11 +1764,25 @@ export class NativeAgentChatWidget extends ReactWidget {
   }
 
   protected async startFreshChatSession(): Promise<void> {
-    this.session = await this.nativeAgentService.startSession({
-      provider: this.provider,
-      cwd: this.cwd,
-      mcpServer: this.mcpServer,
-    })
+    try {
+      this.session = await this.nativeAgentService.startSession({
+        provider: this.provider,
+        cwd: this.cwd,
+        mcpServer: this.mcpServer,
+      })
+    } catch (error) {
+      // A fresh chat needs the provider's entry point installed (the
+      // backend's installed-only gate): when it is not — for example after
+      // the stored history of a disappeared provider was cleared — the
+      // widget settles on no session instead of silently failing, and the
+      // error says what is missing.
+      this.session = undefined
+      this.messageService.error(
+        localizeNativeAgentServiceMessage(
+          error instanceof Error ? error.message : String(error),
+        ),
+      )
+    }
     await this.refreshPromptHistory()
     this.updateTitle()
     this.update()
@@ -1773,12 +1792,24 @@ export class NativeAgentChatWidget extends ReactWidget {
     if (this.session?.id === sessionId) {
       return
     }
-    this.session = await this.nativeAgentService.startSession({
-      provider: this.provider,
-      cwd: this.cwd,
-      resumeSessionId: sessionId,
-      mcpServer: this.mcpServer,
-    })
+    try {
+      this.session = await this.nativeAgentService.startSession({
+        provider: this.provider,
+        cwd: this.cwd,
+        resumeSessionId: sessionId,
+        mcpServer: this.mcpServer,
+      })
+    } catch (error) {
+      // A stored chat that can no longer be opened (for example its file
+      // went missing) keeps the currently open chat instead of leaving the
+      // history picker stuck; the error stays actionable.
+      this.messageService.error(
+        localizeNativeAgentServiceMessage(
+          error instanceof Error ? error.message : String(error),
+        ),
+      )
+      return
+    }
     await this.refreshPromptHistory()
     this.updateTitle()
     this.update()

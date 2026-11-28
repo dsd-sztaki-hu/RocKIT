@@ -49,6 +49,10 @@ import {
   NativeAgentProviderStatus,
   NativeAgentService,
 } from '../common/native-agent-protocol'
+import {
+  isStoredChatScopeReachable,
+  resolveNativeChatLaunchTarget,
+} from './native-chat-entry'
 import type {
   McpKeepSetting,
   OpenCodeMcpConfigFormat,
@@ -378,6 +382,16 @@ export class AgentLauncherContribution implements MenuContribution, CommandContr
    * locally installed ACP entry points. Bundled Codex is always available.
    */
   protected readonly acpAvailability = new Map<NativeAgentProvider, boolean>()
+  /** Last provider statuses, kept for actionable unavailability messages. */
+  protected acpStatuses: NativeAgentProviderStatus[] = []
+  /**
+   * Crate paths (cwd) with saved chat transcripts per provider, so a
+   * provider whose entry point disappeared stays reachable through its
+   * stored history: the transcripts are history RocKIT already owns, and
+   * the chat entry opens them read-only instead of vanishing with the
+   * installation. Loaded with availability and refreshed together.
+   */
+  protected readonly storedChatCwds = new Map<NativeAgentProvider, Set<string>>()
 
   @postConstruct()
   protected init(): void {
@@ -389,6 +403,7 @@ export class AgentLauncherContribution implements MenuContribution, CommandContr
     await Promise.all([
       this.detectAvailableAgents(),
       this.loadAcpAvailability(),
+      this.loadStoredChatScopes(),
     ])
   }
 
@@ -409,6 +424,7 @@ export class AgentLauncherContribution implements MenuContribution, CommandContr
     try {
       const statuses = await this.nativeAgentService.refreshAcpProviders()
       this.updateAcpAvailability(statuses)
+      await this.loadStoredChatScopes()
       return statuses
     } catch (error) {
       console.warn('[agent-launcher] failed to refresh ACP provider availability', error)
@@ -417,9 +433,32 @@ export class AgentLauncherContribution implements MenuContribution, CommandContr
   }
 
   protected updateAcpAvailability(statuses: NativeAgentProviderStatus[]): void {
+    this.acpStatuses = statuses
     this.acpAvailability.clear()
     for (const status of statuses) {
       this.acpAvailability.set(status.provider, status.available)
+    }
+  }
+
+  /**
+   * Loads which providers have saved chat transcripts in which crates, so
+   * the launcher can keep a disappeared provider's history reachable
+   * (read-only) even in a fresh window where nothing is installed.
+   */
+  protected async loadStoredChatScopes(): Promise<void> {
+    try {
+      const sessions = await this.nativeAgentService.listChatSessions()
+      this.storedChatCwds.clear()
+      for (const session of sessions) {
+        let cwds = this.storedChatCwds.get(session.provider)
+        if (!cwds) {
+          cwds = new Set<string>()
+          this.storedChatCwds.set(session.provider, cwds)
+        }
+        cwds.add(session.cwd)
+      }
+    } catch (error) {
+      console.warn('[agent-launcher] failed to load stored chat scopes', error)
     }
   }
 
@@ -599,8 +638,25 @@ export class AgentLauncherContribution implements MenuContribution, CommandContr
       return false
     }
     // Every provider's embedded chat requires the backend to have detected
-    // its usable local ACP entry point (bundled Codex always is).
-    return this.acpAvailability.get(agentId) === true
+    // its usable local ACP entry point (bundled Codex always is). A
+    // provider whose entry point is gone stays reachable through its
+    // saved chats for this crate: they open read-only, so the stored
+    // history survives the installation instead of the entry disappearing
+    // with it. New chats remain installed-only (the backend gate).
+    if (this.acpAvailability.get(agentId) === true) {
+      return true
+    }
+    return isStoredChatScopeReachable(
+      this.storedChatCwds,
+      agentId,
+      this.currentWorkspaceCwd(),
+    )
+  }
+
+  /** Filesystem path of the first workspace root, or undefined. */
+  protected currentWorkspaceCwd(): string | undefined {
+    const root = this.workspaceService.tryGetRoots()[0]?.resource
+    return root ? FileUri.fsPath(root) : undefined
   }
 
   protected resolveAgentTargetUri(explicitUri?: URI): URI | undefined {
@@ -644,12 +700,35 @@ export class AgentLauncherContribution implements MenuContribution, CommandContr
     if (this.shouldCopyAgentInstructions()) {
       await this.agentInstructionService.ensureAgentFiles(directoryUri, agentId)
     }
+    // An installed provider starts a new chat; a disappeared one reopens
+    // the crate's most recent saved chat read-only (the stored transcript
+    // is history RocKIT already owns), so the history entry stays
+    // genuinely reachable from the launcher. New chats stay
+    // installed-only: the backend refuses them for a missing entry point.
+    const storedSessions = this.acpAvailability.get(agentId) === true
+      ? []
+      : await this.nativeAgentService.listChatSessions({ cwd, provider: agentId })
+    const target = resolveNativeChatLaunchTarget(
+      this.acpAvailability.get(agentId),
+      storedSessions,
+    )
+    if (target.kind === 'unavailable') {
+      const status = this.acpStatuses.find((entry) => entry.provider === agentId)
+      this.messageService.error(
+        status?.detail ??
+          `${NATIVE_AGENT_PROVIDER_LABELS[agentId]} is not available for embedded chat.`,
+      )
+      return
+    }
     try {
       const widget = await this.widgetManager.getOrCreateWidget(NativeAgentChatWidget.ID, {
         instanceId: `${NativeAgentChatWidget.ID}:${agentId}:${Date.now().toString(36)}`,
         provider: agentId,
         cwd,
         mcpServer,
+        ...(target.kind === 'stored-history'
+          ? { resumeSessionId: target.resumeSessionId }
+          : {}),
       })
       await this.shell.addWidget(widget, { area: 'right' })
       await this.shell.activateWidget(widget.id)

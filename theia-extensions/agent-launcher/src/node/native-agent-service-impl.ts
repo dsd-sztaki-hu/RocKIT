@@ -335,8 +335,12 @@ export class NativeAgentServiceImpl implements NativeAgentServer {
       this.notify(record)
       return this.clone(record.session)
     }
-    appendMessage(record.session, 'user', input.text)
-    this.recordPrompt(record.session.provider, record.session.cwd, input.text)
+    const userMessage = appendMessage(record.session, 'user', input.text)
+    const promptRecorded = this.recordPrompt(
+      record.session.provider,
+      record.session.cwd,
+      input.text,
+    )
     record.session.status = 'running'
     this.publish(record)
     try {
@@ -344,9 +348,20 @@ export class NativeAgentServiceImpl implements NativeAgentServer {
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
       if ((error as { userStopped?: boolean } | undefined)?.userStopped === true) {
-        // The user stopped the turn before the prompt was dispatched: a
-        // system note, not a failure. The session only returns to ready
-        // when no later send took over the turn in the meantime.
+        // The user stopped the turn before the prompt was dispatched: the
+        // agent never saw it, so the prompt must not stay in the
+        // transcript as a sent turn (nor in the prompt history) — it
+        // would otherwise be replayed as restored context on the retry
+        // and persisted as part of the conversation. Dispatched turns
+        // (runtime failures after the prompt reached the agent) keep
+        // their user message; only the never-dispatched one is removed.
+        this.removeMessage(record.session, userMessage)
+        if (promptRecorded) {
+          this.unrecordPrompt(record.session.provider, record.session.cwd, input.text)
+        }
+        // The stop itself is a system note, not a failure. The session
+        // only returns to ready when no later send took over the turn in
+        // the meantime.
         appendMessage(record.session, 'system', message)
         if (!record.adapter?.isBusy?.()) {
           record.session.status = 'ready'
@@ -605,23 +620,58 @@ export class NativeAgentServiceImpl implements NativeAgentServer {
     fs.writeFileSync(this.promptHistoryPath, `${JSON.stringify(entries, null, 2)}\n`, 'utf8')
   }
 
-  protected recordPrompt(provider: NativeAgentProvider, cwd: string, text: string): void {
+  /**
+   * Records a sent prompt for the provider+crate prompt history. Returns
+   * true only when a new entry was added, so a stopped send can undo
+   * exactly its own recording (a deduplicated re-send added nothing).
+   */
+  protected recordPrompt(provider: NativeAgentProvider, cwd: string, text: string): boolean {
     const trimmed = text.trim()
     if (!trimmed) {
-      return
+      return false
     }
     const entries = this.readPromptHistory()
     const latest = entries
       .filter((entry) => entry.provider === provider && entry.cwd === cwd)
       .sort((a, b) => b.sentAt.localeCompare(a.sentAt))[0]
     if (latest?.text === trimmed) {
-      return
+      return false
     }
     const next = [
       { provider, cwd, text: trimmed, sentAt: nowIso() },
       ...entries,
     ].slice(0, 2000)
     this.writePromptHistory(next)
+    return true
+  }
+
+  /**
+   * Removes the prompt-history entry a stopped send just recorded, so a
+   * prompt no agent ever saw is never offered as a previously sent one.
+   * Only called for entries {@link recordPrompt} actually added.
+   */
+  protected unrecordPrompt(provider: NativeAgentProvider, cwd: string, text: string): void {
+    const trimmed = text.trim()
+    if (!trimmed) {
+      return
+    }
+    const entries = this.readPromptHistory()
+    const index = entries.findIndex(
+      (entry) => entry.provider === provider && entry.cwd === cwd && entry.text === trimmed,
+    )
+    if (index < 0) {
+      return
+    }
+    entries.splice(index, 1)
+    this.writePromptHistory(entries)
+  }
+
+  /** Removes a message from the live transcript by identity. */
+  protected removeMessage(session: NativeAgentSession, message: NativeAgentMessage): void {
+    const index = session.messages.indexOf(message)
+    if (index >= 0) {
+      session.messages.splice(index, 1)
+    }
   }
 
   protected isPromptHistoryEntry(value: unknown): value is NativePromptHistoryEntry {

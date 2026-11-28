@@ -389,6 +389,65 @@ test('v2 resume falls back to a new session when the provider session is gone', 
   })
 })
 
+test('an SDK-era saved chat without a provider session id announces the new-provider-session fallback', async () => {
+  await withTempLog(async (logPath, cwd) => {
+    const session = makeRecord(cwd).session
+    session.messages.push(
+      { id: 'm1', role: 'user', text: 'old question', createdAt: new Date().toISOString() },
+      { id: 'm2', role: 'assistant', text: 'old answer', createdAt: new Date().toISOString() },
+    )
+    const record = { session }
+    const adapter = new AcpAgentAdapter(mockLaunch('v2', logPath), record, () => {})
+    await adapter.send('hello again')
+    await waitFor(() => record.session.status === 'ready', 'turn completion')
+    // The same notice the stale-id fallback shows: the chat continues in a
+    // new agent session with the earlier transcript passed along.
+    const notices = record.session.messages.filter(
+      (message) => message.role === 'system' && /new agent session/.test(message.text),
+    )
+    assert.equal(notices.length, 1, 'the transcript fallback is announced exactly once')
+    const prompt = received(logPath, 'session/prompt')[0]
+    assert.match(prompt.params.prompt[0].text, /<restored_chat_transcript>/)
+    assert.match(prompt.params.prompt[0].text, /Newest user message:\nhello again/)
+    await shutdown(adapter, logPath)
+  })
+})
+
+test('the transcript fallback notice is not duplicated when a stop during setup delays the retry', async () => {
+  await withTempLog(async (logPath, cwd) => {
+    const session = makeRecord(cwd).session
+    session.messages.push(
+      { id: 'm1', role: 'user', text: 'old question', createdAt: new Date().toISOString() },
+      { id: 'm2', role: 'assistant', text: 'old answer', createdAt: new Date().toISOString() },
+    )
+    const record = { session }
+    const adapter = new AcpAgentAdapter(mockLaunch('slow-init', logPath), record, () => {})
+    const first = adapter.send('hello')
+    await waitFor(() => received(logPath, 'initialize').length === 1, 'initialize sent')
+    await adapter.cancel()
+    await assert.rejects(first, /was not sent/)
+    // The notice belongs to the fallback's use, not its arming: nothing is
+    // announced while the prompt never reached the agent.
+    assert.equal(
+      record.session.messages.filter(
+        (message) => message.role === 'system' && /new agent session/.test(message.text),
+      ).length,
+      0,
+      'no notice before the fallback is used',
+    )
+    await adapter.send('hello')
+    await waitFor(() => record.session.status === 'ready', 'retry turn completion')
+    assert.equal(
+      record.session.messages.filter(
+        (message) => message.role === 'system' && /new agent session/.test(message.text),
+      ).length,
+      1,
+      'the retry announces the fallback exactly once',
+    )
+    await shutdown(adapter, logPath)
+  })
+})
+
 test('v1 resume reuses the stored provider session id', async () => {
   await withTempLog(async (logPath, cwd) => {
     const record = makeRecord(cwd, { providerSessionId: 'sess-prev' })
@@ -701,6 +760,52 @@ test('internal v2 initialize errors are reported, not retried over v1', async ()
     await assert.rejects(adapter.send('hello'), /rejected the ACP v2 handshake: internal error/)
     // No v1 connection was opened for a non-version failure.
     assert.equal(received(logPath, 'initialize').length, 1, 'no v1 retry happened')
+    await shutdown(adapter, logPath)
+  })
+})
+
+test('an initialize error about credentials keeps the sign-in hint and is not retried over v1', async () => {
+  await withTempLog(async (logPath, cwd) => {
+    const record = makeRecord(cwd)
+    const adapter = new AcpAgentAdapter(
+      mockLaunch('auth-error-init', logPath, {
+        loginInstructions: 'Sign in to Claude with `claude login` in a terminal.',
+      }),
+      record,
+      () => {},
+    )
+    await assert.rejects(adapter.send('hello'), (error) => {
+      assert.match(error.message, /rejected the ACP v2 handshake: Authentication required/)
+      assert.match(error.message, /claude login/, 'the provider sign-in hint is appended')
+      return true
+    })
+    // The strict version negotiation is untouched: a credentials failure
+    // is not a version rejection, so no fresh v1 connection was opened.
+    assert.equal(received(logPath, 'initialize').length, 1)
+    assert.equal(received(logPath, 'session/new').length, 0, 'no session was set up')
+    await shutdown(adapter, logPath)
+  })
+})
+
+test('a v1 initialize leg that needs sign-in keeps the hint in the combined failure', async () => {
+  await withTempLog(async (logPath, cwd) => {
+    const record = makeRecord(cwd)
+    const adapter = new AcpAgentAdapter(
+      mockLaunch('auth-error-init-v1', logPath, {
+        loginInstructions: 'Sign in to Claude with `claude login` in a terminal.',
+      }),
+      record,
+      () => {},
+    )
+    await assert.rejects(adapter.send('hello'), (error) => {
+      assert.match(error.message, /could not negotiate ACP v1 or v2/)
+      assert.match(error.message, /Authentication required/)
+      assert.match(error.message, /claude login/, 'the provider sign-in hint is appended')
+      return true
+    })
+    // The genuine version rejection justified exactly one v1 retry; the
+    // v1 leg then failed on credentials, not on negotiation.
+    assert.equal(received(logPath, 'initialize').length, 2)
     await shutdown(adapter, logPath)
   })
 })

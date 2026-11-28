@@ -4,6 +4,48 @@ const os = require('node:os')
 const path = require('node:path')
 const test = require('node:test')
 const { NativeAgentServiceImpl } = require('../lib/node/native-agent-service-impl')
+const { AcpAgentAdapter } = require('../lib/node/acp-agent-adapter')
+
+const MOCK_AGENT = path.join(__dirname, 'fixtures', 'mock-acp-agent.js')
+
+function mockLaunch(mode, logPath) {
+  return {
+    command: process.execPath,
+    args: [MOCK_AGENT, mode, logPath],
+    label: 'mock ACP agent',
+  }
+}
+
+function readLog(logPath) {
+  try {
+    return fs
+      .readFileSync(logPath, 'utf8')
+      .trim()
+      .split('\n')
+      .filter(Boolean)
+      .map((line) => JSON.parse(line))
+  } catch {
+    return []
+  }
+}
+
+function received(logPath, method) {
+  return readLog(logPath)
+    .map((entry) => entry.message)
+    .filter((message) => message.method === method)
+}
+
+async function waitFor(predicate, label, timeoutMs = 5000) {
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    if (predicate()) {
+      return true
+    }
+    await new Promise((resolve) => setTimeout(resolve, 25))
+  }
+  assert.ok(predicate(), `timed out waiting for ${label}`)
+  return false
+}
 
 /**
  * Disposable history root so service tests never touch the real
@@ -810,4 +852,171 @@ test('a read-only chat keeps its stored history entry real across reopens and gu
       process.env.PATH = previousPath
     }
   })
+})
+
+test('a prompt stopped during setup is not persisted as sent nor replayed on the retry', async () => {
+  await withService(async (service) => {
+    const session = await service.startSession({ provider: 'codex', cwd: '/tmp/crate' })
+    const stoppedError = new Error(
+      'The prompt was not sent: the turn was stopped while the Codex ACP adapter was starting.',
+    )
+    stoppedError.userStopped = true
+    const adapter = fakeAdapter()
+    const record = service.sessions.get(session.id)
+    let calls = 0
+    adapter.send = async (text) => {
+      calls += 1
+      if (calls === 1) {
+        throw stoppedError
+      }
+      adapter.sentTexts.push(text)
+      // A real adapter completes the turn and publishes the ready status.
+      record.session.status = 'ready'
+    }
+    service.sessions.get(session.id).adapter = adapter
+
+    const stopped = await service.sendMessage({ sessionId: session.id, text: 'hello' })
+    assert.equal(stopped.status, 'ready', 'the session stays ready for the retry')
+    assert.equal(
+      stopped.messages.some((message) => message.role === 'user' && message.text === 'hello'),
+      false,
+      'the never-dispatched prompt left no user message in the transcript',
+    )
+    const storedAfterStop = service.readStoredSession(session.id)
+    assert.equal(
+      storedAfterStop.messages.some((message) => message.role === 'user' && message.text === 'hello'),
+      false,
+      'the stored transcript never recorded the unsent prompt',
+    )
+    let promptHistory = await service.listPromptHistory({ cwd: '/tmp/crate', provider: 'codex' })
+    assert.deepEqual(promptHistory, [], 'the never-dispatched prompt was not recorded as sent')
+
+    // The retry goes through and stays a legitimately sent turn.
+    const retry = await service.sendMessage({ sessionId: session.id, text: 'hello' })
+    assert.equal(retry.status, 'ready')
+    assert.deepEqual(adapter.sentTexts, ['hello'], 'the retry dispatches the prompt again')
+    assert.equal(
+      retry.messages.some((message) => message.role === 'user' && message.text === 'hello'),
+      true,
+      'the legitimately sent retry keeps its user message',
+    )
+    const storedAfterRetry = service.readStoredSession(session.id)
+    assert.equal(
+      storedAfterRetry.messages.filter(
+        (message) => message.role === 'user' && message.text === 'hello',
+      ).length,
+      1,
+      'exactly the sent turn is persisted',
+    )
+    promptHistory = await service.listPromptHistory({ cwd: '/tmp/crate', provider: 'codex' })
+    assert.deepEqual(
+      promptHistory.map((entry) => entry.text),
+      ['hello'],
+      'the sent retry is recorded as a sent prompt',
+    )
+  })
+})
+
+test('a prompt stopped during setup is not replayed as restored context on the retry (real adapter)', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rockit-agent-service-replay-'))
+  const logPath = path.join(dir, 'mock-agent-log.jsonl')
+  // The crate must exist: the adapter process runs with it as cwd.
+  const crateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rockit acp fixture '))
+  try {
+    await withService(async (service) => {
+      // An SDK-era saved chat: readable transcript, no provider session
+      // id, so the transcript fallback is armed for the next prompt.
+      const stored = {
+        id: 'session-codex-replay',
+        provider: 'codex',
+        cwd: crateDir,
+        title: 'Replay guard chat',
+        preview: 'old answer',
+        createdAt: '2026-01-01T00:00:00.000Z',
+        updatedAt: '2026-01-01T00:00:01.000Z',
+        messageCount: 2,
+        messages: [
+          { id: 'm1', role: 'user', text: 'old question', createdAt: '2026-01-01T00:00:00.000Z' },
+          { id: 'm2', role: 'assistant', text: 'old answer', createdAt: '2026-01-01T00:00:01.000Z' },
+        ],
+      }
+      fs.mkdirSync(service.sessionsRoot, { recursive: true })
+      fs.writeFileSync(
+        path.join(service.sessionsRoot, `${stored.id}.json`),
+        JSON.stringify(stored),
+      )
+      fs.writeFileSync(
+        path.join(service.historyRoot, 'sessions-index.json'),
+        JSON.stringify([stored]),
+      )
+
+      const resumed = await service.startSession({
+        provider: 'codex',
+        cwd: crateDir,
+        resumeSessionId: stored.id,
+      })
+      const record = service.sessions.get(resumed.id)
+      record.adapter = new AcpAgentAdapter(
+        mockLaunch('slow-init', logPath),
+        record,
+        () => service.publish(record),
+      )
+
+      const first = service.sendMessage({ sessionId: resumed.id, text: 'try me' })
+      await waitFor(() => received(logPath, 'initialize').length === 1, 'initialize sent')
+      await service.cancel(resumed.id)
+      const stopped = await first
+      assert.equal(stopped.status, 'ready')
+      assert.equal(
+        stopped.messages.some((message) => message.role === 'user' && message.text === 'try me'),
+        false,
+        'the never-dispatched prompt is not kept as a sent turn',
+      )
+
+      await service.sendMessage({ sessionId: resumed.id, text: 'try me' })
+      await waitFor(
+        () => received(logPath, 'session/prompt').length === 1,
+        'retry prompt dispatched',
+      )
+
+      // Inspect the retry input on the wire: the restored transcript must
+      // carry the real stored conversation only. The never-dispatched
+      // prompt must not be replayed inside it.
+      const prompt = received(logPath, 'session/prompt')[0]
+      const promptText = prompt.params.prompt.map((block) => block.text ?? '').join('')
+      assert.match(promptText, /<restored_chat_transcript>/)
+      assert.match(promptText, /old question/)
+      assert.match(promptText, /old answer/)
+      assert.equal(
+        (promptText.match(/## user/g) || []).length,
+        1,
+        'the restored transcript contains exactly the stored user turn',
+      )
+      assert.equal(
+        promptText.split('try me').length - 1,
+        1,
+        'the retried prompt appears exactly once (as the newest message, never as restored context)',
+      )
+      assert.equal(
+        record.session.messages.filter(
+          (message) => message.role === 'system' && /new agent session/.test(message.text),
+        ).length,
+        1,
+        'the new-provider-session notice appears exactly once',
+      )
+      // The legitimately sent retry is kept as a sent turn.
+      const storedAfterRetry = service.readStoredSession(resumed.id)
+      assert.equal(
+        storedAfterRetry.messages.filter(
+          (message) => message.role === 'user' && message.text === 'try me',
+        ).length,
+        1,
+        'exactly the sent retry is persisted',
+      )
+      await service.closeSession(resumed.id)
+    })
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+    fs.rmSync(crateDir, { recursive: true, force: true })
+  }
 })
