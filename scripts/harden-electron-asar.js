@@ -10,6 +10,12 @@
 // makes disk.streamFilesystem await the stream's finish event, so the
 // archive is complete when packaging reports success.
 //
+// The same patch also keeps streamFilesystem fail-fast on write errors:
+// upstream's only error listener on the archive stream belongs to the
+// already-settled header promise, so an error during a body write was
+// swallowed and the piped file stream (unpiped by the error) never
+// ended — createPackageFromStreams hung instead of rejecting.
+//
 // The other two patches keep the same write path fast enough for
 // release runs without changing a single archive byte:
 //   - asar.js consumed its 160k-entry stream queue with shift(),
@@ -35,16 +41,46 @@ const EXPECTED_VERSIONS = {
 }
 
 // disk.js: streamFilesystem must not settle before the bytes are on
-// disk. The anchor includes the following function declaration so the
-// sibling `return out.end()` in writeFileListToStream (a path
-// electron-builder does not use) cannot match by accident.
+// disk, and an archive write error must reject it promptly. Three
+// anchors build that:
+//   - the head anchor (the anchor includes the compiler-generated
+//     destructuring line, unique to streamFilesystem) installs a
+//     diskError watcher right after the write stream is created;
+//   - the body anchor races each packed-file write against that
+//     watcher, so a mid-body error fails the loop instead of hanging
+//     on the read stream that the error's unpipe left unfinished;
+//   - the tail anchor (it includes the following function declaration
+//     so the sibling `return out.end()` in writeFileListToStream, a
+//     path electron-builder does not use, cannot match by accident)
+//     awaits the stream's finish, raced against the same watcher so an
+//     error that fired between body writes still rejects.
+const diskWatchAnchor =
+  'async function streamFilesystem(dest, filesystem, lists) {\n    var _a, e_1, _b, _c;\n    const out = await createFilesystemWriteStream(filesystem, dest);'
+const diskWatchReplacement = `${diskWatchAnchor}
+    // RocKIT safeguard: watch archive write errors from the first body
+    // byte onward. Upstream's only error listener on out belongs to the
+    // already-settled header promise, so a write error during the body
+    // phase would otherwise be swallowed while the piped file stream
+    // never ends. The no-op catch keeps an as-yet-unobserved rejection
+    // from being reported before an await below races it.
+    const diskError = new Promise((_, reject) => out.once("error", reject));
+    diskError.catch(() => {});`
+const diskBodyAnchor =
+  '                await streamTransformedFile(file.streamGenerator(), out);'
+const diskBodyReplacement = `                // RocKIT safeguard: fail the loop as soon as the archive write
+                // fails instead of hanging on the unpiped file stream.
+                await Promise.race([streamTransformedFile(file.streamGenerator(), out), diskError]);`
 const diskFlushAnchor = '    return out.end();\n}\nfunction readArchiveHeaderSync'
-const diskFlushReplacement = `    // RocKIT safeguard: resolve only after the archive is fully flushed.
-    await new Promise((resolve, reject) => {
-        out.once("finish", resolve);
-        out.once("error", reject);
-        out.end();
-    });
+const diskFlushReplacement = `    // RocKIT safeguard: resolve only after the archive is fully flushed,
+    // and reject promptly if the archive write failed at any point.
+    await Promise.race([
+        new Promise((resolve, reject) => {
+            out.once("finish", resolve);
+            out.once("error", reject);
+            out.end();
+        }),
+        diskError,
+    ]);
     return out;
 }
 function readArchiveHeaderSync`
@@ -94,20 +130,43 @@ function countOccurrences(source, needle) {
 }
 
 /**
- * Applies the stream-flush patch to @electron/asar's disk.js source.
- * Pure string transformation: a no-op on already-patched sources, and
- * it throws when the pinned upstream code drifted.
+ * Applies the stream-flush and write-error patch to @electron/asar's
+ * disk.js source. Pure string transformation: a no-op on
+ * already-patched sources, and it throws when the pinned upstream code
+ * drifted.
  */
 function applyDiskFlushPatch(source) {
-  if (source.includes(diskFlushReplacement)) {
+  const patched =
+    source.includes(diskWatchReplacement) &&
+    source.includes(diskBodyReplacement) &&
+    source.includes(diskFlushReplacement)
+  if (patched) {
     return source
   }
-  if (countOccurrences(source, diskFlushAnchor) !== 1) {
+  // A source that carries only part of the safeguard, or an unknown
+  // variant of it, must fail the build rather than half-apply.
+  if (
+    source.includes(diskWatchReplacement) ||
+    source.includes(diskBodyReplacement) ||
+    source.includes(diskFlushReplacement)
+  ) {
     throw new Error(
       '@electron/asar stream finalization changed; review the ASAR flush safeguard.',
     )
   }
-  return source.replace(diskFlushAnchor, diskFlushReplacement)
+  if (
+    countOccurrences(source, diskWatchAnchor) !== 1 ||
+    countOccurrences(source, diskBodyAnchor) !== 1 ||
+    countOccurrences(source, diskFlushAnchor) !== 1
+  ) {
+    throw new Error(
+      '@electron/asar stream finalization changed; review the ASAR flush safeguard.',
+    )
+  }
+  return source
+    .replace(diskWatchAnchor, diskWatchReplacement)
+    .replace(diskBodyAnchor, diskBodyReplacement)
+    .replace(diskFlushAnchor, diskFlushReplacement)
 }
 
 /**
@@ -236,6 +295,10 @@ module.exports = {
   resolveTargets,
   applySafeguards,
   patches: {
+    diskWatchAnchor,
+    diskWatchReplacement,
+    diskBodyAnchor,
+    diskBodyReplacement,
     diskFlushAnchor,
     diskFlushReplacement,
     queueDeclaration,

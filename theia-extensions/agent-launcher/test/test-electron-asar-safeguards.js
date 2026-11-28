@@ -35,8 +35,26 @@ function installedSources() {
 }
 
 function pristineDisk(patched) {
-  return patched.replaceAll(patches.diskFlushReplacement, patches.diskFlushAnchor)
+  return patched
+    .replaceAll(patches.diskWatchReplacement, patches.diskWatchAnchor)
+    .replaceAll(patches.diskBodyReplacement, patches.diskBodyAnchor)
+    .replaceAll(patches.diskFlushReplacement, patches.diskFlushAnchor)
 }
+
+// The safeguard as first committed: finish-aware, but its only
+// out-error listener was attached after every body stream ended, so a
+// write error during a body write was swallowed by the already-settled
+// header listener and packaging hung instead of rejecting. The
+// write-error regression test stages this on purpose as its canary.
+const previousFlushReplacement = `    // RocKIT safeguard: resolve only after the archive is fully flushed.
+    await new Promise((resolve, reject) => {
+        out.once("finish", resolve);
+        out.once("error", reject);
+        out.end();
+    });
+    return out;
+}
+function readArchiveHeaderSync`
 
 function pristineAsar(patched) {
   return patched
@@ -64,12 +82,25 @@ function pristineAsarUtil(patched) {
 const WRITE_DELAY_MS = 60
 const realCreateWriteStream = fs.createWriteStream
 const createdWriteStreams = []
+// The write-error test arms this to fail one deterministic write on one
+// archive stream (counting from its creation, so 3 = the first body
+// chunk after the size and header writes).
+let failArchiveWrite = null
 fs.createWriteStream = function delayedCreateWriteStream(file, options) {
   const real = realCreateWriteStream(file, options)
+  let writes = 0
   const delayed = new Writable({
     highWaterMark: 64 * 1024 * 1024,
     decodeStrings: false,
     write(chunk, encoding, callback) {
+      writes += 1
+      const failure = failArchiveWrite
+      if (failure && failure.file === file && writes === failure.onWrite) {
+        failArchiveWrite = null
+        real.destroy()
+        setTimeout(() => callback(new Error(failure.message)), 5)
+        return
+      }
       setTimeout(() => real.write(chunk, encoding, callback), WRITE_DELAY_MS)
     },
     final(callback) {
@@ -154,11 +185,29 @@ test('the patch script refuses drifted upstream code without writing', () => {
     '    return out.close();\n}\nfunction readArchiveHeaderSync',
   )
   assert.throws(() => applyDiskFlushPatch(driftedDisk), /stream finalization changed/)
+  const driftedHead = pristineDisk(installed.disk).replace(
+    '    var _a, e_1, _b, _c;\n    const out = await createFilesystemWriteStream(filesystem, dest);',
+    '    var _a, e_1, _b, _c;\n    const out = await createFilesystemWriteStream(filesystem, dest, {});',
+  )
+  assert.throws(() => applyDiskFlushPatch(driftedHead), /stream finalization changed/)
+  const driftedBody = pristineDisk(installed.disk).replace(
+    'await streamTransformedFile(file.streamGenerator(), out);',
+    'await streamTransformedFile(file.streamGenerator(), out, {});',
+  )
+  assert.throws(() => applyDiskFlushPatch(driftedBody), /stream finalization changed/)
   const corruptedDisk = installed.disk.replace(
     'out.once("error", reject);',
     'out.once("err", reject);',
   )
   assert.throws(() => applyDiskFlushPatch(corruptedDisk), /stream finalization changed/)
+  // A half-applied safeguard must fail closed rather than patch around.
+  const halfPatchedDisk = installed.disk.replace(patches.diskBodyReplacement, '')
+  assert.throws(() => applyDiskFlushPatch(halfPatchedDisk), /stream finalization changed/)
+  const corruptedWatch = installed.disk.replace(
+    'const diskError = new Promise((_, reject) => out.once("error", reject));',
+    'const diskError = new Promise((_, reject) => out.once("err", reject));',
+  )
+  assert.throws(() => applyDiskFlushPatch(corruptedWatch), /stream finalization changed/)
   const driftedQueue = pristineAsar(installed.asar).replace(
     'streamQueue.shift()',
     'streamQueue.shiftX()',
@@ -249,6 +298,111 @@ test('createPackageFromStreams settles only after the archive is complete', asyn
     assert.equal(fs.statSync(canary).size, expectedSize(canary))
     fs.rmSync(canary, { force: true })
     fs.rmSync(`${canary}.unpacked`, { recursive: true, force: true })
+  } finally {
+    fs.rmSync(staged.root, { recursive: true, force: true })
+  }
+})
+
+test('an archive write error rejects packaging instead of hanging it', async () => {
+  const installed = installedSources()
+  // Still flowing when the first body write fails: the second chunk
+  // arrives only after WRITE_DELAY_MS, so the failure lands mid-body.
+  const slowTwoChunkStream = (content) => () =>
+    new Readable({
+      read() {
+        if (!this.pushed) {
+          this.pushed = true
+          this.push(content.subarray(0, 32))
+          return
+        }
+        setTimeout(() => {
+          this.push(content.subarray(32))
+          this.push(null)
+        }, WRITE_DELAY_MS)
+      },
+    })
+  const content = Buffer.alloc(64, 0x42)
+  const entry = (name, unpacked, streamGenerator) => ({
+    type: 'file',
+    path: name,
+    unpacked,
+    stat: { mode: 0o100644, size: content.length },
+    streamGenerator,
+  })
+  const packedSlow = entry('slow.bin', false, slowTwoChunkStream(content))
+  const packedFast = entry('fast.bin', false, singleChunkStream(content))
+  const unpackedFast = entry('side.bin', true, singleChunkStream(content))
+
+  /**
+   * Packs `streams` into `output` with the `onWrite`-th write of the
+   * archive stream (3 = the first body chunk) failing with the given
+   * message, and reports how createPackageFromStreams settled. The
+   * unref'ed race timeout turns a hang - the reviewed bug - into a
+   * verdict instead of a stuck suite.
+   */
+  const packWithFailingWrite = async (module, output, streams, onWrite) => {
+    failArchiveWrite = { file: output, onWrite, message: 'injected disk failure' }
+    try {
+      return await Promise.race([
+        module.createPackageFromStreams(output, streams).then(
+          () => 'resolved',
+          (error) => `rejected: ${error.message}`,
+        ),
+        new Promise((resolve) => {
+          setTimeout(() => resolve('hung'), 2000).unref()
+        }),
+      ])
+    } finally {
+      failArchiveWrite = null
+    }
+  }
+
+  const output = path.join(os.tmpdir(), `rockit-asar-write-error-${process.pid}.asar`)
+  try {
+    // A body write failing while its read stream is still flowing must
+    // reject promptly: the body race fails the loop at once.
+    assert.equal(
+      await packWithFailingWrite(installedAsar, output, [packedSlow, packedFast], 3),
+      'rejected: injected disk failure',
+      'mid-body write error must reject packaging',
+    )
+    // A write error firing after the packed streams ended - while an
+    // unpacked side-tree copy is still in flight - must reject too:
+    // only the tail race can observe it there.
+    assert.equal(
+      await packWithFailingWrite(installedAsar, output, [packedFast, unpackedFast], 3),
+      'rejected: injected disk failure',
+      'write error between body writes must reject packaging',
+    )
+  } finally {
+    fs.rmSync(output, { force: true })
+    fs.rmSync(`${output}.unpacked`, { recursive: true, force: true })
+  }
+
+  // The previous safeguard must hang on the same input: the canary
+  // proving this test detects the reviewed bug.
+  const staged = stagePackage(path.join(repoRoot, 'node_modules', '@electron/asar'), {
+    'lib/disk.js': pristineDisk(installed.disk).replace(
+      patches.diskFlushAnchor,
+      previousFlushReplacement,
+    ),
+  })
+  try {
+    const previousAsar = require(path.join(staged.staged, 'lib', 'asar.js'))
+    const canary = path.join(
+      os.tmpdir(),
+      `rockit-asar-write-error-previous-${process.pid}.asar`,
+    )
+    try {
+      assert.equal(
+        await packWithFailingWrite(previousAsar, canary, [packedSlow, packedFast], 3),
+        'hung',
+        'canary must reproduce the previous safeguard hang',
+      )
+    } finally {
+      fs.rmSync(canary, { force: true })
+      fs.rmSync(`${canary}.unpacked`, { recursive: true, force: true })
+    }
   } finally {
     fs.rmSync(staged.root, { recursive: true, force: true })
   }
@@ -374,7 +528,9 @@ test('the hoisted unpacked lookup decides identically to the per-file closure', 
     fs.rmSync(staged.root, { recursive: true, force: true })
   }
   // The shared decisions are also the ones release packaging needs.
-  const byPath = new Map(patched.map((entry) => [entry.path, entry]))
+  const byPath = new Map(
+    patched.map((entry) => [entry.path.split(path.sep).join('/'), entry]),
+  )
   assert.equal(byPath.get('node_modules/native-stuff').unpacked, true)
   assert.equal(byPath.get('node_modules/native-stuff/x.node').unpacked, true)
   assert.equal(byPath.get('node_modules/native-stuff/deep/y.txt').unpacked, true)
