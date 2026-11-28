@@ -261,6 +261,27 @@ test('the patch script upgrades wrappers patched by the previous version', () =>
   assert.equal(applyPatches(upgraded), upgraded, 'second application must change nothing')
 })
 
+test('the patch script rejects drifted legacy insertions before adding ESM declarations', () => {
+  const { source } = pristineWrapper()
+  const legacyPatched = legacyApplyPatches(source)
+  const changedHelper = legacyPatched.replace(
+    '// RocKIT packaging fallback: electron-builder re-homes the platform package',
+    '// RocKIT packaging fallback: modified local comment',
+  )
+  assert.throws(() => applyPatches(changedHelper), /packaged lookup changed/)
+  const changedCall = legacyPatched.replace(
+    'const packagedCodexExecutable = findPackagedCodexExecutable();',
+    'const packagedCodexExecutable  = findPackagedCodexExecutable();',
+  )
+  assert.throws(() => applyPatches(changedCall), /packaged lookup changed/)
+  const freshPatched = applyPatches(source)
+  const mixedFormat = freshPatched.replace(
+    legacyAnchor,
+    `${legacyHelper.replace('electron-builder re-homes', 'locally modified packaging re-homes')}\n\n${legacyAnchor}`,
+  )
+  assert.throws(() => applyPatches(mixedFormat), /packaged lookup changed/)
+})
+
 test(
   'patched wrapper launches the binary electron-builder nests under the CLI package',
   { skip: !TARGET_TRIPLE && 'unsupported platform' },
