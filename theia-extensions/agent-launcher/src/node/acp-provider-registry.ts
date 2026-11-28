@@ -88,6 +88,25 @@ export interface AcpProviderDescriptor {
     companions: Record<string, string>,
     context: AcpDetectionContext,
   ) => Record<string, string>
+  /**
+   * Custom resolution for runtime pieces the by-name companion search
+   * cannot find, returning them keyed by companion name like the by-name
+   * results. The ZCode bridge, for example, spawns a headless CLI that
+   * lives at an explicit environment path or inside the desktop app
+   * bundle, never under its executable name on PATH. Returning undefined
+   * marks a required piece missing, so the launch stays unusable exactly
+   * like an unresolved by-name companion.
+   */
+  readonly resolveCompanions?: (
+    context: AcpDetectionContext,
+  ) => Record<string, string> | undefined
+  /**
+   * Context-aware explanation surfaced when a runtime piece is missing:
+   * it names what is missing and the actionable fix for this environment
+   * (for example a misconfigured explicit path). Falls back to the by-name
+   * companion message when absent.
+   */
+  readonly missingCompanionsHint?: (context: AcpDetectionContext) => string
   /** Sign-in instructions surfaced on authentication failures. */
   readonly loginInstructions: string
   /** Install hint surfaced when the entry point is not detected. */
@@ -288,6 +307,165 @@ function resolvePiConfigured(
   }
 }
 
+/**
+ * Environment variable naming the headless ZCode CLI — the published
+ * bridge's own contract (`backend/resolve.js`): an explicit value is used
+ * verbatim, ahead of every discovery rule, so it is also where RocKIT's
+ * detection looks first and what the launch pins (#27724 checkpoint 6).
+ */
+const ZCODE_BIN_ENV_VAR = 'ZCODE_BIN'
+
+/** Companion key of the resolved headless CLI in the companions record. */
+const ZCODE_CLI_COMPANION = 'zcode'
+
+/**
+ * Official desktop-app bundle locations of the shipped headless `zcode.cjs`,
+ * in the published bridge's own probe order (`backend/resolve.js`
+ * `bundledZcodeCandidates`): the app never puts the CLI itself on PATH —
+ * its Linux packages put the DESKTOP launcher there under the same name —
+ * so a normally installed app is found in its bundle. Two bridge sources
+ * stay outside this conservative mirror on purpose: Windows
+ * custom-install locations read from the registry (the two standard install
+ * roots cover the default installer), and the Linux fallback onto a non-JS
+ * `zcode` PATH entry when no bundle exists (in every official package that
+ * is the desktop launcher, not the CLI). An install reachable only through
+ * those still launches when the user names it with ZCODE_BIN.
+ */
+function zcodeCliBundleCandidates(context: AcpDetectionContext): string[] {
+  if (context.platform === 'win32') {
+    const localAppData =
+      context.env.LOCALAPPDATA ?? path.join(context.homeDir ?? '', 'AppData', 'Local')
+    const programFiles = context.env.ProgramFiles ?? 'C:\\Program Files'
+    return [
+      path.join(localAppData, 'Programs', 'ZCode', 'resources', 'glm', 'zcode.cjs'),
+      path.join(programFiles, 'ZCode', 'resources', 'glm', 'zcode.cjs'),
+    ]
+  }
+  return [
+    '/Applications/ZCode.app/Contents/Resources/glm/zcode.cjs',
+    ...homeJoin(
+      context.homeDir,
+      'Applications',
+      'ZCode.app',
+      'Contents',
+      'Resources',
+      'glm',
+      'zcode.cjs',
+    ),
+    // Linux, in the bridge's bundle-gate order.
+    '/opt/ZCode/resources/glm/zcode.cjs',
+    '/usr/share/zcode/resources/glm/zcode.cjs',
+    '/usr/lib/zcode/glm/zcode.cjs',
+  ]
+}
+
+/**
+ * Resolves the headless ZCode CLI the bridge will launch, mirroring the
+ * published bridge's own chain (`backend/resolve.js` `discoverZcodeBin`)
+ * conservatively:
+ *
+ * 1. An explicit ZCODE_BIN wins — the bridge uses it verbatim, so detection
+ *    requires an existing absolute file; anything else is a
+ *    misconfiguration reported as a missing runtime, never silently
+ *    re-discovered behind the user's configured value.
+ * 2. PATH, but only where the bridge's PATH rule is correct: Linux desktop
+ *    packages install the GUI launcher as `zcode` on PATH, and the bridge
+ *    accepts a PATH hit there only when it is a JS entry — a property an
+ *    extension-less PATH name cannot prove without resolving its symlink
+ *    target — so Linux relies on the bundle locations (or ZCODE_BIN).
+ * 3. The official desktop-app bundle locations, in the bridge's order.
+ *
+ * Returns the exact resolved target, or undefined when the CLI is not
+ * resolved on this machine.
+ */
+function resolveZcodeHeadlessCli(context: AcpDetectionContext): string | undefined {
+  const explicit = context.env[ZCODE_BIN_ENV_VAR]?.trim()
+  if (explicit) {
+    return isAbsoluteForPlatform(explicit, context.platform) && context.exists(explicit)
+      ? explicit
+      : undefined
+  }
+  if (context.platform !== 'linux') {
+    const onPath = findExecutableInDirs(
+      context,
+      ['zcode'],
+      parsePathEntries(context.env.PATH ?? '', context.platform),
+    )
+    if (onPath) {
+      return onPath
+    }
+  }
+  return zcodeCliBundleCandidates(context).find((candidate) => context.exists(candidate))
+}
+
+/** Resolves the ZCode launch's required runtime piece: the headless CLI. */
+function resolveZcodeCompanions(
+  context: AcpDetectionContext,
+): Record<string, string> | undefined {
+  const cli = resolveZcodeHeadlessCli(context)
+  return cli ? { [ZCODE_CLI_COMPANION]: cli } : undefined
+}
+
+/**
+ * The actionable missing-runtime explanation for ZCode: a set-but-broken
+ * ZCODE_BIN is named as the misconfiguration it is; anything else means the
+ * desktop app (or an explicit CLI path) is simply not installed.
+ */
+function zcodeMissingRuntimeHint(context: AcpDetectionContext): string {
+  const explicit = context.env[ZCODE_BIN_ENV_VAR]?.trim()
+  if (explicit) {
+    return (
+      `${ZCODE_BIN_ENV_VAR} is set but does not name an existing absolute file ` +
+      `(${explicit}); point it at the headless ZCode CLI or unset it so the ` +
+      'desktop app bundle is used'
+    )
+  }
+  return (
+    'install the ZCode desktop app (its bundle carries the headless CLI; the ' +
+    `Linux .deb ships it at /opt/ZCode/resources/glm/zcode.cjs) or set ` +
+    `${ZCODE_BIN_ENV_VAR} to the CLI`
+  )
+}
+
+/**
+ * Launch environment for the ZCode bridge, built from the resolved headless
+ * CLI:
+ *
+ * - `ZCODE_BIN` pins the exact CLI detection resolved, so the bridge starts
+ *   the target detection verified instead of re-resolving after detection
+ *   (the same determinism `PI_ACP_PI_COMMAND` gives the Pi adapter). It
+ *   never touches provider settings, credentials, or the model:
+ *   `ZCODE_HOME`, `ZCODE_PROVIDER`, `ZCODE_MODEL`, and
+ *   `ZCODE_ENDPOINT_ORIGIN` stay exactly as the user's environment has
+ *   them.
+ * - `ZCODE_ACP_MODE=build` is applied only when the user made no
+ *   environment choice. The bridge's own precedence reads its user config
+ *   (`session.mode`) first, then this variable, then the unrestricted
+ *   `yolo` default — so the default replaces only `yolo`, never a user
+ *   choice; a user's own `ZCODE_ACP_MODE` flows through the inherited
+ *   environment untouched. The shared client's manual-approval enforcement
+ *   stays inherited (`require-manual`): a session that still starts
+ *   auto-approving fails setup, and build-mode sessions surface the
+ *   bridge's real permission requests instead (verified live, #27724
+ *   checkpoint 6).
+ */
+function zcodeCompanionEnv(
+  companions: Record<string, string>,
+  context: AcpDetectionContext,
+): Record<string, string> {
+  const cli = companions[ZCODE_CLI_COMPANION]
+  if (!cli) {
+    return {}
+  }
+  const env: Record<string, string> = { [ZCODE_BIN_ENV_VAR]: cli }
+  // An unset or empty variable is no choice: the bridge reads an empty
+  // value as unset and falls back to yolo, the default this replaces.
+  if (!context.env.ZCODE_ACP_MODE) {
+    env.ZCODE_ACP_MODE = 'build'
+  }
+  return env
+}
+
 export const ACP_PROVIDER_DESCRIPTORS: readonly AcpProviderDescriptor[] = [
   {
     id: 'codex',
@@ -388,22 +566,33 @@ export const ACP_PROVIDER_DESCRIPTORS: readonly AcpProviderDescriptor[] = [
     executables: ['zcode-acp-server'],
     args: [],
     extraBinDirs: npmGlobalBinDirs,
+    // The npm bridge is only half the launch: every turn runs through the
+    // headless ZCode CLI the bridge spawns. The CLI resolves exactly like
+    // the published bridge's own discovery (an explicit absolute ZCODE_BIN,
+    // PATH where that rule is correct — never Linux's desktop-launcher
+    // entry — then the official desktop-app bundle locations), and the
+    // launch pins the resolved target through ZCODE_BIN.
+    resolveCompanions: resolveZcodeCompanions,
+    missingCompanionsHint: zcodeMissingRuntimeHint,
+    companionEnv: (companions, context) => zcodeCompanionEnv(companions, context),
     loginInstructions:
       'Sign in to the ZCode desktop app once so ~/.zcode/v2/config.json exists; the bridge reads its GLM credentials from there. Hosted credentials are required: the backend has no local model path a custom provider can fill.',
     installHint:
-      'Install the ZCode ACP server: npm install -g zcode-acp-server. It also needs the headless ZCode CLI, which ships inside the ZCode desktop app (Linux: the official .deb carries it at opt/ZCode/resources/glm/zcode.cjs; found via ZCODE_BIN, PATH, or the app bundle).',
-    // #27724 round 2: the npm bridge installs on Linux and the official
-    // ZCode 4.0.0 desktop .deb carries the headless CLI 0.18.0 it needs
-    // (ZCODE_BIN), so platform is NOT the blocker: initialize negotiates
-    // ACP v1 and session setup carries the ACP MCP server. What stops
-    // acceptance is authentication — every turn needs the app's hosted GLM
-    // credentials, and a custom local model provider cannot be injected
-    // (the app-server's personal provider registry does not ingest it) —
-    // plus the bridge's default new-session mode is the unrestricted
-    // "yolo" with no manual permission choice RocKIT could switch to.
-    acceptanceReady: false,
-    blocker:
-      'turns require the ZCode desktop app\u2019s hosted GLM credentials and no local model can be substituted (probe with the official Linux 4.0.0 .deb CLI 0.18.0: session setup accepted the ACP MCP server, but the custom provider was not ingested), and its default session mode is the unrestricted yolo mode with no manual permission choice; see docs/acp-provider-probes-27724.md',
+      'Install the ZCode ACP server and the ZCode desktop app: npm install -g zcode-acp-server, plus the app whose bundle carries the headless CLI the bridge spawns (Linux .deb: /opt/ZCode/resources/glm/zcode.cjs; also resolved through an absolute ZCODE_BIN, or PATH on Windows/macOS).',
+    availabilityNote:
+      'new chats start in the bridge\u2019s low-privilege build mode (tool calls ask for approval in the chat) unless your own ZCODE_ACP_MODE or bridge session config chooses otherwise; turns need the ZCode desktop app\u2019s hosted GLM sign-in.',
+    // #27724 checkpoint 6: enabled. The full live acceptance through the
+    // real shared ACP client passed 12/12 three consecutive runs (streamed
+    // turns; one early-stream and two mid-stream cancels with the model
+    // connection aborted at the cancel and a fresh, residue-free next turn;
+    // the RO-Crate MCP round trip with a real permission answer;
+    // owned-process cleanup) against the published zcode-acp-server 0.96.3
+    // and the official ZCode-4.0.0-linux-x64.deb CLI (app-server 0.18.0),
+    // with a deterministic loopback model fixture standing in for the
+    // hosted GLM credentials a probe must not use. Kept limits —
+    // hosted-credential verification pending a real sign-in, and the
+    // bridge's local-model provider-writer gap (testing-only) — are
+    // documented in docs/acp-provider-probes-27724.md.
   },
   {
     id: 'pi',
@@ -565,8 +754,9 @@ function findExecutableInDirs(
  * Detects one provider's usable local ACP entry point. Resolves the exact
  * absolute path (Windows shims and spaced paths included), keeps the
  * executable path separate from the fixed arguments, and requires every
- * runtime companion executable (`requiredCompanions`) to resolve as well —
- * however the entry point was found: an explicitly configured adapter
+ * runtime companion — the by-name `requiredCompanions` plus anything the
+ * descriptor's `resolveCompanions` hook resolves — to resolve as well:
+ * however the entry point was found, an explicitly configured adapter
  * whose underlying agent is missing cannot run a turn either. Resolved
  * companions feed {@link AcpProviderDescriptor.companionEnv}, so the launch
  * points at the exact companion binaries detection found.
@@ -585,6 +775,16 @@ export function detectAcpProviderLaunch(
     const resolved = findExecutableInDirs(context, [name], searchDirs)
     if (resolved) {
       companions[name] = resolved
+    } else {
+      missingCompanions = true
+    }
+  }
+  // Runtime pieces the by-name search cannot find (the ZCode headless CLI)
+  // resolve through the descriptor's own resolver, gated the same way.
+  if (!missingCompanions && descriptor.resolveCompanions) {
+    const custom = descriptor.resolveCompanions(context)
+    if (custom) {
+      Object.assign(companions, custom)
     } else {
       missingCompanions = true
     }
@@ -651,6 +851,9 @@ function companionsInstalled(
   descriptor: AcpProviderDescriptor,
   context: AcpDetectionContext,
 ): boolean {
+  if (descriptor.resolveCompanions && !descriptor.resolveCompanions(context)) {
+    return false
+  }
   if (!descriptor.requiredCompanions?.length) {
     return true
   }
@@ -683,9 +886,12 @@ export function detectAcpProviderStatuses(
           provider,
           label: descriptor.label,
           available: false,
-          detail: `Entry point found, but its runtime is missing: install ${descriptor.requiredCompanions!.join(
-            ', ',
-          )} (${descriptor.installHint})`,
+          detail: `Entry point found, but its runtime is missing: ${
+            descriptor.missingCompanionsHint?.(context) ??
+            `install ${descriptor.requiredCompanions!.join(
+              ', ',
+            )} (${descriptor.installHint})`
+          }`,
         }
       }
       return {

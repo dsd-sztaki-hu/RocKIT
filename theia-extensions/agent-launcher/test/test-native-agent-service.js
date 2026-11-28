@@ -302,27 +302,64 @@ test('starting a chat with an undetected provider fails with its install hint', 
 })
 
 test('starting a chat with an installed but blocked provider fails with the blocker', async () => {
-  const binDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rockit-zcode-acp-'))
-  const zcodeAcp = path.join(binDir, 'zcode-acp-server')
-  fs.writeFileSync(zcodeAcp, '#!/bin/sh\nexit 0\n', { mode: 0o755 })
+  // A PATH-detected stock pi-acp resolves its launch (the adapter and the
+  // Pi agent are both installed), but the MCP-wiring acceptance gap keeps
+  // it disabled: the same blocker the availability scan reports, enforced
+  // by the launch path too.
+  const binDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rockit-pi-stock-'))
+  for (const name of ['pi-acp', 'pi']) {
+    fs.writeFileSync(path.join(binDir, name), '#!/bin/sh\nexit 0\n', { mode: 0o755 })
+  }
   const previousPath = process.env.PATH
   process.env.PATH = `${binDir}:${previousPath}`
   try {
     await withService(async (service) => {
-      // The entry point is detected, but the backend cannot run without
-      // the proprietary ZCode CLI: the same blocker the availability scan
-      // reports, enforced by the launch path too.
+      await assert.rejects(
+        service.startSession({ provider: 'pi', cwd: '/tmp/crate' }),
+        /Pi Coding Agent is not enabled for embedded chat: .*does not wire them to the Pi agent/,
+      )
+      const statuses = await service.listAcpProviders()
+      const pi = statuses.find((status) => status.provider === 'pi')
+      assert.equal(pi.available, false)
+      assert.match(pi.detail, /embedded chat is disabled/)
+    })
+  } finally {
+    process.env.PATH = previousPath
+    fs.rmSync(binDir, { recursive: true, force: true })
+  }
+})
+
+test('ZCode with only the bridge installed names the missing headless CLI', async () => {
+  // The npm bridge is on PATH, but no headless ZCode CLI is resolved
+  // anywhere (no ZCODE_BIN, no desktop app bundle): the chat refuses to
+  // start and the availability scan names the missing runtime — the gate
+  // that keeps a half-installed ZCode from failing at the first prompt.
+  const binDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rockit-zcode-acp-'))
+  const zcodeAcp = path.join(binDir, 'zcode-acp-server')
+  fs.writeFileSync(zcodeAcp, '#!/bin/sh\nexit 0\n', { mode: 0o755 })
+  const previousPath = process.env.PATH
+  const previousZcodeBin = process.env.ZCODE_BIN
+  delete process.env.ZCODE_BIN
+  process.env.PATH = `${binDir}:${previousPath}`
+  try {
+    await withService(async (service) => {
       await assert.rejects(
         service.startSession({ provider: 'zcode', cwd: '/tmp/crate' }),
-        /ZCode is not enabled for embedded chat: .*ZCode desktop app/,
+        /ZCode is not available for embedded chat\./,
       )
       const statuses = await service.listAcpProviders()
       const zcode = statuses.find((status) => status.provider === 'zcode')
       assert.equal(zcode.available, false)
-      assert.match(zcode.detail, /embedded chat is disabled/)
+      assert.match(zcode.detail, /runtime is missing/)
+      assert.match(zcode.detail, /install the ZCode desktop app/)
     })
   } finally {
     process.env.PATH = previousPath
+    if (previousZcodeBin === undefined) {
+      delete process.env.ZCODE_BIN
+    } else {
+      process.env.ZCODE_BIN = previousZcodeBin
+    }
     fs.rmSync(binDir, { recursive: true, force: true })
   }
 })

@@ -832,3 +832,177 @@ streaming, cancellation, permission prompts, and the RO-Crate MCP round
 trip are real, but the model weights are scripted and no hosted Claude
 auth/platform behavior (OAuth, quota, hosted-model quality) was exercised.
 Hosted verification remains user-provided, for 0.100.3 and 0.113.0 alike.
+
+## ZCode enablement round · 2026-11-28 (checkpoints 5–6)
+
+- **Date:** 2026-11-28 · **OS:** Linux x64 (Node v24.22.3) · **Scope:**
+  ZCode only. The registry flips ZCode to enabled with a required-runtime
+  gate on the headless CLI; DeepSeek and Pi keep their existing blockers
+  untouched.
+- **Runtime:** published npm bridge `zcode-acp-server@0.96.3` (the latest
+  release, published 2026-11-27; no newer exists) and the official
+  `ZCode-4.0.0-linux-x64.deb` CLI (app-server `0.18.0`, selectively
+  extracted by checkpoint 5 — no installation). Everything ran isolated
+  under `/tmp/opencode/zcode-fix-cp5` and `/tmp/opencode/zcode-cancel-cp6`
+  (own `HOME`/`XDG_CONFIG_HOME`/`ZCODE_HOME` tree, loopback-only model
+  endpoint, no repo writes, no global installs, no sudo, no real
+  credentials).
+
+### Checkpoint 5 — the authentication blocker removed for fixtures, 7/7 twice
+
+Round 2's "no local model can be substituted" was true for the bridge's
+own provider writer but not for the CLI's config schema: the app-server
+boots a personal fixture provider when the personal provider table
+(`$ZCODE_HOME/v2/provider_config.json`) carries the two fields the
+bridge's writer cannot produce — `group: "standard-personal"` on the
+provider rule and `enabled: true` on the model rule — together with the
+dual provider-table env vars the bridge injects itself
+(`ZCODE_BUILTIN_PROVIDER_CONFIG_FILE`/`ZCODE_PERSONAL_PROVIDER_CONFIG_FILE`,
+verbatim-path branch). With that config, the full live acceptance passed
+**7/7 twice** through the real shared ACP client
+(`/tmp/opencode/zcode-fix-cp5/probe-b-final.log`, `probe-b-final2.log`).
+This is a **testing-only** path (a probe fixture standing in for hosted
+credentials); it changes nothing about what real users need — the hosted
+GLM sign-in.
+
+### Checkpoint 6 — cancel acceptance tightened, 12/12 three consecutive runs
+
+Checkpoint 5's informational note claimed the cancelled turn's tail
+reappeared as the next reply and a ~60 s gap preceded the MCP turn. Both
+were **fixture artifacts, not bridge/backend behavior**, and are retracted:
+
+- The cp5 fixture's `decide()` matched `/1 to 500/` before
+  `/exactly the word again/` in the CLI's legitimate combined
+  interruption message (interrupted prompt + marker + new prompt), so the
+  fixture re-staged the 500-number stream for the again turn. Wire
+  evidence: the long-turn request was aborted ~874 ms after the stop
+  (`/tmp/opencode/zcode-fix-cp5/probe-b-fixture-requests.jsonl`, entries
+  2–3), proving the cancelled stream had ended long before its natural
+  end.
+- `cancel-acceptance-cp6.js` fixes the fixture (distinctive markers
+  matched before stream patterns, connection-lifecycle logging) and
+  tightens every assertion. Results — **12/12, three consecutive runs**
+  (one early-stream cancel, two mid-stream cancels;
+  `cancel-acceptance-run1/2/3.log`):
+
+| Check | Result (run 3; runs 1–2 identical) |
+| --- | --- |
+| Negotiation + session setup | PASS — wire version 1 |
+| Warm-up turn (exact 1..20 reply) | PASS |
+| Incremental streaming | PASS — 4 growth events |
+| Long turn streaming when cancelled | PASS — 4 chars at cancel |
+| `cancel()` acknowledged | PASS — 26 ms (bound 5 000 ms) |
+| Session ready after cancel | PASS — 26 ms |
+| Model connection aborted at cancel (not natural, not failure) | PASS — `CLIENT-ABORTED`, 3/505 events, 286 ms |
+| Next prompt opens a NEW model request after the closed stream | PASS — first opened 1 125 ms after close |
+| Distinctive exact reply `again`, separate message | PASS |
+| No cancelled-stream residue in the next turn | PASS — message frozen 4→4 chars |
+| RO-Crate MCP tool call after the cancel cycle | PASS — real `read_crate` + permission answer |
+| Close kills the owned process tree | PASS — pid+starttime identity, 3 descendants |
+
+The CLI log shows the full abort chain (`session/stop received` →
+`model.sdk.stream.failed` 16 ms later → `turn failed: "Turn was
+cancelled."`); the bridge's escalation ladder (`session/close`, drain
+gate) stayed dormant — the 0.18.0 app-server registers its abort
+controller and honors `session/stop` (the bridge's "Aug-28 app-server"
+note does not apply to this CLI).
+
+### The enablement change
+
+`acp-provider-registry.ts` (ZCode descriptor):
+
+1. **Required runtime gate.** The npm bridge alone is not a usable
+   launch: every turn runs through the headless CLI the bridge spawns.
+   The new `resolveCompanions` hook resolves it exactly like the
+   published bridge's own `discoverZcodeBin` (`backend/resolve.js`),
+   conservatively: an explicit absolute `ZCODE_BIN` (used verbatim by the
+   bridge; a set-but-broken value is reported as a misconfigured missing
+   runtime, never silently re-discovered), then PATH **where that rule
+   is correct** — never on Linux, whose official packages install the
+   desktop launcher as `zcode` on PATH and whose bridge rule accepts only
+   JS entries, a property an extension-less PATH name cannot prove
+   without resolving its symlink target — then the official desktop-app
+   bundle locations in the bridge's own order (Linux
+   `/opt/ZCode`/`/usr/share/zcode`/`/usr/lib/zcode`, macOS
+   `/Applications` + `~/Applications`, Windows
+   `%LOCALAPPDATA%\Programs\ZCode` + `%ProgramFiles%`).
+2. **Exact resolved launch target.** The launch pins the resolved CLI
+   through `ZCODE_BIN` (the bridge's own verbatim contract), the same
+   determinism `PI_ACP_PI_COMMAND` gives Pi.
+3. **Low-privilege default.** `ZCODE_ACP_MODE=build` is set only when the
+   user made no environment choice. The bridge's precedence — its user
+   config `session.mode` first (`config/settings.js`
+   `initialSessionMode()`), then the env var, then the unrestricted
+   `yolo` default — means the default replaces only `yolo`. A user's own
+   `ZCODE_ACP_MODE` (any value, including `yolo`) flows through the
+   inherited environment untouched, and the shared client's inherited
+   fail-closed manual-approval enforcement (`require-manual`) stays the
+   guard for a session that still auto-approves; build-mode sessions
+   surface the bridge's real `session/request_permission` round trips
+   (verified live in every cp6 run).
+4. **No setting overrides.** The launch adds nothing else:
+   `ZCODE_HOME`, `ZCODE_PROVIDER`, `ZCODE_MODEL`,
+   `ZCODE_ENDPOINT_ORIGIN`, credentials, and the default model stay
+   exactly as the user's environment and bridge config have them.
+5. **Acceptance flipped.** `acceptanceReady`/`blocker` removed; the
+   availability note states the mode default and the hosted sign-in
+   requirement.
+
+Tests: `test-acp-provider-registry.js` covers installed/missing/
+misconfigured runtime and the platform PATH rules (Linux launcher on PATH
+refused, macOS/Windows PATH accepted, misconfigured and relative
+`ZCODE_BIN` reported, user `ZCODE_ACP_MODE` never overridden, `.zcode`
+settings folders never implying availability); `test-native-agent-service.js`
+covers the service-level gate (bridge without CLI refuses the chat and
+names the missing runtime; the still-blocked Pi keeps the launch-path
+blocker).
+
+### Kept limits (explicit)
+
+- **Hosted credentials are unverified by design.** The fixture proves the
+  full protocol path — negotiation, streaming, cancellation, resume
+  affordances, MCP, permissions — everything except the hosted GLM
+  handshake itself. No hosted access is claimed; the first real sign-in
+  is user-provided.
+- **Local-model substitution is a fixture-only path.** The bridge's
+  provider writer cannot produce a 4.0-visible personal provider
+  (missing `group`, deletes `enabled: true`); relevant only to testing,
+  never to hosted users.
+- **Windows:** custom-install directories the bridge reads from the
+  registry are outside the conservative mirror (the two standard install
+  roots cover the default installer); such installs work when the user
+  names the CLI with `ZCODE_BIN`. **macOS:** PATH hits are accepted like
+  the bridge accepts them; the bundle paths cover the normal drag-to-
+  Applications install. **Linux:** a JS-entry CLI reachable only through
+  a symlinked PATH name is not resolvable by the pure detection context —
+  `ZCODE_BIN` names it explicitly.
+- **First-turn MCP race** (cp5 informational, unchanged): the CLI's
+  `WaitForMcpServers` connects MCP ~1 s after the very first turn; a
+  first-prompt MCP flow needs a warm-up turn.
+- The bridge's stop-escalation ladder (`session/close` after 5 s, drain
+  gate, 90 s bound) exists for older backends and stayed dormant with
+  app-server 0.18.0.
+
+### Reproducing the acceptance
+
+```sh
+# 1. Isolated bridge install (public npm; engines >= 22):
+mkdir -p '/tmp/zcode-install' && cd '/tmp/zcode-install'
+npm install zcode-acp-server@0.96.3
+
+# 2. Official CLI, selectively extracted from the .deb (no installation):
+mkdir -p /tmp/zcode-unpacked/opt/ZCode/resources
+dpkg-deb --fsys-tarfile ZCode-4.0.0-linux-x64.deb | \
+  tar -x -C /tmp/zcode-unpacked opt/ZCode/resources/glm/zcode.cjs
+
+# 3. Fresh isolated tree + schema-perfect fixture provider config
+#    (cp6's setup-isolated-tree.sh; writes only under its own root).
+
+# 4. Run the tightened acceptance (12 checks) three times:
+node cancel-acceptance-cp6.js   # -> 12/12 live checks passed
+```
+
+Artifacts: `/tmp/opencode/zcode-cancel-cp6/` (README, probe, fixture,
+three run logs, wire evidence, isolated tree with CLI + bridge logs) and
+`/tmp/opencode/zcode-fix-cp5/` (checkpoint 5 probe, deb extraction
+evidence, dual-env catalog probe).

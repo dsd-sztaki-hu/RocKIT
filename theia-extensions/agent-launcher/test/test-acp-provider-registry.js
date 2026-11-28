@@ -106,7 +106,7 @@ test('agent settings folders never make a provider available', () => {
   // Marker directories exist, but no ACP entry point executable does: the
   // detection must probe bin-directory candidates, not settings folders.
   const markers = new Set(
-    ['.claude', '.codex', '.gemini', '.qwen', '.opencode'].map((marker) =>
+    ['.claude', '.codex', '.gemini', '.qwen', '.opencode', '.zcode'].map((marker) =>
       path.join(home, marker),
     ),
   )
@@ -259,17 +259,15 @@ test('an installed but acceptance-blocked provider stays unavailable with its bl
   const dir = '/opt/agents'
   const context = makeContext({
     env: { PATH: `/usr/bin:${dir}` },
-    exists: (candidate) =>
-      candidate === path.join(dir, 'zcode-acp-server') ||
-      candidate === path.join(dir, 'pi-acp') ||
-      candidate === path.join(dir, 'pi'),
+    exists: (candidate) => candidate === path.join(dir, 'pi-acp') || candidate === path.join(dir, 'pi'),
   })
   const statuses = detectAcpProviderStatuses(context)
 
-  const zcode = statuses.find((status) => status.provider === 'zcode')
-  assert.equal(zcode.available, false, 'a blocked provider has no enabled embedded chat entry')
-  assert.match(zcode.detail, /Entry point detected/)
-  assert.match(zcode.detail, /embedded chat is disabled: .*hosted GLM credentials/)
+  // Pi keeps its MCP-wiring blocker (no configured opt-in here).
+  const pi = statuses.find((status) => status.provider === 'pi')
+  assert.equal(pi.available, false, 'Pi stays blocked until its MCP wiring passes acceptance')
+  assert.match(pi.detail, /Entry point detected/)
+  assert.match(pi.detail, /embedded chat is disabled: .*does not wire them to the Pi agent/)
 
   // A configured DeepSeek checkout is blocked the same way: the launch
   // resolves, but the streaming acceptance gap keeps it disabled.
@@ -286,6 +284,175 @@ test('an installed but acceptance-blocked provider stays unavailable with its bl
   )
   assert.equal(deepseek.available, false)
   assert.match(deepseek.detail, /incremental streaming/)
+})
+
+test('ZCode needs the bridge and the headless CLI resolved together', () => {
+  const dir = '/opt/agents'
+  const cliBundle = '/opt/ZCode/resources/glm/zcode.cjs'
+  const env = { PATH: `/usr/bin:${dir}` }
+  const bridge = (candidate) => candidate === path.join(dir, 'zcode-acp-server')
+
+  // Bridge alone: the headless CLI is named as the missing runtime, with
+  // the desktop app bundle and ZCODE_BIN as the fixes.
+  let statuses = detectAcpProviderStatuses(makeContext({ env, exists: bridge }))
+  let zcode = statuses.find((status) => status.provider === 'zcode')
+  assert.equal(zcode.available, false)
+  assert.match(zcode.detail, /Entry point found, but its runtime is missing/)
+  assert.match(zcode.detail, /install the ZCode desktop app/)
+  assert.match(zcode.detail, /ZCODE_BIN/)
+
+  // Bridge plus the official Linux bundle: available, and the launch pins
+  // the exact CLI plus the low-privilege session-mode default.
+  const installed = (candidate) => bridge(candidate) || candidate === cliBundle
+  const launch = detectAcpProviderLaunch('zcode', makeContext({ env, exists: installed }))
+  assert.equal(launch.source, 'path')
+  assert.equal(launch.command, path.join(dir, 'zcode-acp-server'))
+  assert.equal(launch.env.ZCODE_BIN, cliBundle, 'the exact resolved CLI is pinned')
+  assert.equal(launch.env.ZCODE_ACP_MODE, 'build', 'the low-privilege mode is the default')
+  statuses = detectAcpProviderStatuses(makeContext({ env, exists: installed }))
+  zcode = statuses.find((status) => status.provider === 'zcode')
+  assert.equal(zcode.available, true)
+  assert.match(zcode.detail, /Detected entry point: .*zcode-acp-server/)
+  assert.match(zcode.detail, /build mode/)
+})
+
+test('an explicit absolute ZCODE_BIN resolves the CLI and is pinned verbatim', () => {
+  const dir = '/opt/agents'
+  const cli = '/opt/zcode-clis/zcode.cjs'
+  const cliBundle = '/opt/ZCode/resources/glm/zcode.cjs'
+  const env = { PATH: `/usr/bin:${dir}`, ZCODE_BIN: cli }
+  const exists = (candidate) =>
+    candidate === path.join(dir, 'zcode-acp-server') ||
+    candidate === cli ||
+    candidate === cliBundle
+
+  // The explicit value wins over the installed bundle (bridge precedence:
+  // ZCODE_BIN is used verbatim) and is pinned as the launch target.
+  const launch = detectAcpProviderLaunch('zcode', makeContext({ env, exists }))
+  assert.equal(launch.env.ZCODE_BIN, cli)
+  const statuses = detectAcpProviderStatuses(makeContext({ env, exists }))
+  assert.equal(statuses.find((status) => status.provider === 'zcode').available, true)
+})
+
+test('a misconfigured ZCODE_BIN is reported as the missing runtime, not re-discovered', () => {
+  const dir = '/opt/agents'
+  const cliBundle = '/opt/ZCode/resources/glm/zcode.cjs'
+  const exists = (candidate) =>
+    candidate === path.join(dir, 'zcode-acp-server') || candidate === cliBundle
+
+  // ZCODE_BIN points at a missing file while the bundle exists: the
+  // explicit value wins and fails — detection never falls back onto the
+  // bundle behind the user's configured value.
+  const broken = makeContext({
+    env: { PATH: `/usr/bin:${dir}`, ZCODE_BIN: '/opt/missing/zcode.cjs' },
+    exists,
+  })
+  assert.equal(detectAcpProviderLaunch('zcode', broken), undefined)
+  let zcode = detectAcpProviderStatuses(broken).find((status) => status.provider === 'zcode')
+  assert.equal(zcode.available, false)
+  assert.match(zcode.detail, /ZCODE_BIN is set but does not name an existing absolute file/)
+
+  // A relative value is treated the same way: the launch must stay
+  // deterministic, not depend on a working directory.
+  const relative = makeContext({
+    env: { PATH: `/usr/bin:${dir}`, ZCODE_BIN: 'zcode.cjs' },
+    exists,
+  })
+  assert.equal(detectAcpProviderLaunch('zcode', relative), undefined)
+  zcode = detectAcpProviderStatuses(relative).find((status) => status.provider === 'zcode')
+  assert.equal(zcode.available, false)
+  assert.match(zcode.detail, /ZCODE_BIN is set but does not name an existing absolute file/)
+})
+
+test('a Linux desktop launcher on PATH is not the headless CLI', () => {
+  const dir = '/opt/agents'
+  // The official Linux packages install the desktop launcher as `zcode` on
+  // PATH — an extension-less native entry, not the CLI the bridge needs.
+  const launcherOnPath = (candidate) =>
+    candidate === path.join(dir, 'zcode-acp-server') || candidate === '/usr/bin/zcode'
+
+  // Without a bundle the CLI is unresolved: the PATH entry is not accepted.
+  const context = makeContext({
+    env: { PATH: `/usr/bin:${dir}` },
+    exists: launcherOnPath,
+  })
+  assert.equal(detectAcpProviderLaunch('zcode', context), undefined)
+  let zcode = detectAcpProviderStatuses(context).find((status) => status.provider === 'zcode')
+  assert.equal(zcode.available, false)
+  assert.match(zcode.detail, /runtime is missing/)
+
+  // With the bundle installed, the bundle — not the launcher — resolves.
+  const withBundle = (candidate) => launcherOnPath(candidate) || candidate === '/opt/ZCode/resources/glm/zcode.cjs'
+  const launch = detectAcpProviderLaunch(
+    'zcode',
+    makeContext({ env: { PATH: `/usr/bin:${dir}` }, exists: withBundle }),
+  )
+  assert.equal(launch.env.ZCODE_BIN, '/opt/ZCode/resources/glm/zcode.cjs')
+  zcode = detectAcpProviderStatuses(
+    makeContext({ env: { PATH: `/usr/bin:${dir}` }, exists: withBundle }),
+  ).find((status) => status.provider === 'zcode')
+  assert.equal(zcode.available, true)
+})
+
+test('PATH discovery of the ZCode CLI follows the platform rule', () => {
+  // macOS: any `zcode` on PATH resolves, mirroring the bridge's PATH rule.
+  const mac = detectAcpProviderLaunch(
+    'zcode',
+    makeContext({
+      platform: 'darwin',
+      env: { PATH: '/opt/tools:/usr/bin' },
+      exists: (candidate) =>
+        candidate === '/opt/tools/zcode' || candidate === '/opt/tools/zcode-acp-server',
+    }),
+  )
+  assert.equal(mac.env.ZCODE_BIN, '/opt/tools/zcode')
+
+  // Windows: PATHEXT-style shims resolve the same way. path.join keeps
+  // the registry's own join semantics on the test platform, like the
+  // other Windows cases above.
+  const win = detectAcpProviderLaunch(
+    'zcode',
+    makeContext({
+      platform: 'win32',
+      env: { PATH: 'C:\\npm;C:\\Tools' },
+      exists: (candidate) =>
+        candidate === path.join('C:\\npm', 'zcode-acp-server.cmd') ||
+        candidate === path.join('C:\\Tools', 'zcode.cmd'),
+    }),
+  )
+  assert.equal(win.command, path.join('C:\\npm', 'zcode-acp-server.cmd'))
+  assert.equal(win.env.ZCODE_BIN, path.join('C:\\Tools', 'zcode.cmd'))
+})
+
+test("the user's own ZCODE_ACP_MODE choice is never overridden", () => {
+  const dir = '/opt/agents'
+  const cliBundle = '/opt/ZCode/resources/glm/zcode.cjs'
+  const exists = (candidate) =>
+    candidate === path.join(dir, 'zcode-acp-server') || candidate === cliBundle
+
+  // Any explicit environment choice — including the unrestricted yolo —
+  // flows through the inherited environment untouched: the launch adds no
+  // ZCODE_ACP_MODE of its own, and the shared client's manual-approval
+  // enforcement stays the guard for auto-approving sessions.
+  for (const value of ['plan', 'build', 'edit', 'guarded', 'yolo']) {
+    const launch = detectAcpProviderLaunch(
+      'zcode',
+      makeContext({
+        env: { PATH: `/usr/bin:${dir}`, ZCODE_ACP_MODE: value },
+        exists,
+      }),
+    )
+    assert.equal(launch.env.ZCODE_ACP_MODE, undefined, `ZCODE_ACP_MODE=${value} is the user's`)
+    assert.equal(launch.env.ZCODE_BIN, cliBundle)
+  }
+
+  // An empty value is no choice — the bridge reads it as unset and would
+  // fall back to the unrestricted yolo default this replaces.
+  const empty = detectAcpProviderLaunch(
+    'zcode',
+    makeContext({ env: { PATH: `/usr/bin:${dir}`, ZCODE_ACP_MODE: '' }, exists }),
+  )
+  assert.equal(empty.env.ZCODE_ACP_MODE, 'build')
 })
 
 test('the Pi adapter needs the Pi agent installed next to it', () => {
@@ -499,9 +666,13 @@ test('acceptance-ready providers stay available when installed', () => {
   const context = makeContext({
     env: { PATH: `/usr/bin:${dir}` },
     exists: (candidate) =>
-      candidate === path.join(dir, 'opencode') || candidate === path.join(dir, 'qwen'),
+      candidate === path.join(dir, 'opencode') ||
+      candidate === path.join(dir, 'qwen') ||
+      candidate === path.join(dir, 'zcode-acp-server') ||
+      candidate === '/opt/ZCode/resources/glm/zcode.cjs',
   })
   const statuses = detectAcpProviderStatuses(context)
   assert.equal(statuses.find((status) => status.provider === 'opencode').available, true)
   assert.equal(statuses.find((status) => status.provider === 'qwen').available, true)
+  assert.equal(statuses.find((status) => status.provider === 'zcode').available, true)
 })
