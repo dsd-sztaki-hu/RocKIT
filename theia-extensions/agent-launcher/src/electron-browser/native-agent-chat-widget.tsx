@@ -82,8 +82,8 @@ type NativeAgentChatViewProps = {
   onShowHistory: () => void
   onSearchPromptHistory: () => Promise<string | undefined>
   onCancel: () => void
-  onRespondToPermission: (requestId: string, optionId?: string) => void
-  onSignIn: () => Promise<void>
+  onRespondToPermission: (sessionId: string, requestId: string, optionId?: string) => void
+  onSignIn: (sessionId: string) => Promise<void>
   onSend: (text: string) => Promise<void>
   onError: (error: unknown) => void
   promptHistory: string[]
@@ -308,7 +308,7 @@ class NativeAgentChatView extends React.Component<
             </div>
           )}
         </div>
-        {this.renderPermissionCard(session?.pendingPermission)}
+        {this.renderPermissionCard(session?.pendingPermission, session?.id)}
         {this.renderSignInCard(session)}
         <form className="native-agent-chat-composer" onSubmit={this.handleSubmit}>
           <textarea
@@ -319,7 +319,7 @@ class NativeAgentChatView extends React.Component<
             )}
             onChange={this.handleDraftChange}
             onKeyDown={this.handleKeyDown}
-            disabled={sending}
+            disabled={sending || this.props.session?.readOnly}
           />
           <div className="native-agent-chat-actions">
             <button
@@ -331,7 +331,13 @@ class NativeAgentChatView extends React.Component<
             </button>
             <button
               type="submit"
-              disabled={!draft.trim() || sending || session?.status === 'running'}
+              disabled={
+                !draft.trim() ||
+                sending ||
+                session?.status === 'running' ||
+                session?.readOnly ||
+                this.state.signingIn
+              }
             >
               {nls.localize('rockit/agentChat/send', 'Send')}
             </button>
@@ -345,11 +351,15 @@ class NativeAgentChatView extends React.Component<
    * One generic permission surface for every provider: the agent's own
    * request context and options as buttons plus an explicit decline.
    * Nothing is ever approved without the user's click, and every answer
-   * carries the request's own id so a click on a stale card cannot answer
-   * a newer request.
+   * carries the request's own RocKIT token plus the id of the session that
+   * owns this card, so a click on a stale card cannot answer a newer
+   * request or a different chat's session.
    */
-  protected renderPermissionCard(permission: NativeAgentSession['pendingPermission']): React.ReactNode {
-    if (!permission) {
+  protected renderPermissionCard(
+    permission: NativeAgentSession['pendingPermission'],
+    sessionId: string | undefined,
+  ): React.ReactNode {
+    if (!permission || sessionId === undefined) {
       return undefined
     }
     return (
@@ -364,7 +374,9 @@ class NativeAgentChatView extends React.Component<
               key={option.optionId}
               type="button"
               className={`native-agent-permission-option kind-${option.kind}`}
-              onClick={() => this.props.onRespondToPermission(permission.requestId, option.optionId)}
+              onClick={() =>
+                this.props.onRespondToPermission(sessionId, permission.requestId, option.optionId)
+              }
             >
               {option.name}
             </button>
@@ -372,7 +384,7 @@ class NativeAgentChatView extends React.Component<
           <button
             type="button"
             className="native-agent-permission-option native-agent-permission-decline"
-            onClick={() => this.props.onRespondToPermission(permission.requestId)}
+            onClick={() => this.props.onRespondToPermission(sessionId, permission.requestId)}
           >
             {nls.localize('rockit/agentChat/permissionDecline', 'Decline')}
           </button>
@@ -410,7 +422,7 @@ class NativeAgentChatView extends React.Component<
             type="button"
             className="native-agent-permission-option native-agent-signin-button"
             disabled={this.state.signingIn}
-            onClick={this.handleSignIn}
+            onClick={() => void this.handleSignIn(session.id)}
           >
             {this.state.signingIn
               ? nls.localize('rockit/agentChat/signingIn', 'Signing in…')
@@ -421,13 +433,16 @@ class NativeAgentChatView extends React.Component<
     )
   }
 
-  protected readonly handleSignIn = (): void => {
+  protected readonly handleSignIn = (sessionId: string): void => {
     if (this.state.signingIn) {
       return
     }
     this.setState({ signingIn: true })
+    // The session that owns the sign-in card, captured at click time: a
+    // stale click after a chat switch signs in (or is rejected for) that
+    // session, never whichever session is currently open.
     void this.props
-      .onSignIn()
+      .onSignIn(sessionId)
       .catch(() => undefined)
       .finally(() => this.setState({ signingIn: false }))
   }
@@ -1372,7 +1387,14 @@ class NativeAgentChatView extends React.Component<
 
   protected async submitDraft(): Promise<void> {
     const text = this.state.draft.trim()
-    if (!text || !this.props.session || this.state.sending || this.props.session.status === 'running') {
+    if (
+      !text ||
+      !this.props.session ||
+      this.state.sending ||
+      this.props.session.status === 'running' ||
+      this.props.session.readOnly ||
+      this.state.signingIn
+    ) {
       return
     }
     this.setState({ draft: '', sending: true })
@@ -2235,23 +2257,28 @@ export class NativeAgentChatWidget extends ReactWidget {
     }
   }
 
-  protected readonly handleRespondToPermission = (requestId: string, optionId?: string): void => {
-    if (this.session) {
-      void this.nativeAgentService.respondToPermission(this.session.id, requestId, optionId)
-    }
+  protected readonly handleRespondToPermission = (
+    sessionId: string,
+    requestId: string,
+    optionId?: string,
+  ): void => {
+    // The session that owns the clicked card, captured when the card was
+    // rendered — never whichever session is currently open in this widget.
+    // A click on a card whose session was closed or switched away from is
+    // rejected by the backend and dropped here instead of answering some
+    // other session's pending request.
+    void this.nativeAgentService
+      .respondToPermission(sessionId, requestId, optionId)
+      .catch((error) =>
+        console.warn('NativeAgentChatWidget: dropped a stale permission answer', error),
+      )
   }
 
-  protected readonly handleSignIn = async (): Promise<void> => {
-    if (!this.session) {
-      return
-    }
-    try {
-      const session = await this.nativeAgentService.authenticate(this.session.id)
-      if (session) {
-        this.session = session
-      }
-    } catch (error) {
-      this.handleError(error)
+  /** Runs the standard sign-in for the session that owns the sign-in card. */
+  protected readonly handleSignIn = async (sessionId: string): Promise<void> => {
+    const session = await this.nativeAgentService.authenticate(sessionId)
+    if (session) {
+      this.session = session
     }
     this.update()
   }

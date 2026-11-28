@@ -42,15 +42,29 @@
 //   permission-overlap v2 peer that replaces its permission request with a
 //                      second one carrying the same option ids (stale clicks
 //                      on the first card must never answer the second)
+//   permission-reconnect v2 peer asking permission under a FIXED wire
+//                      request id and exiting while the first request is
+//                      still pending (a reconnect then re-asks under the
+//                      same wire id; only the RocKIT-generated UI token can
+//                      tell the requests apart)
 //   auth-error         v2 peer whose prompt fails with an auth-required error
 //   auth-error-session-new v2 peer whose session/new fails with an
 //                      auth-required error
 //   auth-methods       v2 peer advertising authMethods and answering auth/login
+//   auth-methods-slow  v2 peer advertising authMethods whose initialize is
+//                      delayed 300ms and whose auth/login answer is delayed
+//                      400ms (tests sends serialized behind a pending
+//                      sign-in over a slow negotiation)
 //   v1-auth-methods    v1 peer advertising authMethods and answering
 //                      authenticate
 //   daemonize          v2 peer that spawns a detached helper in its own
 //                      process group (like OpenCode's private server) on the
 //                      first prompt; logs the helper pid and marker
+//   daemonize-root-term v2 peer like daemonize whose ROOT also traps
+//                      SIGTERM (prompt text containing "root-ignore-term")
+//                      and never exits on stdin end: close-then-quit can
+//                      only be cleaned up by the exit hook's retained
+//                      identities
 //   exit-during-turn   v2 peer that exits mid-prompt (code 3)
 //   v1-exit-during-turn v1 peer that exits while session/prompt is pending
 //   fail-session-new   v2 peer whose session/new fails with -32603
@@ -151,6 +165,9 @@ const IS_V1_PEER = V1_MODES.has(mode)
 const SLOW_INIT_MODES = new Set(['slow-init', 'slow-init-v1'])
 /** How long a slow-init peer delays its initialize answer. */
 const SLOW_INIT_DELAY_MS = 600
+/** How long an auth-methods-slow peer delays initialize / auth answers. */
+const SLOW_AUTH_INIT_DELAY_MS = 300
+const SLOW_AUTH_LOGIN_DELAY_MS = 400
 
 function initializeResult() {
   if (IS_V1_PEER) {
@@ -200,7 +217,7 @@ function initializeResult() {
     capabilities: { session },
     authMethods: [],
   }
-  if (mode === 'auth-methods') {
+  if (mode === 'auth-methods' || mode === 'auth-methods-slow') {
     // The bundled Codex adapter's shape: agent-side methods, one of which
     // would route a credential through the client (and must be skipped).
     result.authMethods = [
@@ -400,9 +417,9 @@ function v2PermissionParams() {
   }
 }
 
-function requestPermission(params) {
+function requestPermission(params, fixedId) {
   permissionRequestCount += 1
-  permissionRequestId = `perm-${process.pid}-${permissionRequestCount}`
+  permissionRequestId = fixedId ?? `perm-${process.pid}-${permissionRequestCount}`
   send({
     jsonrpc: '2.0',
     id: permissionRequestId,
@@ -455,10 +472,31 @@ function runTurn(message) {
     // SIGTERM, so only the bounded follow-up kill can end it.
     spawnDaemonHelper(text.includes('ignore-term'))
   }
+  if (mode === 'daemonize-root-term' && !daemonSpawned) {
+    // The root itself traps SIGTERM too, and it never exits on stdin end:
+    // both processes survive a graceful close, so only the retained
+    // identities (the 2s follow-up or the process-exit sweep) can end them.
+    spawnDaemonHelper(true)
+    process.on('SIGTERM', () => undefined)
+  }
   if (mode === 'request-permission') {
     reply(message.id, { messageId: `msg-${message.id}` })
     update({ sessionUpdate: 'state_update', state: 'running' })
     requestPermission(v2PermissionParams())
+    return
+  }
+  if (mode === 'permission-reconnect') {
+    reply(message.id, { messageId: `msg-${message.id}` })
+    update({ sessionUpdate: 'state_update', state: 'running' })
+    // A FIXED wire request id, identical across reconnects (fresh
+    // processes): only the RocKIT-generated UI token distinguishes the
+    // first request from the re-asked one.
+    requestPermission(v2PermissionParams(), 'perm-reconnect-fixed')
+    if (text.includes('die-please')) {
+      // The first connection dies while its request is still pending; the
+      // client reconnects and the agent asks again under the same wire id.
+      setTimeout(() => process.exit(7), 300)
+    }
     return
   }
   if (mode === 'permission-overlap') {
@@ -612,6 +650,12 @@ function handleMessage(message) {
         setTimeout(() => reply(message.id, initializeResult()), SLOW_INIT_DELAY_MS)
         return
       }
+      if (mode === 'auth-methods-slow') {
+        // Delayed negotiation: the client's sign-in (and any send queued
+        // behind it) has to wait for the slow initialize answer.
+        setTimeout(() => reply(message.id, initializeResult()), SLOW_AUTH_INIT_DELAY_MS)
+        return
+      }
       if (mode === 'trust-fatal') {
         // Gemini-style fatal trust refusal: report the untrusted workspace
         // on stderr, then die before answering.
@@ -654,8 +698,12 @@ function handleMessage(message) {
     case 'authenticate': {
       // The standard ACP sign-in request: `auth/login` on v2,
       // `authenticate` on v1.
-      if (mode !== 'auth-methods' && mode !== 'v1-auth-methods') {
+      if (mode !== 'auth-methods' && mode !== 'auth-methods-slow' && mode !== 'v1-auth-methods') {
         replyError(message.id, -32601, 'Method not found')
+        return
+      }
+      if (mode === 'auth-methods-slow') {
+        setTimeout(() => reply(message.id, {}), SLOW_AUTH_LOGIN_DELAY_MS)
         return
       }
       reply(message.id, {})
@@ -751,4 +799,19 @@ process.stdin.on('data', (chunk) => {
     }
   }
 })
-process.stdin.on('end', () => process.exit(0))
+if (mode === 'daemonize-root-term') {
+  // Keep the event loop alive after the parent's pipes close: this root
+  // stands in for an agent that survives its launcher's death (it traps
+  // SIGTERM), so only a signal must be able to end it — never a drained
+  // event loop.
+  setInterval(() => undefined, 1 << 30)
+}
+
+process.stdin.on('end', () => {
+  // The root-trapping mode must survive its parent's death (a closed pipe):
+  // the cleanup tests prove the exit hook's retained identities end it, not
+  // an incidental EOF.
+  if (mode !== 'daemonize-root-term') {
+    process.exit(0)
+  }
+})

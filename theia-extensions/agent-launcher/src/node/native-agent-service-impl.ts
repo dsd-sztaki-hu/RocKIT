@@ -92,6 +92,12 @@ export class NativeAgentServiceImpl implements NativeAgentServer {
   protected readonly onDidChangeSessionEmitter = new Emitter<NativeAgentSessionEvent>()
   readonly onDidChangeSession = this.onDidChangeSessionEmitter.event
   protected readonly sessions = new Map<string, SessionRecord>()
+  /**
+   * In-flight standard sign-ins per session id, so `sendMessage` can reject
+   * prompts while an authorization is pending and parallel sign-in requests
+   * share one run.
+   */
+  protected readonly pendingAuthentications = new Map<string, Promise<NativeAgentSession>>()
   protected client: NativeAgentClient | undefined
   protected readonly historyRoot = path.join(os.homedir(), '.rockit', 'native-chat-history')
   protected readonly sessionsRoot = path.join(this.historyRoot, 'sessions')
@@ -185,11 +191,13 @@ export class NativeAgentServiceImpl implements NativeAgentServer {
       // is no longer installed: the transcript is history RocKIT already
       // owns, so it opens read-only (sending explains what is missing)
       // instead of refusing to show it. New chats keep the installed-only
-      // gate below.
+      // gate below. The read-only session is never presented as
+      // send-capable and no adapter is created or started for it.
       try {
         record.adapter = this.createAdapter(input.provider, record)
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error)
+        session.readOnly = true
         appendMessage(
           session,
           'system',
@@ -271,7 +279,12 @@ export class NativeAgentServiceImpl implements NativeAgentServer {
     const live = this.sessions.get(sessionId)
     if (live) {
       live.title = trimmed
-      this.persistSession(live)
+      if (!live.session.readOnly) {
+        // A read-only live record never rewrites the stored chat from its
+        // in-memory transcript; the rename itself was persisted above from
+        // the stored session.
+        this.persistSession(live)
+      }
     }
     return this.clone(this.toSessionIndex(stored))
   }
@@ -297,17 +310,29 @@ export class NativeAgentServiceImpl implements NativeAgentServer {
     if (record.session.status === 'running') {
       throw new Error('The native agent is still working on the previous message.')
     }
+    if (this.pendingAuthentications.has(input.sessionId)) {
+      // No Send while a sign-in is pending: a prompt dispatched now would
+      // race the in-flight authorization (the adapter serializes them, but
+      // the chat must not even queue a prompt behind a sign-in the user
+      // may still abandon).
+      throw new Error(
+        'Sign-in is still in progress. Wait for it to finish before sending a prompt.',
+      )
+    }
     if (!record.adapter) {
       // A read-only reopened chat (its provider entry point is not installed
       // anymore): the transcript stays readable, and sending explains what
-      // is missing instead of failing silently.
+      // is missing instead of failing silently. The attempt is visible in
+      // the live chat only — it is guarded before persistence, so the
+      // stored history keeps the real conversation and never accumulates
+      // send attempts that no agent ever saw.
       const descriptor = getAcpProviderDescriptor(record.session.provider)
       appendMessage(record.session, 'user', input.text)
       const message = `${descriptor.label} is not available for embedded chat. ${descriptor.installHint}`
       appendMessage(record.session, 'error', message)
       record.session.lastError = message
       record.session.status = 'error'
-      this.publish(record)
+      this.notify(record)
       return this.clone(record.session)
     }
     appendMessage(record.session, 'user', input.text)
@@ -358,13 +383,38 @@ export class NativeAgentServiceImpl implements NativeAgentServer {
         `This chat does not support in-chat sign-in. ${NATIVE_AGENT_PROVIDER_LABELS[record.session.provider]} sign-in happens outside RocKIT.`,
       )
     }
+    // Parallel authorizations share one run, and the service remembers the
+    // pending run per session so `sendMessage` can reject prompts while the
+    // sign-in is still pending.
+    const pending = this.pendingAuthentications.get(sessionId)
+    if (pending) {
+      return pending
+    }
+    const run = this.runAuthentication(record).finally(() => {
+      this.pendingAuthentications.delete(sessionId)
+    })
+    this.pendingAuthentications.set(sessionId, run)
+    return run
+  }
+
+  protected async runAuthentication(record: SessionRecord): Promise<NativeAgentSession> {
+    // The error that offered the sign-in action. A successful sign-in
+    // resolves exactly that error; a newer failure that replaced it in the
+    // meantime (or a turn that took over the session) is never overwritten
+    // by a stale completion.
+    const errorAtStart = record.session.lastError
     try {
-      await record.adapter.authenticate()
-      // A successful sign-in resolves the credentials error that offered
-      // the action: the chat returns to ready for the retried prompt.
-      if (record.session.status === 'error') {
+      await record.adapter!.authenticate!()
+      if (
+        record.session.status === 'error' &&
+        record.session.lastError === errorAtStart &&
+        !record.adapter?.isBusy?.()
+      ) {
+        // A successful sign-in resolves the credentials error that offered
+        // the action: the chat returns to ready for the retried prompt.
         record.session.status = 'ready'
         record.session.lastError = undefined
+        this.publish(record)
       }
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
@@ -659,7 +709,17 @@ export class NativeAgentServiceImpl implements NativeAgentServer {
   }
 
   protected publish(record: SessionRecord): void {
-    this.persistSession(record)
+    // A read-only chat never rewrites its stored history: the stored file is
+    // the real conversation RocKIT keeps listing, while the live transcript
+    // also carries the read-only note and guarded send attempts.
+    if (!record.session.readOnly) {
+      this.persistSession(record)
+    }
+    this.notify(record)
+  }
+
+  /** Delivers the session to the client without touching stored history. */
+  protected notify(record: SessionRecord): void {
     const event = {
       sessionId: record.session.id,
       session: this.clone(record.session),

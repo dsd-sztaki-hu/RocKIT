@@ -93,6 +93,14 @@ export interface NativeAgentSession {
   messages: NativeAgentMessage[]
   lastError?: string
   /**
+   * True while the chat is reopened read-only because its provider entry
+   * point is no longer installed: the transcript is history RocKIT already
+   * owns, so it stays readable (and listed in the chat history), but the
+   * chat must not be presented as send-capable and no adapter runs for it.
+   * Runtime state; never persisted.
+   */
+  readOnly?: boolean
+  /**
    * A permission request from the agent awaiting the user's choice.
    * RocKIT never silently approves; the pending request is not persisted.
    */
@@ -107,9 +115,11 @@ export interface NativeAgentPermissionOption {
 
 export interface NativeAgentPermissionRequest {
   /**
-   * Opaque id of the underlying protocol request. Answers must carry it back
-   * so a click on a stale card can never answer a newer request that happens
-   * to offer the same option ids.
+   * Opaque RocKIT-generated token identifying this pending request in the
+   * UI, independent of the connection-local ACP request id (which a fresh
+   * connection can reuse). Answers must carry it back, so a click on a
+   * stale card — after a reconnect, a replaced request offering the same
+   * option ids, or a chat switch — can never answer a different request.
    */
   requestId: string
   /** Human-readable summary of what the agent wants to do. */
@@ -207,10 +217,12 @@ export interface NativeAgentServer {
   listPromptHistory(input: { cwd: string; provider: NativeAgentProvider; query?: string; limit?: number }): Promise<NativePromptHistoryEntry[]>
   sendMessage(input: SendNativeAgentMessageInput): Promise<NativeAgentSession>
   /**
-   * Answers the session's pending permission request. The request id of the
-   * card the user clicked must match the currently pending request; a stale
-   * id is ignored. An omitted option declines it; RocKIT never approves on
-   * the user's behalf.
+   * Answers the session's pending permission request. The requestId is the
+   * RocKIT-generated token of the card the user clicked and the sessionId
+   * is the session that card belongs to; a stale token or a session that no
+   * longer exists is rejected, so a stale click never answers a newer
+   * request. An omitted option declines it; RocKIT never approves on the
+   * user's behalf.
    */
   respondToPermission(
     sessionId: string,

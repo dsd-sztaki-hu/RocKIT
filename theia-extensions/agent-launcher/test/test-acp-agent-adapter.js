@@ -499,14 +499,17 @@ test('the agent withdrawing its permission request dismisses the card unanswered
       () => record.session.pendingPermission !== undefined,
       'permission request surfaced',
     )
-    const requestId = record.session.pendingPermission.requestId
     await waitFor(() => record.session.status === 'ready', 'turn ended after withdrawal')
     assert.equal(record.session.pendingPermission, undefined, 'the card was dismissed')
-    // No answer was sent for the withdrawn request: the log holds the
-    // request but no client response carrying its id.
+    // No answer was sent for the withdrawn request: the log holds no
+    // client response for any of the agent's permission request ids.
     const answered = readLog(logPath)
       .map((entry) => entry.message)
-      .filter((message) => message.id === requestId && (message.result !== undefined || message.error !== undefined))
+      .filter(
+        (message) =>
+          String(message.id ?? '').startsWith('perm-') &&
+          (message.result !== undefined || message.error !== undefined),
+      )
     assert.equal(answered.length, 0, 'the withdrawn request was never answered')
     await shutdown(adapter, logPath)
   })
@@ -539,17 +542,19 @@ test('a stale permission click never answers the newer request', async () => {
     adapter.respondToPermission(staleRequestId, 'once')
     await sleep(150)
     assert.equal(record.session.status, 'running', 'the current request was not consumed')
+    // No option was selected yet: the only logged permission response is
+    // the client's decline of the stale request A when B replaced it.
     const staleAnswers = readLog(logPath)
       .map((entry) => entry.message)
-      .filter((message) => message.id === current.requestId && message.result !== undefined)
-    assert.equal(staleAnswers.length, 0, 'no answer was sent for the current request yet')
+      .filter((message) => message.result?.outcome?.outcome === 'selected')
+    assert.equal(staleAnswers.length, 0, 'no option was selected for the current request yet')
 
-    // Answering the current request by its own id completes the turn.
+    // Answering the current request by its own token completes the turn.
     adapter.respondToPermission(current.requestId, 'once')
     await waitFor(() => record.session.status === 'ready', 'turn completion after the real click')
     const finalAnswer = readLog(logPath)
       .map((entry) => entry.message)
-      .find((message) => message.id === current.requestId && message.result !== undefined)
+      .find((message) => message.result?.outcome?.outcome === 'selected')
     assert.equal(finalAnswer.result.outcome.optionId, 'once')
     await shutdown(adapter, logPath)
   })
@@ -564,7 +569,6 @@ test('stopping the turn declines the pending permission request', async () => {
       () => record.session.pendingPermission !== undefined,
       'permission request surfaced',
     )
-    const requestId = record.session.pendingPermission.requestId
     // The user stops the turn: the request cannot outlive it.
     const cancelWait = adapter.cancel()
     // The mock ends the turn once the decline arrives (the permission
@@ -574,7 +578,10 @@ test('stopping the turn declines the pending permission request', async () => {
     assert.equal(record.session.pendingPermission, undefined, 'the card is gone')
     const decline = readLog(logPath)
       .map((entry) => entry.message)
-      .find((message) => message.id === requestId && message.result !== undefined)
+      .find(
+        (message) =>
+          String(message.id ?? '').startsWith('perm-') && message.result !== undefined,
+      )
     assert.ok(decline, 'the pending request was declined on the wire')
     assert.equal(decline.result.outcome.outcome, 'cancelled')
     await shutdown(adapter, logPath)
@@ -768,5 +775,147 @@ test('peers without sign-in methods fail with the provider instructions', async 
       return true
     })
     await shutdown(adapter, logPath)
+  })
+})
+
+test('permission cards answer by a RocKIT token, never the wire request id', async () => {
+  await withTempLog(async (logPath, cwd) => {
+    const record = makeRecord(cwd)
+    const adapter = new AcpAgentAdapter(mockLaunch('request-permission', logPath), record, () => {})
+    try {
+      await adapter.send('hello')
+      await waitFor(
+        () => record.session.pendingPermission?.options?.length === 3,
+        'permission request surfaced',
+      )
+      const permission = record.session.pendingPermission
+      assert.match(permission.requestId, /^perm-/, 'the card id is a RocKIT token')
+      // Answering by the token still answers the agent's own wire id: the
+      // mock logs the response it received, carrying that wire id.
+      adapter.respondToPermission(permission.requestId, 'once')
+      await waitFor(() => record.session.status === 'ready', 'turn completion after approval')
+      const answer = readLog(logPath)
+        .map((entry) => entry.message)
+        .find(
+          (message) =>
+            String(message.id ?? '').startsWith('perm-') && message.result !== undefined,
+        )
+      assert.ok(answer, 'the answer reached the agent')
+      assert.notEqual(
+        permission.requestId,
+        String(answer.id),
+        'the card id is not the connection-local wire id',
+      )
+      assert.equal(answer.result.outcome.optionId, 'once')
+      await shutdown(adapter, logPath)
+    } finally {
+      adapter.dispose()
+    }
+  })
+})
+
+test('a stale token never answers the re-asked request after a reconnect, even under the same wire id', async () => {
+  await withTempLog(async (logPath, cwd) => {
+    const record = makeRecord(cwd)
+    const adapter = new AcpAgentAdapter(mockLaunch('permission-reconnect', logPath), record, () => {})
+    try {
+      // Turn 1: the request surfaces, then the connection dies with the
+      // request still pending (the mock exits while it is unanswered).
+      await adapter.send('hello die-please')
+      await waitFor(
+        () => record.session.pendingPermission !== undefined,
+        'first permission request surfaced',
+      )
+      const staleToken = record.session.pendingPermission.requestId
+      const firstMockPid = readLog(logPath).find((entry) => !entry.daemon).pid
+      await waitFor(
+        () => record.session.status === 'error' && record.session.pendingPermission === undefined,
+        'connection death declined the pending request',
+      )
+
+      // Turn 2 on a fresh connection: the agent re-asks under the very same
+      // fixed wire id. Only the fresh RocKIT token tells them apart.
+      await adapter.send('hello again')
+      await waitFor(
+        () => record.session.pendingPermission !== undefined,
+        're-asked permission request surfaced',
+      )
+      const current = record.session.pendingPermission
+      const secondMockPid = readLog(logPath)
+        .filter((entry) => !entry.daemon)
+        .map((entry) => entry.pid)
+        .find((pid) => pid !== firstMockPid)
+      assert.ok(secondMockPid, 'the retry ran on a fresh connection')
+      assert.notEqual(current.requestId, staleToken, 'the re-asked request got a fresh token')
+
+      // A click rendered from the first card (its token; the wire id and
+      // option ids are identical) must not consume the current request:
+      // the card stays pending and no option is selected.
+      adapter.respondToPermission(staleToken, 'once')
+      await sleep(150)
+      assert.equal(
+        record.session.pendingPermission?.requestId,
+        current.requestId,
+        'the current request was not consumed by the stale token',
+      )
+      assert.equal(
+        readLog(logPath).some(
+          (entry) => entry.message?.result?.outcome?.outcome === 'selected',
+        ),
+        false,
+        'no option was selected by the stale click',
+      )
+      // Answering by the current token completes the turn, and the answer
+      // carries the fixed wire id both requests shared.
+      adapter.respondToPermission(current.requestId, 'once')
+      await waitFor(() => record.session.status === 'ready', 'turn completion after the real click')
+      const answer = readLog(logPath)
+        .map((entry) => entry.message)
+        .find((message) => message.result?.outcome?.outcome === 'selected')
+      assert.ok(answer, 'the real click answered on the wire')
+      assert.equal(String(answer.id), 'perm-reconnect-fixed', 'both requests shared the wire id')
+      assert.equal(answer.result.outcome.optionId, 'once')
+    } finally {
+      adapter.dispose()
+    }
+  })
+})
+
+test('a programmatic send waits for a pending sign-in over a slow negotiation', async () => {
+  await withTempLog(async (logPath, cwd) => {
+    const record = makeRecord(cwd)
+    const adapter = new AcpAgentAdapter(mockLaunch('auth-methods-slow', logPath), record, () => {})
+    try {
+      // The sign-in starts and hangs inside the delayed negotiation, then in
+      // the delayed auth/login answer.
+      const auth = adapter.authenticate()
+      await sleep(100)
+      // A programmatic send while the sign-in is pending: neither session
+      // setup nor the prompt may run in parallel with the authorization.
+      const sent = adapter.send('hello')
+      await auth
+      await sent
+      await waitFor(() => record.session.status === 'ready', 'turn completion')
+      const log = readLog(logPath)
+        .map((entry) => entry.message)
+        .filter((message) => message.method)
+      const orderOf = (method) => log.findIndex((message) => message.method === method)
+      assert.equal(
+        log.filter((message) => message.method === 'initialize').length,
+        1,
+        'one negotiation shared by the sign-in and the send',
+      )
+      assert.ok(orderOf('auth/login') >= 0, 'the sign-in ran')
+      assert.ok(
+        orderOf('session/new') > orderOf('auth/login'),
+        'session setup waited for the sign-in to finish',
+      )
+      assert.ok(
+        orderOf('session/prompt') > orderOf('auth/login'),
+        'the prompt was dispatched only after the sign-in',
+      )
+    } finally {
+      adapter.dispose()
+    }
   })
 })

@@ -117,7 +117,10 @@ test('permission requests are surfaced, never silently approved', () => {
   })
   assert.deepEqual(responses, [], 'no automatic answer was sent')
   assert.deepEqual(errors, [], 'a well-formed request is not rejected')
-  assert.equal(record.session.pendingPermission.requestId, '4')
+  // The card is identified by a RocKIT-generated token, never the wire id.
+  const firstToken = record.session.pendingPermission.requestId
+  assert.match(firstToken, /^perm-/, 'the card id is a RocKIT token')
+  assert.notEqual(firstToken, '4', 'the card id is not the wire id')
   assert.deepEqual(
     record.session.pendingPermission.options.map((option) => option.optionId),
     ['once', 'reject'],
@@ -128,7 +131,8 @@ test('permission requests are surfaced, never silently approved', () => {
     'the request is visible in the activity trail',
   )
 
-  adapter.respondToPermission('4', 'once')
+  // Answering by the token answers the agent's own wire id on the wire.
+  adapter.respondToPermission(firstToken, 'once')
   assert.deepEqual(responses, [[4, { outcome: { outcome: 'selected', optionId: 'once' } }]])
   assert.equal(record.session.pendingPermission, undefined)
 
@@ -141,10 +145,12 @@ test('permission requests are surfaced, never silently approved', () => {
       options: [{ optionId: 'once', kind: 'allow_once', name: 'Allow once' }],
     },
   })
-  adapter.respondToPermission('5')
+  const secondToken = record.session.pendingPermission.requestId
+  assert.notEqual(secondToken, firstToken, 'every request gets a fresh token')
+  adapter.respondToPermission(secondToken)
   assert.deepEqual(responses[1], [5, { outcome: { outcome: 'cancelled' } }], 'omitted option declines')
 
-  // A click carrying a stale request id never answers the current request.
+  // A click carrying a stale token never answers the current request.
   adapter.handleMessage({
     jsonrpc: '2.0',
     id: 6,
@@ -154,10 +160,10 @@ test('permission requests are surfaced, never silently approved', () => {
       options: [{ optionId: 'once', kind: 'allow_once', name: 'Allow once' }],
     },
   })
-  adapter.respondToPermission('4', 'once')
+  adapter.respondToPermission(secondToken, 'once')
   assert.equal(responses.length, 2, 'the stale click was ignored')
-  assert.equal(record.session.pendingPermission.requestId, '6')
-  adapter.respondToPermission('6')
+  assert.match(record.session.pendingPermission.requestId, /^perm-/)
+  adapter.respondToPermission(record.session.pendingPermission.requestId)
 })
 
 test('a permission request naming another session is rejected outright', () => {
@@ -221,7 +227,11 @@ test('a duplicate permission request declines the stale one', () => {
     [[4, { outcome: { outcome: 'cancelled' } }]],
     'the first request was declined when the second arrived',
   )
-  assert.equal(adapter.record.session.pendingPermission.requestId, '5')
+  assert.match(
+    adapter.record.session.pendingPermission.requestId,
+    /^perm-/,
+    'the surviving request keeps a fresh RocKIT token',
+  )
 })
 
 test('the bundled Codex launch opts into best-effort manual approval explicitly', () => {

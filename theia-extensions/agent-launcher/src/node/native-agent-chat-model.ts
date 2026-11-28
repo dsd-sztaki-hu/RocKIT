@@ -38,8 +38,10 @@ export interface Adapter {
   cancel(): Promise<boolean>
   dispose(): void
   /**
-   * Answers the session's pending permission request. The request id must
-   * match the pending request, so a stale click never answers a newer one.
+   * Answers the session's pending permission request. The requestId is the
+   * RocKIT-generated token of the card the user clicked; it must match the
+   * pending request's own token, so a stale click (reconnect, replaced
+   * request, chat switch) never answers a newer one.
    */
   respondToPermission?(requestId: string, optionId?: string): void
   /**

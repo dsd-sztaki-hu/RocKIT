@@ -17,6 +17,7 @@ import {
   appendMessage,
   formatRestoredConversationContext,
   hasRestorableConversation,
+  id,
   prettyJson,
   ROCKIT_AGENT_CONTEXT_PROMPT,
   SessionRecord,
@@ -209,6 +210,17 @@ export class AcpAgentAdapter implements Adapter {
    * setup and dispatch on a half-started connection.
    */
   protected startingPromise: Promise<void> | undefined
+  /** In-flight standard sign-in (the `authenticate` path). */
+  protected authenticatePromise: Promise<void> | undefined
+  /**
+   * Serializes connection setup, session setup, and the standard sign-in:
+   * at most one of them runs at a time, so an in-chat sign-in can never
+   * race a prompt's negotiation or session setup on the same connection,
+   * and a prompt never dispatches while a sign-in is pending. Sends and
+   * sign-ins queued behind the running operation wait for it; they do not
+   * interleave.
+   */
+  protected exclusiveChain: Promise<unknown> = Promise.resolve()
   /** In-flight negotiation without session setup (the sign-in path). */
   protected negotiationPromise: Promise<void> | undefined
   /** True once the current connection has a set-up session. */
@@ -231,9 +243,16 @@ export class AcpAgentAdapter implements Adapter {
   protected readonly toolMessages = new Map<string, NativeAgentMessage>()
   protected readonly toolStates = new Map<string, Record<string, unknown>>()
   protected pendingCancel: (() => void) | undefined
-  /** A permission request from the agent awaiting the user's answer. */
+  /**
+   * A permission request from the agent awaiting the user's answer. The
+   * wire id is kept separately (typed as the peer sent it) so the answer
+   * goes back on the same connection-local id, while the UI answers by the
+   * RocKIT-generated globally unique token — the two must never be
+   * conflated, because wire ids are only unique per connection.
+   */
   protected pendingPermission: {
     id: string | number
+    token: string
     options: NativeAgentPermissionOption[]
   } | undefined
   protected turnActive = false
@@ -372,8 +391,24 @@ export class AcpAgentAdapter implements Adapter {
    * tokens) are skipped, so no secret ever passes through RocKIT. The
    * bundled Codex adapter, for example, opens the ChatGPT sign-in page
    * itself, which works on a fresh installation without a standalone CLI.
+   *
+   * Serialized with startup: while a sign-in is pending, no prompt dispatch
+   * or session setup runs on this adapter (see `runExclusive`).
    */
   async authenticate(): Promise<void> {
+    this.assertOpen()
+    // Concurrent sign-ins share one run; the shared startup serialization
+    // (see `runExclusive`) keeps the sign-in from ever racing a prompt's
+    // negotiation or session setup.
+    if (!this.authenticatePromise) {
+      this.authenticatePromise = this.runExclusive(() => this.runAuthenticate()).finally(() => {
+        this.authenticatePromise = undefined
+      })
+    }
+    return this.authenticatePromise
+  }
+
+  protected async runAuthenticate(): Promise<void> {
     this.assertOpen()
     this.starting = true
     try {
@@ -458,7 +493,7 @@ export class AcpAgentAdapter implements Adapter {
    * keeps waiting until the user picks an option (or the turn stops or the
    * chat closes, which decline it).
    */
-  protected handlePermissionRequest(id: string | number, params: unknown): void {
+  protected handlePermissionRequest(wireId: string | number, params: unknown): void {
     const request = (params ?? {}) as {
       sessionId?: unknown
       title?: unknown
@@ -474,7 +509,7 @@ export class AcpAgentAdapter implements Adapter {
       // A request for another session must never be answered with this
       // session's user choice.
       this.rpc?.respondError(
-        id,
+        wireId,
         -32602,
         `Permission request arrived for a different session (expected ${this.record.providerSessionId}).`,
       )
@@ -495,9 +530,15 @@ export class AcpAgentAdapter implements Adapter {
       // the agent is never left hanging on it.
       this.rpc?.respond(this.pendingPermission.id, { outcome: { outcome: 'cancelled' } })
     }
-    this.pendingPermission = { id, options }
+    // The card is identified by a RocKIT-generated opaque token, never by
+    // the wire id: wire ids are connection-local (a fresh connection can
+    // reuse them), so answering by wire id would let a stale click answer a
+    // newer request that happens to carry the same id. The token is unique
+    // per request for the lifetime of the backend.
+    const token = id('perm')
+    this.pendingPermission = { id: wireId, token, options }
     this.record.session.pendingPermission = {
-      requestId: String(id),
+      requestId: token,
       ...this.permissionRequestContext(request),
       options,
     }
@@ -505,7 +546,7 @@ export class AcpAgentAdapter implements Adapter {
       this.record.session,
       'Permission requested',
       'Permission request',
-      { requestId: String(id), options },
+      { requestId: token, options },
     )
     this.publish()
   }
@@ -563,15 +604,16 @@ export class AcpAgentAdapter implements Adapter {
   }
 
   /**
-   * Answers the pending permission request. The request id of the card the
-   * user clicked must match the pending request: a stale click (an older
-   * request's card still on screen) is ignored instead of consuming the
-   * current request, even when both offer the same option ids. An omitted
+   * Answers the pending permission request. The token of the card the user
+   * clicked must match the pending request's own token: a stale click (an
+   * older card still on screen, a card from before a reconnect, or a card
+   * of another chat) is ignored instead of consuming the current request,
+   * even when the wire ids or option ids happen to match. An omitted
    * option declines it.
    */
   respondToPermission(requestId: string, optionId?: string): void {
     const pending = this.pendingPermission
-    if (!pending || String(pending.id) !== String(requestId)) {
+    if (!pending || pending.token !== requestId) {
       return
     }
     this.pendingPermission = undefined
@@ -597,7 +639,8 @@ export class AcpAgentAdapter implements Adapter {
   /**
    * Dismisses a permission request the agent cancelled itself
    * (`$/cancel_request`): the card disappears and no answer is sent, because
-   * the requester already withdrew the question.
+   * the requester already withdrew the question. The agent names its own
+   * wire request id here, so the match is on the wire id — not the UI token.
    */
   protected dismissCancelledPermissionRequest(requestId: unknown): void {
     const pending = this.pendingPermission
@@ -657,13 +700,28 @@ export class AcpAgentAdapter implements Adapter {
     }
     // Concurrent sends share one startup: a second send awaits the same
     // negotiation and session setup instead of racing a second connection or
-    // dispatching on a half-started one.
+    // dispatching on a half-started one. The startup also goes through the
+    // shared exclusivity chain, so it can never run in parallel with a
+    // pending sign-in.
     if (!this.startingPromise) {
-      this.startingPromise = this.start().finally(() => {
+      this.startingPromise = this.runExclusive(() => this.start()).finally(() => {
         this.startingPromise = undefined
       })
     }
     return this.startingPromise
+  }
+
+  /**
+   * Runs one connection-level operation at a time (see `exclusiveChain`):
+   * startup, session setup, and sign-in never overlap on this adapter.
+   */
+  protected runExclusive<T>(operation: () => Promise<T>): Promise<T> {
+    const run = this.exclusiveChain.then(operation)
+    this.exclusiveChain = run.then(
+      () => undefined,
+      () => undefined,
+    )
+    return run
   }
 
   protected async start(): Promise<void> {
@@ -1437,6 +1495,11 @@ export class AcpAgentAdapter implements Adapter {
   }
 
   protected releaseConnection(): void {
+    // A pending permission belongs to the connection being released: its
+    // wire id can never be answered on a fresh connection, so the card is
+    // dismissed and its token invalidated here (best effort — the peer may
+    // already be gone).
+    this.declinePendingPermission()
     const rpc = this.rpc
     this.rpc = undefined
     this.sessionReady = false

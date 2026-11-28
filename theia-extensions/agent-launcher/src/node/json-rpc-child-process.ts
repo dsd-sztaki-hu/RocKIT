@@ -50,31 +50,36 @@ let exitHookRegistered = false
  * gone. The close-time follow-up kill is an unref'd timer, which cannot run
  * once the backend exits — so a chat closed right before app shutdown would
  * leak exactly the helpers whose root already exited (they are reparented
- * once the root dies, so no later tree walk can find them either). The exit
- * hook sweeps this registry with identity-checked kills, closing that gap;
- * entries are pruned as soon as a sweep observes the process gone.
+ * once the root dies, so no later tree walk can find them either) and the
+ * root itself whenever it traps SIGTERM and survives the close-time group
+ * signal. Both the root and the captured descendants are therefore retained
+ * here by identity; the exit hook sweeps this registry with identity-checked
+ * kills, closing both gaps, and entries are pruned as soon as a sweep
+ * observes the process gone.
  */
-const trackedEscapedDescendants = new Set<OwnedProcessRef>()
+const retainedOwnedProcesses = new Set<OwnedProcessRef>()
 
-/** Starts retaining identity-checked detached descendants for the exit sweep. */
-function trackEscapedDescendants(refs: Iterable<OwnedProcessRef>): void {
+/** Starts retaining identity-checked owned processes for the exit sweep. */
+function retainOwnedProcesses(refs: Iterable<OwnedProcessRef | undefined>): void {
   for (const ref of refs) {
-    trackedEscapedDescendants.add(ref)
-  }
-}
-
-/** Removes registry entries whose process is verified gone. */
-function pruneGoneEscapedDescendants(): void {
-  for (const ref of [...trackedEscapedDescendants]) {
-    if (!isSameOwnedProcess(ref)) {
-      trackedEscapedDescendants.delete(ref)
+    if (ref !== undefined) {
+      retainedOwnedProcesses.add(ref)
     }
   }
 }
 
-/** Identity-checked kill of every still-tracked detached descendant. */
-function killTrackedEscapedDescendants(signal: NodeJS.Signals): void {
-  for (const ref of [...trackedEscapedDescendants]) {
+/** Removes registry entries whose process is verified gone. */
+function pruneGoneOwnedProcesses(): void {
+  for (const ref of [...retainedOwnedProcesses]) {
+    if (!isSameOwnedProcess(ref)) {
+      retainedOwnedProcesses.delete(ref)
+    }
+  }
+}
+
+/** Identity-checked kill of every still-retained owned process. */
+function killRetainedOwnedProcesses(signal: NodeJS.Signals): void {
+  for (const ref of [...retainedOwnedProcesses]) {
     killOwnedProcess(ref, signal)
   }
 }
@@ -86,11 +91,12 @@ export function killAllJsonRpcProcessesForExit(): void {
       rpc.killTreeSync()
     } catch {}
   }
-  // Also the detached descendants of chats closed before shutdown: their
+  // Also the owned processes of chats closed before shutdown: their
   // transport already left `liveProcesses`, and their root may have exited
-  // already, so only the retained identities can still reach them.
-  killTrackedEscapedDescendants('SIGKILL')
-  pruneGoneEscapedDescendants()
+  // already or trap SIGTERM, so only the retained identities can still
+  // reach them.
+  killRetainedOwnedProcesses('SIGKILL')
+  pruneGoneOwnedProcesses()
 }
 
 function registerExitHook(): void {
@@ -376,18 +382,25 @@ export class JsonRpcChildProcess extends EventEmitter {
    * while the root still lives and otherwise kills only descendants whose
    * captured start time still matches, so a reused pid is never signaled.
    *
+   * The root and the captured descendants are retained by identity in the
+   * exit-sweep registry until a sweep observes them gone: the follow-up is
+   * an unref'd timer that cannot run once the backend exits, so a root that
+   * traps SIGTERM (surviving the close-time signal) must stay reachable for
+   * the process-exit hook, which kills it by identity.
+   *
    * Platform limits (best effort by design):
    * - Linux: descendants are enumerated from `/proc` parent chains, so
    *   daemonized helpers are reached even in new process groups.
    * - macOS: `/proc` does not exist; only the process group is signaled. A
    *   helper that left the group and whose parent already exited cannot be
-   *   reached by RocKIT.
-   * - Windows: `taskkill /T` walks the process tree by parentage; a detached
-   *   process whose parent already exited is not reachable.
-   * - A descendant spawned after the SIGTERM snapshot, or one that ignores
-   *   SIGTERM after its parent exited, can survive this path; the retained
-   *   identities are re-killed by the process-exit sweep, and the
-   *   synchronous shutdown kill (`killTreeSync`) is the harder bound.
+   *   reached by RocKIT (no identity could be captured without /proc), but
+   *   the retained root is still killed by the exit sweep.
+   * - Windows: `taskkill /T` walks the process tree by parentage and forces
+   *   termination, so a trapping root cannot survive it; a detached process
+   *   whose parent already exited is not reachable.
+   * - A descendant spawned after the SIGTERM snapshot can survive this path;
+   *   the retained identities are re-killed by the process-exit sweep, and
+   *   the synchronous shutdown kill (`killTreeSync`) is the harder bound.
    * - A force-quit of the RocKIT backend itself (SIGKILL) runs no user-space
    *   cleanup at all, so owned agent processes outlive it — identical to any
    *   other child process.
@@ -416,15 +429,16 @@ export class JsonRpcChildProcess extends EventEmitter {
     if (pid) {
       // Snapshot identities while the tree is alive: the root, and every
       // descendant that daemonized out of the process group (which a group
-      // signal can never reach). The captured daemons are retained in the
-      // exit-sweep registry until verified gone, because this transport
-      // leaves `liveProcesses` here and the root may exit before the
-      // follow-up timer runs — after that, no tree walk can find them.
+      // signal can never reach). Both stay retained in the exit-sweep
+      // registry until observed gone: this transport leaves `liveProcesses`
+      // here, and the root may trap SIGTERM or exit before the follow-up
+      // timer runs — after that, no tree walk can find the daemons, and a
+      // root that traps SIGTERM survives the group signal.
       const rootRef = trackOwnedProcess(pid)
       const escapedRefs = collectDescendantPids(pid)
         .map((descendant) => trackOwnedProcess(descendant))
         .filter((ref) => ref !== undefined)
-      trackEscapedDescendants(escapedRefs)
+      retainOwnedProcesses([rootRef, ...escapedRefs])
       signalProcessTree(pid, 'SIGTERM')
       setTimeout(() => {
         // Bound the graceful close: re-reach the whole tree while the root
@@ -438,7 +452,7 @@ export class JsonRpcChildProcess extends EventEmitter {
         }
         // Retain only what is still verifiably alive; the exit sweep covers
         // a survivor (for example one that had not died yet when checked).
-        pruneGoneEscapedDescendants()
+        pruneGoneOwnedProcesses()
       }, 2000).unref()
       return
     }

@@ -617,3 +617,197 @@ test('a stored chat stays readable when its provider entry point is gone', async
     )
   })
 })
+
+test('permission answers route by the card-owning session and its token', async () => {
+  await withService(async (service) => {
+    const first = await service.startSession({ provider: 'codex', cwd: '/tmp/crate' })
+    const second = await service.startSession({ provider: 'codex', cwd: '/tmp/crate' })
+    const firstAdapter = fakeAdapter()
+    const secondAdapter = fakeAdapter()
+    service.sessions.get(first.id).adapter = firstAdapter
+    service.sessions.get(second.id).adapter = secondAdapter
+
+    // The UI callback carries the id of the session that owns the clicked
+    // card: the answer reaches exactly that session's adapter, never
+    // whichever session happens to be currently open.
+    const answered = await service.respondToPermission(first.id, 'perm-token-a', 'once')
+    assert.equal(answered.id, first.id)
+    assert.deepEqual(firstAdapter.permissionAnswers, [
+      { requestId: 'perm-token-a', optionId: 'once' },
+    ])
+    assert.deepEqual(secondAdapter.permissionAnswers, [], 'another chat was never touched')
+
+    // A card whose session was closed (a chat switch) is rejected outright
+    // instead of answering some other session's pending request.
+    await service.closeSession(second.id)
+    await assert.rejects(
+      service.respondToPermission(second.id, 'perm-token-b', 'once'),
+      /Unknown native agent session/,
+    )
+  })
+})
+
+test('sendMessage is rejected while a sign-in is pending and works afterwards', async () => {
+  await withService(async (service) => {
+    const session = await service.startSession({ provider: 'codex', cwd: '/tmp/crate' })
+    const adapter = fakeAdapter()
+    let resolveAuth
+    adapter.authenticate = () => new Promise((resolve) => { resolveAuth = resolve })
+    service.sessions.get(session.id).adapter = adapter
+    session.status = 'error'
+    session.lastError = 'Authentication required. Run `opencode auth login` first.'
+    const auth = service.authenticate(session.id)
+
+    // No Send while the sign-in is pending.
+    await assert.rejects(
+      service.sendMessage({ sessionId: session.id, text: 'too early' }),
+      /Sign-in is still in progress/,
+    )
+    assert.equal(
+      session.messages.filter((message) => message.role === 'user').length,
+      0,
+      'the rejected send left no user message behind',
+    )
+
+    resolveAuth()
+    const authed = await auth
+    assert.equal(authed.status, 'ready', 'the sign-in resolved the credentials error')
+    assert.equal(authed.lastError, undefined)
+
+    // After the sign-in, the prompt goes through.
+    const sent = await service.sendMessage({ sessionId: session.id, text: 'hello' })
+    assert.deepEqual(adapter.sentTexts, ['hello'])
+    assert.equal(
+      sent.messages.some((message) => message.role === 'user' && message.text === 'hello'),
+      true,
+    )
+  })
+})
+
+test('a sign-in completion never clobbers a newer failure or a busy session', async () => {
+  await withService(async (service) => {
+    const session = await service.startSession({ provider: 'codex', cwd: '/tmp/crate' })
+    const adapter = fakeAdapter()
+    let resolveAuth
+    adapter.authenticate = () => new Promise((resolve) => { resolveAuth = resolve })
+    service.sessions.get(session.id).adapter = adapter
+    session.status = 'error'
+    session.lastError = 'Authentication required.'
+    const auth = service.authenticate(session.id)
+
+    // A newer failure replaces the sign-in error while it is pending: the
+    // stale completion must not resolve it.
+    session.lastError = 'The agent exited unexpectedly.'
+    resolveAuth()
+    const result = await auth
+    assert.equal(result.status, 'error', 'the newer failure is kept')
+    assert.equal(result.lastError, 'The agent exited unexpectedly.')
+
+    // A sign-in completing while a later send owns the session (the error
+    // state is still current but the adapter is busy) stays unresolved.
+    const busy = fakeAdapter()
+    let resolveBusyAuth
+    busy.authenticate = () => new Promise((resolve) => { resolveBusyAuth = resolve })
+    busy.isBusy = () => true
+    service.sessions.get(session.id).adapter = busy
+    session.status = 'error'
+    session.lastError = 'Authentication required.'
+    const busyAuth = service.authenticate(session.id)
+    resolveBusyAuth()
+    const busyResult = await busyAuth
+    assert.equal(busyResult.status, 'error', 'the busy session is not marked ready')
+    assert.equal(busyResult.lastError, 'Authentication required.')
+  })
+})
+
+test('a read-only chat keeps its stored history entry real across reopens and guarded sends', async () => {
+  await withService(async (service) => {
+    const stored = {
+      id: 'session-claude-readonly-history',
+      provider: 'claude',
+      cwd: '/tmp/crate',
+      title: 'Old Claude chat',
+      preview: 'old answer',
+      createdAt: '2026-01-01T00:00:00.000Z',
+      updatedAt: '2026-01-01T00:00:01.000Z',
+      messageCount: 2,
+      messages: [
+        { id: 'm1', role: 'user', text: 'old question', createdAt: '2026-01-01T00:00:00.000Z' },
+        { id: 'm2', role: 'assistant', text: 'old answer', createdAt: '2026-01-01T00:00:01.000Z' },
+      ],
+    }
+    fs.mkdirSync(service.sessionsRoot, { recursive: true })
+    fs.writeFileSync(
+      path.join(service.sessionsRoot, `${stored.id}.json`),
+      JSON.stringify(stored),
+    )
+    fs.writeFileSync(
+      path.join(service.historyRoot, 'sessions-index.json'),
+      JSON.stringify([stored]),
+    )
+    const readStored = () =>
+      JSON.parse(fs.readFileSync(path.join(service.sessionsRoot, `${stored.id}.json`), 'utf8'))
+
+    const previousPath = process.env.PATH
+    process.env.PATH = '/usr/bin'
+    try {
+      // Reopening twice supplies the real history each time: the read-only
+      // note is live-only, so the stored transcript never accumulates notes
+      // and the history entry keeps the real title, preview, and count.
+      for (let reopen = 0; reopen < 2; reopen += 1) {
+        const resumed = await service.startSession({
+          provider: 'claude',
+          cwd: '/tmp/crate',
+          resumeSessionId: stored.id,
+        })
+        assert.equal(resumed.readOnly, true, 'the reopened chat is marked read-only')
+        assert.equal(resumed.messages.length, 3, 'the real transcript plus one read-only note')
+        const record = service.sessions.get(resumed.id)
+        assert.equal(record.adapter, undefined, 'no adapter is started for a read-only chat')
+        await service.closeSession(resumed.id)
+      }
+      const onDisk = readStored()
+      assert.equal(onDisk.messages.length, 2, 'the stored transcript stays the real conversation')
+      assert.equal(onDisk.title, 'Old Claude chat')
+      assert.equal(onDisk.preview, 'old answer')
+      assert.equal(onDisk.messageCount, 2)
+
+      // The history listing still supplies the real entry, and it is not
+      // presented as a send-capable chat (readOnly travels with the session).
+      const listed = await service.listChatSessions({ cwd: '/tmp/crate', provider: 'claude' })
+      assert.equal(listed.length, 1)
+      assert.equal(listed[0].preview, 'old answer')
+      assert.equal(listed[0].messageCount, 2)
+
+      // A guarded send is visible in the live chat only: it is rejected
+      // before persistence, so the stored transcript never records prompts
+      // no agent ever saw.
+      const resumed = await service.startSession({
+        provider: 'claude',
+        cwd: '/tmp/crate',
+        resumeSessionId: stored.id,
+      })
+      const afterSend = await service.sendMessage({ sessionId: resumed.id, text: 'hello' })
+      assert.equal(afterSend.status, 'error')
+      assert.equal(afterSend.readOnly, true)
+      assert.match(afterSend.lastError, /Claude is not available for embedded chat/)
+      assert.equal(afterSend.messages.length, 5, 'the live transcript shows the attempt')
+      assert.equal(readStored().messages.length, 2, 'the stored transcript never saw the send')
+
+      // Renaming keeps working for a read-only chat without rewriting its
+      // transcript from the live session.
+      const renamed = await service.renameChatSession(resumed.id, 'Renamed Claude chat')
+      assert.equal(renamed.title, 'Renamed Claude chat')
+      assert.equal(readStored().title, 'Renamed Claude chat')
+      assert.equal(readStored().messages.length, 2)
+
+      // The initial entrypoint for NEW chats keeps the installed-only gate.
+      await assert.rejects(
+        service.startSession({ provider: 'claude', cwd: '/tmp/crate' }),
+        /Claude is not available for embedded chat\./,
+      )
+    } finally {
+      process.env.PATH = previousPath
+    }
+  })
+})

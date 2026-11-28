@@ -3,6 +3,7 @@ const fs = require('node:fs')
 const os = require('node:os')
 const path = require('node:path')
 const test = require('node:test')
+const { spawn } = require('node:child_process')
 const { AcpAgentAdapter } = require('../lib/node/acp-agent-adapter')
 const {
   JsonRpcChildProcess,
@@ -815,5 +816,43 @@ test('closing a chat and quitting immediately still kills the daemonized helper'
       adapter.dispose()
       killAllJsonRpcProcessesForExit()
     }
+  })
+})
+
+test('a root that traps SIGTERM is killed by the real exit hook after close-and-quit', async () => {
+  await withTempLog(async (logPath, cwd) => {
+    // A standalone "backend" process drives a real mock agent whose ROOT
+    // and detached helper BOTH trap SIGTERM, closes the chat, and exits
+    // immediately — before the unref'd 2s follow-up kill could ever run.
+    // The transport's real `process.on('exit')` hook must kill both through
+    // the retained identities; this test observes it from outside, through
+    // the actual exit path rather than a direct sweep call.
+    const runner = spawn(
+      process.execPath,
+      [path.join(__dirname, 'fixtures', 'exit-hook-runner.js'), logPath, cwd],
+      { stdio: 'ignore' },
+    )
+    const runnerExited = new Promise((resolve) => runner.on('exit', (code) => resolve(code)))
+    const code = await Promise.race([runnerExited, sleep(20000).then(() => null)])
+    assert.notEqual(code, null, 'the backend runner exited on its own')
+
+    const entries = readLog(logPath)
+    const daemon = entries.find((entry) => entry.daemon && entry.ready)
+    const mock = entries.find((entry) => !entry.daemon && entry.message)
+    assert.ok(daemon, 'the detached helper reported readiness')
+    assert.ok(mock, 'the mock logged its pid')
+    // Both processes trap SIGTERM and survive the graceful close (and the
+    // helper's root, the mock, also never exits on the closed stdin pipe),
+    // so only the exit hook's identity-checked kills can have ended them.
+    await waitFor(
+      () => !isOwnedMarkerAlive(daemon.pid, daemon.marker),
+      'detached helper killed by the real exit hook',
+      5000,
+    )
+    await waitFor(
+      () => !isOwnedMarkerAlive(mock.pid, 'daemonize-root-term'),
+      'trapping root killed by the real exit hook',
+      5000,
+    )
   })
 })
