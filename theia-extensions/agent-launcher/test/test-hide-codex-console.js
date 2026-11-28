@@ -98,6 +98,96 @@ function readMarker(markerFile) {
   return fs.readFileSync(markerFile, 'utf8').trim().split('\n')
 }
 
+// Verbatim patch shapes of the previous script version (80606bd0^): its
+// packaged call sat AFTER the alias lookup and its helper carried an
+// older candidate list. Mirrored exactly, like pristineWrapper() above,
+// so the upgrade tests exercise the bytes real installs patched by that
+// version carry; when the script's upgrade handling changes, this mirror
+// must be updated together with it.
+const legacyAnchor = 'function findCodexExecutable() {'
+const legacyOriginalSpawn =
+  'const child = spawn(binaryPath, process.argv.slice(2), {\n  stdio: "inherit",\n  env,\n});'
+const legacyPatchedSpawn =
+  'const child = spawn(binaryPath, process.argv.slice(2), {\n  stdio: "inherit",\n  env,\n  windowsHide: true,\n});'
+const legacyOriginalLookup = `  const codexExecutable = path.join(
+    vendorRoot,
+    targetTriple,
+    "bin",
+    process.platform === "win32" ? "codex.exe" : "codex",
+  );
+  if (existsSync(codexExecutable)) {
+    return codexExecutable;
+  }
+`
+const legacyLookupCall = `
+  const packagedCodexExecutable = findPackagedCodexExecutable();
+  if (packagedCodexExecutable) {
+    return packagedCodexExecutable;
+  }
+`
+const legacyHelper = `// RocKIT packaging fallback: electron-builder re-homes the platform package
+// (its real npm name is "@openai/codex") under the CLI package, so the
+// "@openai/codex-<platform>" alias no longer resolves inside app.asar. The
+// whole @openai/codex* tree is unpacked, so before giving up check the
+// exact physical app.asar.unpacked locations relative to this file.
+function findPackagedCodexExecutable() {
+  const packageRoot = path.join(__dirname, "..");
+  const archiveSegments = [
+    path.sep + "app.asar" + path.sep,
+    path.sep + "app.asar.unpacked" + path.sep,
+  ];
+  for (const archiveSegment of archiveSegments) {
+    const archiveIndex = packageRoot.lastIndexOf(archiveSegment);
+    if (archiveIndex === -1) {
+      continue;
+    }
+    const physicalRoot =
+      packageRoot.slice(0, archiveIndex) +
+      path.sep +
+      "app.asar.unpacked" +
+      packageRoot.slice(archiveIndex + archiveSegment.length - path.sep.length);
+    const binaryName = process.platform === "win32" ? "codex.exe" : "codex";
+    const candidates = [
+      path.join(
+        physicalRoot,
+        "node_modules",
+        "@openai",
+        "codex",
+        "vendor",
+        targetTriple,
+        "bin",
+        binaryName,
+      ),
+      path.join(
+        physicalRoot,
+        "..",
+        "..",
+        "@openai",
+        platformPackage,
+        "vendor",
+        targetTriple,
+        "bin",
+        binaryName,
+      ),
+    ];
+    for (const candidate of candidates) {
+      if (existsSync(candidate)) {
+        return candidate;
+      }
+    }
+    return null;
+  }
+  return null;
+}`
+
+/** Applies the 80606bd0^ patch set exactly as that script did. */
+function legacyApplyPatches(source) {
+  return source
+    .replace(legacyOriginalSpawn, legacyPatchedSpawn)
+    .replace(legacyOriginalLookup, `${legacyOriginalLookup}${legacyLookupCall}`)
+    .replace(legacyAnchor, `${legacyHelper}\n\n${legacyAnchor}`)
+}
+
 test('the patch script applies both patches and stays idempotent', () => {
   const { source } = pristineWrapper()
   const patched = applyPatches(source)
@@ -125,6 +215,50 @@ test('the patch script refuses drifted upstream code without writing', () => {
   assert.throws(() => applyPatches(drifted), /executable lookup changed/)
   const driftedSpawn = source.replace('stdio: "inherit",', 'stdio: "pipe",')
   assert.throws(() => applyPatches(driftedSpawn), /spawn code changed/)
+})
+
+test('the patch script upgrades wrappers patched by the previous version', () => {
+  const { source } = pristineWrapper()
+  const legacyPatched = legacyApplyPatches(source)
+  // The reconstruction really is the old format: one helper above the
+  // lookup, its packaged call after the alias lookup, spawn patched.
+  assert.equal(
+    legacyPatched.split('function findPackagedCodexExecutable() {').length - 1,
+    1,
+  )
+  assert.ok(
+    legacyPatched.indexOf('const packagedCodexExecutable') >
+      legacyPatched.indexOf('let vendorRoot;'),
+    'legacy packaged call must sit after the alias lookup',
+  )
+  // Upgrading must yield exactly what a fresh install gets. In
+  // particular never a second top-level findPackagedCodexExecutable
+  // declaration — the wrapper is an ES module, where that is a
+  // SyntaxError — nor a leftover legacy call site.
+  const upgraded = applyPatches(legacyPatched)
+  assert.equal(upgraded, applyPatches(source))
+  assert.equal(
+    upgraded.split('function findPackagedCodexExecutable() {').length - 1,
+    1,
+    'upgrade must not leave a second helper declaration',
+  )
+  assert.equal(
+    upgraded.split('const packagedCodexExecutable = findPackagedCodexExecutable();')
+      .length - 1,
+    1,
+    'upgrade must not leave a second packaged call',
+  )
+  assert.ok(
+    upgraded.indexOf('const packagedCodexExecutable') <
+      upgraded.indexOf('let vendorRoot;'),
+    'upgraded packaged lookup must run before the alias lookup',
+  )
+  assert.ok(
+    !upgraded.includes('@openai",\n        platformPackage,'),
+    'old helper text must be gone',
+  )
+  // Rerunning on the upgraded wrapper must change nothing.
+  assert.equal(applyPatches(upgraded), upgraded, 'second application must change nothing')
 })
 
 test(
@@ -333,6 +467,130 @@ test(
       const again = spawnSync(process.execPath, [patchScript, root], { encoding: 'utf8' })
       assert.equal(again.status, 0, `stderr: ${again.stderr}`)
       assert.equal(fs.readFileSync(wrapperPath, 'utf8'), patched)
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true })
+    }
+  },
+)
+
+test(
+  'the CLI upgrades a standalone install patched by the previous version',
+  { skip: !TARGET_TRIPLE && 'unsupported platform' },
+  () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'rockit-hide-codex-'))
+    try {
+      const { source } = pristineWrapper()
+      // A minimal install the script can resolve the adapter from,
+      // carrying a wrapper the previous script version already patched.
+      const adapterDist = path.join(
+        root,
+        'node_modules',
+        '@agentclientprotocol',
+        'codex-acp',
+        'dist',
+      )
+      fs.mkdirSync(adapterDist, { recursive: true })
+      fs.writeFileSync(path.join(adapterDist, 'index.js'), '')
+      const wrapperPath = stageWrapper(
+        path.join(root, 'node_modules', '@openai', 'codex'),
+        legacyApplyPatches(source),
+      )
+      const cli = spawnSync(process.execPath, [patchScript, root], { encoding: 'utf8' })
+      assert.equal(cli.status, 0, `stderr: ${cli.stderr}`)
+      // The upgraded install must match a fresh patch byte for byte.
+      const upgraded = fs.readFileSync(wrapperPath, 'utf8')
+      assert.equal(upgraded, applyPatches(source))
+      // A second run must leave the upgraded install byte-identical.
+      const again = spawnSync(process.execPath, [patchScript, root], { encoding: 'utf8' })
+      assert.equal(again.status, 0, `stderr: ${again.stderr}`)
+      assert.equal(fs.readFileSync(wrapperPath, 'utf8'), upgraded)
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true })
+    }
+  },
+)
+
+test(
+  'upgraded wrapper stays valid ESM and launches the physical unpacked binary',
+  { skip: !TARGET_TRIPLE && 'unsupported platform' },
+  () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'rockit-hide-codex-'))
+    try {
+      const { source } = pristineWrapper()
+      const upgraded = applyPatches(legacyApplyPatches(source))
+      // The packaged layout from the alias-preference test: the alias
+      // resolves to a virtual app.asar binary, while electron-builder
+      // unpacked the real one next to the archive.
+      const resources = path.join(root, 'resources')
+      const asarModules = path.join(resources, 'app.asar', 'node_modules')
+      const wrapperPath = stageWrapper(
+        path.join(asarModules, '@openai', 'codex'),
+        upgraded,
+      )
+      const aliasPackage = path.join(asarModules, PLATFORM_PACKAGE)
+      fs.mkdirSync(aliasPackage, { recursive: true })
+      fs.writeFileSync(
+        path.join(aliasPackage, 'package.json'),
+        '{"name":"@openai/codex","type":"module"}',
+      )
+      const binaryName = process.platform === 'win32' ? 'codex.exe' : 'codex'
+      const virtualBinary = path.join(
+        aliasPackage,
+        'vendor',
+        TARGET_TRIPLE,
+        'bin',
+        binaryName,
+      )
+      const physicalBinary = path.join(
+        resources,
+        'app.asar.unpacked',
+        'node_modules',
+        PLATFORM_PACKAGE,
+        'vendor',
+        TARGET_TRIPLE,
+        'bin',
+        binaryName,
+      )
+      const virtualProbe = path.join(root, 'virtual-probe.cjs')
+      const physicalProbe = path.join(root, 'physical-probe.cjs')
+      const virtualMarker = stageFakeBinary(virtualBinary, virtualProbe)
+      const physicalMarker = stageFakeBinary(physicalBinary, physicalProbe)
+      const result = spawnSync(process.execPath, [wrapperPath, physicalProbe, 'probe'], {
+        encoding: 'utf8',
+        timeout: 30000,
+      })
+      assert.equal(result.status, 0, `stderr: ${result.stderr}`)
+      assert.deepEqual(readMarker(physicalMarker), [
+        physicalBinary,
+        physicalProbe,
+        'probe',
+      ])
+      assert.ok(!fs.existsSync(virtualMarker), 'virtual binary must not run')
+      // The upgraded wrapper must still parse as the ES module it is:
+      // node --check honors the staged package.json ("type": "module")
+      // and rejects duplicate top-level declarations there.
+      const check = spawnSync(process.execPath, ['--check', wrapperPath], {
+        encoding: 'utf8',
+      })
+      assert.equal(check.status, 0, `stderr: ${check.stderr}`)
+      // Canary for that check: the failure mode this regression test
+      // guards against — the legacy helper surviving an upgrade next to
+      // the new one — is a SyntaxError under the very same ESM check.
+      const duplicateWrapperPath = stageWrapper(
+        path.join(root, 'duplicate', 'node_modules', '@openai', 'codex'),
+        upgraded.replace(
+          'function findCodexExecutable() {',
+          `${legacyHelper}\n\nfunction findCodexExecutable() {`,
+        ),
+      )
+      const rejected = spawnSync(process.execPath, ['--check', duplicateWrapperPath], {
+        encoding: 'utf8',
+      })
+      assert.notEqual(rejected.status, 0)
+      assert.match(
+        rejected.stderr,
+        /Identifier 'findPackagedCodexExecutable' has already been declared/,
+      )
     } finally {
       fs.rmSync(root, { recursive: true, force: true })
     }

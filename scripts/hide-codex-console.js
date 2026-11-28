@@ -108,10 +108,86 @@ function findPackagedCodexExecutable() {
   return null;
 }`
 
+// Upgrade path: the previous version of this script (80606bd0^) inserted
+// the same helper name above findCodexExecutable but with an older body,
+// and placed its packaged call AFTER the alias lookup. Re-patching such a
+// wrapper without reverting those insertions first would leave two
+// top-level findPackagedCodexExecutable declarations — a SyntaxError in
+// the wrapper's ES module — plus a duplicate const inside
+// findCodexExecutable. Both legacy insertions are therefore stripped
+// before the patches below run; each strip is an exact no-op on pristine
+// and current-format sources, so clean installs and idempotency are
+// unaffected. Kept verbatim from the old script so real-world installs
+// patched by it are recognized byte-exactly.
+const legacyPackagedLookupHelper = `// RocKIT packaging fallback: electron-builder re-homes the platform package
+// (its real npm name is "@openai/codex") under the CLI package, so the
+// "@openai/codex-<platform>" alias no longer resolves inside app.asar. The
+// whole @openai/codex* tree is unpacked, so before giving up check the
+// exact physical app.asar.unpacked locations relative to this file.
+function findPackagedCodexExecutable() {
+  const packageRoot = path.join(__dirname, "..");
+  const archiveSegments = [
+    path.sep + "app.asar" + path.sep,
+    path.sep + "app.asar.unpacked" + path.sep,
+  ];
+  for (const archiveSegment of archiveSegments) {
+    const archiveIndex = packageRoot.lastIndexOf(archiveSegment);
+    if (archiveIndex === -1) {
+      continue;
+    }
+    const physicalRoot =
+      packageRoot.slice(0, archiveIndex) +
+      path.sep +
+      "app.asar.unpacked" +
+      packageRoot.slice(archiveIndex + archiveSegment.length - path.sep.length);
+    const binaryName = process.platform === "win32" ? "codex.exe" : "codex";
+    const candidates = [
+      path.join(
+        physicalRoot,
+        "node_modules",
+        "@openai",
+        "codex",
+        "vendor",
+        targetTriple,
+        "bin",
+        binaryName,
+      ),
+      path.join(
+        physicalRoot,
+        "..",
+        "..",
+        "@openai",
+        platformPackage,
+        "vendor",
+        targetTriple,
+        "bin",
+        binaryName,
+      ),
+    ];
+    for (const candidate of candidates) {
+      if (existsSync(candidate)) {
+        return candidate;
+      }
+    }
+    return null;
+  }
+  return null;
+}`
+
+// The call block the previous version appended after the alias lookup.
+const legacyLookupCall = `
+  const packagedCodexExecutable = findPackagedCodexExecutable();
+  if (packagedCodexExecutable) {
+    return packagedCodexExecutable;
+  }
+`
+
 /**
  * Applies both patches to the pinned Codex wrapper source. Pure string
  * transformation: returns the input unchanged when every patch is already
- * present, and throws when the pinned upstream code drifted.
+ * present, upgrades wrappers patched by the previous version of this
+ * script by first reverting its legacy insertions, and throws when the
+ * pinned upstream code drifted.
  */
 function applyPatches(source) {
   let patched = source
@@ -121,6 +197,11 @@ function applyPatches(source) {
     }
     patched = patched.replace(originalSpawn, patchedSpawn)
   }
+  // Revert the previous version's insertions before patching, so its
+  // legacy helper and call site cannot collide with the new ones.
+  patched = patched
+    .replace(`${legacyPackagedLookupHelper}\n\n${lookupAnchor}`, lookupAnchor)
+    .replace(`${originalLookup}${legacyLookupCall}`, originalLookup)
   if (!patched.includes(patchedLookup)) {
     if (!patched.includes(originalLookup) || !patched.includes(lookupAnchor)) {
       throw new Error(
