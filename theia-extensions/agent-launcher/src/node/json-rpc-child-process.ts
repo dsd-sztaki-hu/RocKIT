@@ -90,8 +90,23 @@ function retainOwnedProcess(ref: OwnedProcessRef): RetainedOwnedProcess | undefi
     // {@link killOwnedProcessGroupSync}).
     return undefined
   }
+  // One entry per live identity: the periodic watch, the pre-close
+  // capture, and dispose's fresh walk can all observe the same helper,
+  // and duplicate entries would inflate the retained count (and the exit
+  // sweep's work) without adding reach. The same pid with a DIFFERENT
+  // start time is a different process instance and keeps its own entry
+  // until a prune verifies it gone.
+  for (const entry of retainedOwnedProcesses) {
+    if (!entry.released && entry.ref.pid === ref.pid && entry.ref.startTime === ref.startTime) {
+      return entry
+    }
+  }
   const entry = { ref, released: false }
   retainedOwnedProcesses.add(entry)
+  // Every retained identity keeps the lazy prune sweep alive, so its death
+  // is observed and the entry removed even when no transport lifecycle
+  // event fires afterwards.
+  ensureRetainedPruneSweep()
   return entry
 }
 
@@ -303,6 +318,73 @@ const SYNC_GROUP_KILL_GRACE_MS = 250
 /** Liveness check interval inside that grace period. */
 const SYNC_GROUP_KILL_STEP_MS = 10
 
+/**
+ * How often a live transport re-captures its owned descendants by /proc
+ * parentage (see {@link JsonRpcChildProcess.captureOwnedDescendants}). A
+ * helper the agent daemonizes during a turn — and whose root then crashes
+ * unannounced — can only be reached after the crash through an identity
+ * captured while the root was still walkable, so the capture cannot wait
+ * for a protocol close that a crash never performs.
+ */
+const DESCENDANT_WATCH_INTERVAL_MS = 500
+
+/**
+ * How long after a root's exit (or a dead-root dispose) the delayed prune
+ * of verified-gone retained identities waits: bounded to cover the close
+ * follow-up window, unref'd so it never holds the event loop open.
+ */
+const RETAINED_PRUNE_DELAY_MS = 2000
+
+/**
+ * How often the lazy prune sweep re-checks the retained-identity registry
+ * while it is non-empty. The sweep removes entries whose process is
+ * verified gone; a live daemon keeps its identity so the exit sweep can
+ * still reach it. It clears itself once the registry is empty, so an idle
+ * backend runs no timers at all.
+ */
+const RETAINED_PRUNE_SWEEP_INTERVAL_MS = 2000
+
+let retainedPruneSweepTimer: NodeJS.Timeout | undefined
+
+/**
+ * Ensures the lazy prune sweep runs while retained identities exist. A
+ * one-shot prune races the kernel: a helper killed by the close follow-up
+ * is not reaped the instant the signal is sent, so a prune that runs only
+ * at fixed moments can keep missing a freshly killed entry — and repeated
+ * closes would grow the registry without bound. The sweep re-checks until
+ * the registry is empty, so every dead identity is removed within one
+ * interval of its death, and no live entry is ever removed (only
+ * verified-gone ones are, by start-time identity).
+ */
+function ensureRetainedPruneSweep(): void {
+  if (retainedPruneSweepTimer !== undefined || typeof setInterval !== 'function') {
+    return
+  }
+  retainedPruneSweepTimer = setInterval(() => {
+    if (retainedOwnedProcesses.size === 0) {
+      clearInterval(retainedPruneSweepTimer)
+      retainedPruneSweepTimer = undefined
+      return
+    }
+    pruneGoneOwnedProcesses()
+  }, RETAINED_PRUNE_SWEEP_INTERVAL_MS)
+  if (typeof retainedPruneSweepTimer.unref === 'function') {
+    retainedPruneSweepTimer.unref()
+  }
+}
+
+/**
+ * Schedules one unref'd delayed prune of the retained-identity registry:
+ * an early pass right after the close follow-up window, with the lazy
+ * sweep (see {@link ensureRetainedPruneSweep}) as the eventual bound.
+ */
+function scheduleRetainedPrune(): void {
+  const timer = setTimeout(() => pruneGoneOwnedProcesses(), RETAINED_PRUNE_DELAY_MS)
+  if (typeof timer.unref === 'function') {
+    timer.unref()
+  }
+}
+
 /** A truly synchronous sleep, usable from process `exit` handlers. */
 function sleepSync(ms: number): void {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)
@@ -471,6 +553,18 @@ export class JsonRpcChildProcess extends EventEmitter {
    * identity, never through a possibly recycled pid.
    */
   protected capturedDescendantEntries: RetainedOwnedProcess[] = []
+  /**
+   * Periodic re-capture of the owned descendants while the root is alive
+   * (see {@link captureOwnedDescendants}). A helper daemonized during a
+   * turn whose root then crashes unannounced is reparented by the crash:
+   * no later /proc walk can find it, so the periodic capture — by
+   * parentage, from this transport's own root, into start-time-verified
+   * identities — is the only way its identity is ever recorded for the
+   * close/shutdown/exit-sweep kills. Unref'd and cleared on dispose and on
+   * the child exit event, so it never outlives the transport or holds the
+   * event loop open.
+   */
+  protected descendantWatchTimer: NodeJS.Timeout | undefined
   protected pending = new Map<
     string | number,
     { resolve: (value: unknown) => void; reject: (reason: Error) => void }
@@ -491,6 +585,7 @@ export class JsonRpcChildProcess extends EventEmitter {
       windowsHide: true,
     })
     liveProcesses.add(this)
+    this.startDescendantWatch()
     this.child.stdout.on('data', (chunk: Buffer) => this.handleStdout(chunk))
     this.child.stderr.on('data', (chunk: Buffer) => this.emit('stderr', chunk.toString()))
     // Writes after an agent's death surface here; they must not crash the
@@ -502,6 +597,7 @@ export class JsonRpcChildProcess extends EventEmitter {
       // event fires the pid can be recycled, so the retained root entry is
       // released and no signal path may reach the pid or its group again.
       this.childExited = true
+      this.stopDescendantWatch()
       releaseOwnedProcess(this.retainedRootEntry)
       this.retainedRootEntry = undefined
       liveProcesses.delete(this)
@@ -511,7 +607,47 @@ export class JsonRpcChildProcess extends EventEmitter {
       }
       this.pending.clear()
       this.emit('exit', { code, signal })
+      if (this.capturedDescendantEntries.length > 0) {
+        // The root is gone but captured helpers may outlive it: prune the
+        // identities that already died (a helper that exits with its root)
+        // now, and once more after the close follow-up window, so repeated
+        // self-exiting closes do not grow the retained registry. Live
+        // helpers keep their identities for the exit sweep.
+        pruneGoneOwnedProcesses()
+        scheduleRetainedPrune()
+      }
     })
+  }
+
+  /**
+   * Starts the periodic owned-descendant re-capture (see
+   * {@link descendantWatchTimer}). The walk is by parentage from this
+   * transport's own root pid only, so a pid RocKIT never spawned can never
+   * be captured or signaled, and only start-time-verifiable identities are
+   * retained — a reused pid is skipped even before the child exit event
+   * fires.
+   */
+  protected startDescendantWatch(): void {
+    if (typeof setInterval !== 'function') {
+      return
+    }
+    this.descendantWatchTimer = setInterval(() => {
+      if (this.disposed || this.childExited) {
+        this.stopDescendantWatch()
+        return
+      }
+      this.captureOwnedDescendants()
+    }, DESCENDANT_WATCH_INTERVAL_MS)
+    if (typeof this.descendantWatchTimer.unref === 'function') {
+      this.descendantWatchTimer.unref()
+    }
+  }
+
+  protected stopDescendantWatch(): void {
+    if (this.descendantWatchTimer !== undefined) {
+      clearInterval(this.descendantWatchTimer)
+      this.descendantWatchTimer = undefined
+    }
   }
 
   request(method: string, params?: unknown, options?: JsonRpcRequestOptions): Promise<unknown> {
@@ -591,6 +727,19 @@ export class JsonRpcChildProcess extends EventEmitter {
    * - Windows: `taskkill /T` walks the process tree by parentage and forces
    *   termination, so a trapping root cannot survive it; a detached process
    *   whose parent already exited is not reachable.
+   * - A descendant that daemonized out of the process group is captured by
+   *   identity while the root is alive: before a protocol close (the
+   *   session/close handshake) and by the periodic descendant watch (every
+   *   {@link DESCENDANT_WATCH_INTERVAL_MS} while the root lives), so a
+   *   helper spawned during a turn whose root then crashes is still killed
+   *   at the crash handling, close, or shutdown — by identity, never by a
+   *   recycled pid. Exact remaining limit: a descendant that first appears
+   *   in the window between the last watch tick before an unannounced root
+   *   crash and the crash itself, observed by no later tick, cannot be
+   *   reached afterwards — the crash reparents it (no /proc walk can find
+   *   it), its pid was never identity-captured, and no other scan could
+   *   distinguish it from unrelated processes without risking them. The
+   *   watch bounds that unobserved window to the interval above.
    * - A descendant spawned after the Linux SIGTERM snapshot can survive the
    *   follow-up; the retained identities are re-killed by the exit sweep,
    *   and the synchronous shutdown kill (`killTreeSync`) is the harder
@@ -609,6 +758,7 @@ export class JsonRpcChildProcess extends EventEmitter {
       return
     }
     this.disposed = true
+    this.stopDescendantWatch()
     const error = new Error('JSON-RPC process disposed')
     for (const request of this.pending.values()) {
       request.reject(error)
@@ -678,8 +828,14 @@ export class JsonRpcChildProcess extends EventEmitter {
     // is signaled by pid anymore. The descendants captured before the
     // protocol close that let the root exit are different: their identity
     // was verified while the root was still alive, so they are still
-    // reachable — and killed — safely by that identity.
+    // reachable — and killed — safely by that identity. Dead identities
+    // are pruned (now and once more after the follow-up window) so
+    // repeated self-exiting closes do not grow the retained registry.
     this.killCapturedDescendants('SIGKILL')
+    if (this.capturedDescendantEntries.length > 0) {
+      pruneGoneOwnedProcesses()
+      scheduleRetainedPrune()
+    }
   }
 
   /**
@@ -696,6 +852,7 @@ export class JsonRpcChildProcess extends EventEmitter {
    */
   killTreeSync(): void {
     this.disposed = true
+    this.stopDescendantWatch()
     const error = new Error('JSON-RPC process disposed')
     for (const request of this.pending.values()) {
       request.reject(error)
@@ -740,13 +897,20 @@ export class JsonRpcChildProcess extends EventEmitter {
   /**
    * Captures the owned descendants by identity, ahead of a protocol close
    * that may let the root process exit on its own (see
-   * {@link capturedDescendantEntries}). The capture walks /proc while the
-   * root is still alive, so a helper the root daemonized into its own
-   * process group is found by parentage exactly once — after the root
-   * exits on the close, no walk could reach it anymore. Only verifiable
-   * (start-time) identities are captured, matching the retained-registry
-   * rule; on platforms without /proc nothing is captured and the close
-   * keeps its documented platform limits.
+   * {@link capturedDescendantEntries}), and — through the periodic
+   * descendant watch — during the connection's whole lifetime. The capture
+   * walks /proc while the root is still alive, so a helper the root
+   * daemonized into its own process group is found by parentage exactly
+   * once — after the root exits on the close (or crashes mid-turn), no walk
+   * could reach it anymore. Only verifiable (start-time) identities are
+   * captured, matching the retained-registry rule; on platforms without
+   * /proc nothing is captured and the close keeps its documented platform
+   * limits.
+   *
+   * Entries whose identity no longer verifies (the helper died and its pid
+   * may even have been reused) are released first, so a recycled pid can
+   * never mask a genuinely new descendant from being captured, and dead
+   * identities do not accumulate between captures.
    */
   captureOwnedDescendants(): void {
     if (this.disposed || this.childExited) {
@@ -755,6 +919,15 @@ export class JsonRpcChildProcess extends EventEmitter {
     const pid = this.child.pid
     if (!pid) {
       return
+    }
+    if (this.capturedDescendantEntries.length > 0) {
+      this.capturedDescendantEntries = this.capturedDescendantEntries.filter((entry) => {
+        if (isSameOwnedProcess(entry.ref)) {
+          return true
+        }
+        releaseOwnedProcess(entry)
+        return false
+      })
     }
     const known = new Set(this.capturedDescendantEntries.map((entry) => entry.ref.pid))
     const refs = collectDescendantPids(pid)

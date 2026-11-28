@@ -133,6 +133,13 @@ export interface AcpProviderDescriptor {
    * this list, and fails closed when the vocabulary offers none.
    */
   readonly manualModeValues?: readonly string[]
+  /**
+   * Mode values verified safe for a session to already run in without a
+   * switch — ZCode's `plan`, read-only planning more restrictive than
+   * `build`. Copied into the resolved launch; the shared client preserves
+   * a session reporting one of them and never switches to them.
+   */
+  readonly safeModeValues?: readonly string[]
   /** Sign-in instructions surfaced on authentication failures. */
   readonly loginInstructions: string
   /** Install hint surfaced when the entry point is not detected. */
@@ -658,15 +665,18 @@ export const ACP_PROVIDER_DESCRIPTORS: readonly AcpProviderDescriptor[] = [
     // restrictive than build — and stays untouched. The shared client
     // therefore treats guarded/edit like yolo and switches such a session
     // to the verified manual `build`, failing closed when the peer's
-    // vocabulary offers no build.
+    // vocabulary offers no build. A session whose reported mode is blank,
+    // missing, or outside the ladder (a custom ZCODE_ACP_MODE) is equally
+    // unconfirmed: switched to `build` or refused, never prompted as-is.
     autoApprovingModeValues: ['guarded', 'edit'],
     manualModeValues: ['build'],
+    safeModeValues: ['plan'],
     loginInstructions:
       'Sign in to the ZCode desktop app once so ~/.zcode/v2/config.json exists; the bridge reads its GLM credentials from there. Hosted credentials are required: the backend has no local model path a custom provider can fill.',
     installHint:
       'Install the ZCode ACP server and the ZCode desktop app: npm install -g zcode-acp-server, plus the app whose bundle carries the headless CLI the bridge spawns (Linux .deb: /opt/ZCode/resources/glm/zcode.cjs; also resolved through an absolute ZCODE_BIN, or PATH on Windows/macOS).',
     availabilityNote:
-      'new chats start in the bridge\u2019s low-privilege build mode (tool calls ask for approval in the chat) unless your own ZCODE_ACP_MODE or bridge session config chooses otherwise; a session that still starts auto-approving (yolo, guarded, edit) is switched to the verified manual build mode for the RocKIT chat — or refused when its mode vocabulary offers no manual choice — and turns need the ZCode desktop app\u2019s hosted GLM sign-in.',
+      'new chats start in the bridge\u2019s low-privilege build mode (tool calls ask for approval in the chat) unless your own ZCODE_ACP_MODE or bridge session config chooses otherwise; a session that still starts auto-approving (yolo, guarded, edit) is switched to the verified manual build mode for the RocKIT chat — or refused when its mode vocabulary offers no manual choice — a session already in the read-only plan mode is preserved, and turns need the ZCode desktop app\u2019s hosted GLM sign-in.',
     // #27724 checkpoint 6: enabled. The full live acceptance through the
     // real shared ACP client passed 12/12 three consecutive runs (streamed
     // turns; one early-stream and two mid-stream cancels with the model
@@ -921,6 +931,7 @@ export function detectAcpProviderLaunch(
       ? { autoApprovingModeValues: descriptor.autoApprovingModeValues }
       : {}),
     ...(descriptor.manualModeValues ? { manualModeValues: descriptor.manualModeValues } : {}),
+    ...(descriptor.safeModeValues ? { safeModeValues: descriptor.safeModeValues } : {}),
     label: `${descriptor.label} ACP entry point`,
     source: 'path',
     loginInstructions: descriptor.loginInstructions,

@@ -184,6 +184,24 @@ tree. Limits, by design:
   helper whose parent already exited cannot be reached.
 - Windows: `taskkill /T` walks parentage; a detached process whose parent
   already exited is not reachable.
+- A descendant that daemonized out of the process group is captured by
+  identity while the root is alive: before a protocol close (the
+  `session/close` handshake) and by a periodic descendant watch (every
+  500 ms while the root lives), so a helper spawned during a turn whose
+  root then crashes unannounced is still killed at the crash handling,
+  close, or shutdown — by `/proc` start-time identity, never by a
+  recycled pid, and never a pid that was not enumerated as the root's
+  descendant. Remaining limit, stated exactly: a descendant that first
+  appears in the window between the last watch tick before an unannounced
+  root crash and the crash itself, observed by no later tick, cannot be
+  reached afterwards — the crash reparents it (no `/proc` walk can find
+  it), its pid was never identity-captured, and no other scan could
+  distinguish it from unrelated processes without risking them.
+- Retained identities of dead helpers are pruned (immediately when the
+  death is already observable, and once more ~2s after the root's exit or
+  a dead-root dispose), so repeated self-exiting closes do not grow the
+  retained registry; a live helper keeps its identity until a kill
+  verifies it gone.
 - A descendant spawned after the SIGTERM snapshot, or one that traps SIGTERM
   after its parent exited, can survive a graceful close (the synchronous
   shutdown kill is the harder bound).

@@ -1777,6 +1777,72 @@ test('an offline history widget reopen stays read-only even when the provider is
   }
 })
 
+test('an explicit resume of a missing chat rejects instead of opening a blank chat', async () => {
+  const binDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rockit-claude-installed-'))
+  const claudeAcp = path.join(binDir, 'claude-agent-acp')
+  fs.writeFileSync(claudeAcp, '#!/bin/sh\nexit 0\n', { mode: 0o755 })
+  const previousPath = process.env.PATH
+  process.env.PATH = `${binDir}:${previousPath}`
+  try {
+    await withService(async (service) => {
+      // The stored chat exists first, then is deleted: both shapes (an id
+      // that never existed, and one whose chat was deleted meanwhile)
+      // must reject — never silently open a new blank chat under the
+      // resume request.
+      const stored = {
+        id: 'session-resume-deleted',
+        provider: 'claude',
+        cwd: '/tmp/crate',
+        title: 'Deleted chat',
+        preview: 'old answer',
+        createdAt: '2026-01-01T00:00:00.000Z',
+        updatedAt: '2026-01-01T00:00:01.000Z',
+        messageCount: 2,
+        messages: [
+          { id: 'm1', role: 'user', text: 'old question', createdAt: '2026-01-01T00:00:00.000Z' },
+          { id: 'm2', role: 'assistant', text: 'old answer', createdAt: '2026-01-01T00:00:01.000Z' },
+        ],
+      }
+      fs.mkdirSync(service.sessionsRoot, { recursive: true })
+      fs.writeFileSync(
+        path.join(service.sessionsRoot, `${stored.id}.json`),
+        JSON.stringify(stored),
+      )
+      fs.writeFileSync(
+        path.join(service.historyRoot, 'sessions-index.json'),
+        JSON.stringify([stored]),
+      )
+      await service.deleteChatSession(stored.id)
+
+      for (const input of [
+        { resumeSessionId: 'never-existed-chat' },
+        { resumeSessionId: stored.id },
+        { resumeSessionId: 'never-existed-chat', historyOnly: true },
+        { resumeSessionId: stored.id, historyOnly: true },
+      ]) {
+        await assert.rejects(
+          service.startSession({ provider: 'claude', cwd: '/tmp/crate', ...input }),
+          (error) => {
+            assert.match(error.message, /no longer exists/)
+            assert.match(error.message, new RegExp(input.resumeSessionId))
+            return true
+          },
+        )
+      }
+
+      // No silent blank chat appeared, nothing is live, and no writer slot
+      // was left behind by the rejected resumes.
+      assert.equal(service.sessions.size, 0, 'no live session was created')
+      assert.equal(service.storedChatWriters.size, 0, 'no writer slot was reserved')
+      const listed = await service.listChatSessions()
+      assert.equal(listed.length, 0, 'no blank chat was added to the history index')
+    })
+  } finally {
+    process.env.PATH = previousPath
+    fs.rmSync(binDir, { recursive: true, force: true })
+  }
+})
+
 test('a stop followed by a late initialize rejection finishes intentionally stopped', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rockit-agent-service-stopreject-'))
   const logPath = path.join(dir, 'mock-agent-log.jsonl')
@@ -2367,18 +2433,26 @@ test('deleting a resumed chat through its live id removes the stored identity', 
     assert.equal(service.sessions.has(reopened.id), false, 'the live record is gone')
     assert.equal((await service.listChatSessions({ cwd: '/tmp/crate' })).length, 0)
 
-    // The stored id cannot be reopened as the deleted chat: a resume of it
-    // starts a fresh chat that carries none of the deleted transcript.
-    const resumed = await service.startSession({
-      provider: 'codex',
-      cwd: '/tmp/crate',
-      resumeSessionId: stored.id,
-    })
+    // The stored id cannot be reopened as the deleted chat: an explicit
+    // resume of it rejects — it must never silently open a new blank chat
+    // under the deleted chat's identity — and no new stored chat appears.
+    await assert.rejects(
+      service.startSession({
+        provider: 'codex',
+        cwd: '/tmp/crate',
+        resumeSessionId: stored.id,
+      }),
+      (error) => {
+        assert.match(error.message, /no longer exists/)
+        return true
+      },
+    )
     assert.equal(
-      resumed.messages.some((message) => message.text === 'stored turn'),
+      fs.existsSync(path.join(service.sessionsRoot, `${stored.id}.json`)),
       false,
       'the deleted transcript never comes back',
     )
+    assert.equal((await service.listChatSessions({ cwd: '/tmp/crate' })).length, 0)
   })
 })
 

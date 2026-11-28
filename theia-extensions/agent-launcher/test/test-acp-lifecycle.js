@@ -526,12 +526,14 @@ test('a resume returning an unswitchable auto mode fails and never prompts', asy
  * A launch carrying the ZCode bridge's verified mode vocabulary: guarded
  * and edit auto-approve work (the official CLI's own permission checker
  * runs them through the yolo path / auto-allows file edits), so both are
- * classified like yolo and switched to the verified manual build mode.
+ * classified like yolo and switched to the verified manual build mode,
+ * while the read-only plan mode is verified safe to keep running in.
  */
 function zcodeLaunch(mode, logPath, overrides = {}) {
   return mockLaunch(mode, logPath, {
     autoApprovingModeValues: ['guarded', 'edit'],
     manualModeValues: ['build'],
+    safeModeValues: ['plan'],
     ...overrides,
   })
 }
@@ -785,6 +787,132 @@ test('a v2 ZCode answer with empty configOptions and a v1 modes build fails clos
   })
 })
 
+test('a ZCode session reporting a blank or unknown mode is switched to the verified manual build', async () => {
+  await withTempLog(async (logPath, cwd) => {
+    // The mode option is present, but its current value is blank (missing
+    // or unstated by the peer) or outside the verified ladder (a custom
+    // ZCODE_ACP_MODE): neither is confirmed safe, so the session is
+    // switched to the verified manual build before any prompt — on both
+    // wire versions and both session-setup paths.
+    for (const peerMode of [
+      'v1-zcode-blank',
+      'v1-zcode-unknown',
+      'v2-zcode-blank',
+      'v2-zcode-unknown',
+    ]) {
+      fs.rmSync(logPath, { force: true })
+      const record = makeRecord(cwd)
+      const adapter = new AcpAgentAdapter(zcodeLaunch(peerMode, logPath), record, () => {})
+      await adapter.send('hello')
+      await waitFor(() => record.session.status === 'ready', `turn completion (${peerMode})`)
+      await shutdown(adapter, logPath)
+
+      const prompts = received(logPath, 'session/prompt')
+      assert.equal(prompts.length, 1, `${peerMode}: exactly one prompt`)
+      const v2 = peerMode.startsWith('v2-')
+      const switches = received(logPath, v2 ? 'session/set_config_option' : 'session/set_mode')
+      assert.equal(switches.length, 1, `${peerMode}: the unconfirmed mode was switched away`)
+      assert.equal(
+        v2 ? switches[0].params.value : switches[0].params.modeId,
+        'build',
+        `${peerMode}: switched to the verified manual build`,
+      )
+      const log = readLog(logPath).map((entry) => entry.message)
+      const switchIndex = log.findIndex((message) =>
+        v2 ? message.method === 'session/set_config_option' : message.method === 'session/set_mode',
+      )
+      const promptIndex = log.findIndex((message) => message.method === 'session/prompt')
+      assert.ok(switchIndex >= 0 && promptIndex > switchIndex, `${peerMode}: switch precedes the prompt`)
+      const activity = record.session.messages.find(
+        (message) => message.role === 'activity' && /approval mode set to build/.test(message.text),
+      )
+      assert.ok(activity, `${peerMode}: the manual switch was reported in the chat`)
+    }
+  })
+})
+
+test('a ZCode resume reporting a blank mode is switched before any prompt', async () => {
+  await withTempLog(async (logPath, cwd) => {
+    for (const peerMode of ['v1-zcode-resume-blank', 'v2-zcode-resume-blank']) {
+      fs.rmSync(logPath, { force: true })
+      const record = makeRecord(cwd, { providerSessionId: 'stored-zcode-session' })
+      const adapter = new AcpAgentAdapter(zcodeLaunch(peerMode, logPath), record, () => {})
+      await adapter.send('hello')
+      await waitFor(() => record.session.status === 'ready', `turn completion (${peerMode})`)
+      await shutdown(adapter, logPath)
+
+      // The resumed session reported a blank current mode; the resume path
+      // applies the same switch-or-refuse rule as session/new.
+      assert.equal(received(logPath, 'session/resume').length, 1, `${peerMode}: the stored session was resumed`)
+      const v2 = peerMode.startsWith('v2-')
+      const switches = received(logPath, v2 ? 'session/set_config_option' : 'session/set_mode')
+      assert.equal(switches.length, 1, `${peerMode}: the blank resumed mode was switched away`)
+      assert.equal(
+        v2 ? switches[0].params.value : switches[0].params.modeId,
+        'build',
+        `${peerMode}: switched to the verified manual build`,
+      )
+      assert.equal(received(logPath, 'session/prompt').length, 1, `${peerMode}: exactly one prompt`)
+    }
+  })
+})
+
+test('a ZCode session already in the read-only plan mode is preserved', async () => {
+  await withTempLog(async (logPath, cwd) => {
+    // `plan` is read-only planning — more restrictive than the verified
+    // manual build — so a session already in it keeps running untouched:
+    // no switch request, and the prompt flows.
+    for (const peerMode of ['v1-zcode-plan', 'v2-zcode-plan']) {
+      fs.rmSync(logPath, { force: true })
+      const record = makeRecord(cwd)
+      const adapter = new AcpAgentAdapter(zcodeLaunch(peerMode, logPath), record, () => {})
+      await adapter.send('hello')
+      await waitFor(() => record.session.status === 'ready', `turn completion (${peerMode})`)
+      await shutdown(adapter, logPath)
+
+      assert.equal(
+        received(logPath, 'session/set_mode').length,
+        0,
+        `${peerMode}: a plan session is never switched`,
+      )
+      assert.equal(
+        received(logPath, 'session/set_config_option').length,
+        0,
+        `${peerMode}: a plan session is never switched (v2)`,
+      )
+      assert.equal(received(logPath, 'session/prompt').length, 1, `${peerMode}: the prompt flows`)
+    }
+  })
+})
+
+test('a ZCode session with an unconfirmed mode and no verified manual choice fails closed', async () => {
+  await withTempLog(async (logPath, cwd) => {
+    // The mode option reports an unverified custom mode and the vocabulary
+    // offers none of the verified manual values: the session fails closed
+    // and no prompt is ever sent — the unconfirmed value is never trusted
+    // just because it is not auto-approving either.
+    const record = makeRecord(cwd)
+    const adapter = new AcpAgentAdapter(zcodeLaunch('v1-zcode-unknown-no-build', logPath), record, () => {})
+    await assert.rejects(
+      adapter.send('hello'),
+      (error) => {
+        assert.match(error.message, /cannot run with manual approvals/)
+        assert.match(error.message, /unverified permission mode "turbo"/)
+        assert.match(error.message, /verified manual modes: build/)
+        return true
+      },
+    )
+    assert.equal(received(logPath, 'session/prompt').length, 0, 'zero prompts while unconfirmed')
+    assert.equal(
+      received(logPath, 'session/set_mode').length,
+      0,
+      'without a verified manual choice there is nothing to switch to',
+    )
+    const pids = [...new Set(readLog(logPath).map((entry) => entry.pid))]
+    await waitFor(() => pids.every(isDead), 'failed-setup connection release')
+  })
+})
+
 test('a retry after a streamed v2 process exit uses a distinct assistant row', async () => {
   await withTempLog(async (logPath, cwd) => {
     const record = makeRecord(cwd)
@@ -853,6 +981,113 @@ test('a retry after a streamed v1 process exit uses distinct rows and activity',
       )
       assert.equal(toolActivities.length, 2, 'the retried turn got its own tool activity row')
       assert.notEqual(toolActivities[0].id, toolActivities[1].id)
+    } finally {
+      adapter.dispose()
+    }
+  })
+})
+
+test('a retry after a streamed v1 prompt error reuses the connection with distinct rows', async () => {
+  await withTempLog(async (logPath, cwd) => {
+    const record = makeRecord(cwd)
+    const adapter = new AcpAgentAdapter(mockLaunch('v1-prompt-error', logPath), record, () => {})
+    try {
+      // First turn: the v1 peer streams one partial chunk, then fails the
+      // session/prompt request itself with a JSON-RPC error while staying
+      // alive — the failure reaches the session through the prompt answer,
+      // not a process exit, so the connection is NOT released.
+      await assert.rejects(adapter.send('hello'), /the v1 turn failed/)
+      const partial = record.session.messages.find((message) => message.role === 'assistant')
+      assert.ok(partial, 'the failed turn left its partial assistant row')
+      assert.equal(partial.text, 'partial')
+      assert.equal(partial.streaming, false, 'the partial row was finalized')
+
+      // Retry on the SAME connection: the peer is still serving it, so
+      // only the failure-path reset of the per-connection stream state
+      // gives the retried turn its own rows.
+      await adapter.send('try again')
+      await waitFor(() => record.session.status === 'ready', 'turn completion after retry')
+      const assistants = record.session.messages.filter((message) => message.role === 'assistant')
+      assert.equal(assistants.length, 2, 'the retry streamed into its own row')
+      assert.deepEqual(
+        assistants.map((message) => message.text),
+        ['partial', 'Hello'],
+        'no partialnext concatenation on the shared unkeyed row',
+      )
+      assert.notEqual(assistants[0].id, assistants[1].id)
+      const toolActivities = record.session.messages.filter(
+        (message) => message.role === 'activity' && /Reading crate/.test(message.text),
+      )
+      assert.equal(toolActivities.length, 1, 'the retried turn got its own tool activity row')
+
+      // The connection really was reused: one negotiation, one session,
+      // and both prompts handled by the same peer process.
+      const promptPids = [...new Set(received(logPath, 'session/prompt').map((entry) => entry.pid))]
+      assert.equal(promptPids.length, 1, 'both turns ran on the same live connection')
+      const finalSessionPeer = received(logPath, 'session/new')[0]
+      assert.equal(finalSessionPeer.pid, promptPids[0])
+    } finally {
+      adapter.dispose()
+    }
+  })
+})
+
+test('a fresh session after a v1 peer exit receives the RocKIT context again', async () => {
+  await withTempLog(async (logPath, cwd) => {
+    const record = makeRecord(cwd)
+    // A v1 peer WITHOUT the systemPrompt capability: the RocKIT workspace
+    // context can only ride along with a session's first prompt.
+    const adapter = new AcpAgentAdapter(mockLaunch('v1-no-sysprompt-crash', logPath), record, () => {})
+    // The dispatch admission the chat service performs: the user's
+    // transcript row is admitted from the caller's own text, so this is
+    // the displayed user transcript for the turns below.
+    const admittedUserTexts = []
+    const send = (text) => adapter.send(text, () => admittedUserTexts.push(text))
+    try {
+      await send('hello')
+      await waitFor(() => record.session.status === 'ready', 'first turn completion')
+
+      // The peer exits mid-turn; the fresh connection cannot resume the
+      // dead process's session, so the retry creates a NEW provider
+      // session — which has never received the workspace context.
+      await assert.rejects(send('please crash-now'), /exited \(code=3/)
+      await send('hello again')
+      await waitFor(() => record.session.status === 'ready', 'turn completion after reconnect')
+
+      const prompts = received(logPath, 'session/prompt')
+      assert.equal(prompts.length, 3, 'one prompt per turn')
+      const contextBlock = {
+        type: 'text',
+        text: ROCKIT_AGENT_CONTEXT_PROMPT,
+        annotations: { audience: ['assistant'] },
+      }
+      assert.deepEqual(prompts[0].params.prompt[0], contextBlock, 'the first session got the context')
+      assert.deepEqual(
+        prompts[1].params.prompt,
+        [{ type: 'text', text: 'please crash-now' }],
+        'the same session is not re-sent the context',
+      )
+      assert.deepEqual(
+        prompts[2].params.prompt[0],
+        contextBlock,
+        'the NEW session got the context again after the peer exit',
+      )
+      assert.ok(
+        prompts[2].params.prompt[1].text.includes('hello again'),
+        'the retried prompt text rides along after the context block',
+      )
+      assert.equal(received(logPath, 'session/new').length, 2, 'a fresh session per live connection')
+
+      // The context stays out of the displayed user transcript: the
+      // admitted rows carry only what the user typed.
+      assert.deepEqual(
+        admittedUserTexts,
+        ['hello', 'please crash-now', 'hello again'],
+        'three dispatched prompts, three admitted user rows',
+      )
+      for (const text of admittedUserTexts) {
+        assert.ok(!text.includes('RO-Crate data steward'), 'no workspace context in a user row')
+      }
     } finally {
       adapter.dispose()
     }
@@ -1206,6 +1441,52 @@ test('the synchronous shutdown kill reaches daemonized helpers', async () => {
   })
 })
 
+test('a helper daemonized during a turn is not stranded when the root crashes', async () => {
+  await withTempLog(async (logPath, cwd) => {
+    const record = makeRecord(cwd)
+    const adapter = new AcpAgentAdapter(mockLaunch('daemonize-crash', logPath), record, () => {})
+    // An unrelated long-running process this test owns directly (its
+    // parent is the test runner, never the agent root): the crash cleanup
+    // must never reach it — only pids under the agent root, by parentage,
+    // captured into start-time-verified identities, are ever signaled.
+    const unrelated = spawn(process.execPath, ['-e', 'setInterval(() => undefined, 1 << 30)'], {
+      stdio: 'ignore',
+    })
+    try {
+      // The turn spawns the detached helper and holds (the v2 prompt
+      // request resolves on insertion; the turn itself keeps running),
+      // then the ROOT crashes unannounced mid-turn — no protocol close
+      // ever happens. The periodic descendant watch captured the helper's
+      // identity while the root was still walkable: that identity is the
+      // only thing that can still reach the reparented helper, because a
+      // group signal cannot (it daemonized into its own process group).
+      await adapter.send('please hold this turn while the helper works')
+      const daemon = await waitForReadyDaemon(logPath)
+      assert.equal(isOwnedMarkerAlive(daemon.pid, daemon.marker), true, 'the helper runs detached')
+      await waitFor(
+        () => record.session.status === 'error',
+        'the root crashed mid-turn while the turn was running',
+        8000,
+      )
+      const mockPid = readLog(logPath).find((entry) => !entry.daemon).pid
+      await waitFor(() => isDead(mockPid), 'the crashed root is gone')
+
+      adapter.dispose()
+
+      await waitFor(
+        () => !isOwnedMarkerAlive(daemon.pid, daemon.marker),
+        'the crash-time captured identity killed the reparented helper',
+      )
+      assert.equal(isDead(unrelated.pid), false, 'an unrelated process is never touched')
+    } finally {
+      adapter.dispose()
+      try {
+        process.kill(unrelated.pid, 'SIGKILL')
+      } catch {}
+    }
+  })
+})
+
 test('closing a chat and quitting immediately still kills the daemonized helper', async () => {
   await withTempLog(async (logPath, cwd) => {
     const record = makeRecord(cwd)
@@ -1344,6 +1625,96 @@ test('an already-exited root is never retained or signaled by pid again', async 
       before,
       'an exited root is never retained in the long-lived cleanup registry',
     )
+  })
+})
+
+test('retained helper identities do not accumulate across self-exiting closes', async () => {
+  await withTempLog(async (logPath, cwd) => {
+    // Repeated self-exiting protocol closes (the root exits on
+    // session/close, the helper is killed by its pre-close captured
+    // identity) must not grow the retained-identity registry: every dead
+    // identity is pruned — immediately where the death is already
+    // observable, and once more after the close follow-up window — so the
+    // count returns to its baseline after each cycle.
+    const baseline = retainedOwnedProcessCount()
+    for (let cycle = 0; cycle < 3; cycle += 1) {
+      fs.rmSync(logPath, { force: true })
+      const record = makeRecord(cwd)
+      const adapter = new AcpAgentAdapter(
+        mockLaunch('daemonize-exit-on-close', logPath),
+        record,
+        () => {},
+      )
+      try {
+        await adapter.send('hello')
+        await waitFor(() => record.session.status === 'ready', `turn completion (cycle ${cycle})`)
+        const daemon = await waitForReadyDaemon(logPath)
+        assert.equal(isOwnedMarkerAlive(daemon.pid, daemon.marker), true, `helper alive (cycle ${cycle})`)
+
+        adapter.dispose()
+
+        await waitFor(
+          () => !isOwnedMarkerAlive(daemon.pid, daemon.marker),
+          `helper killed by its captured identity (cycle ${cycle})`,
+        )
+        await waitFor(
+          () => retainedOwnedProcessCount() === baseline,
+          `dead retained identities pruned after the self-exiting close (cycle ${cycle})`,
+          6000,
+        )
+      } finally {
+        adapter.dispose()
+      }
+    }
+    assert.equal(
+      retainedOwnedProcessCount(),
+      baseline,
+      'three self-exiting close cycles left no growing retained identity count',
+    )
+  })
+})
+
+test('a live retained helper identity is never pruned', async () => {
+  await withTempLog(async (logPath, cwd) => {
+    // Identity safety of the prune: a helper that still lives after the
+    // close (it traps SIGTERM) keeps its retained identity until the
+    // bounded follow-up actually kills it — pruning must never drop a
+    // live entry early, or the exit sweep would lose its only safe reach
+    // to a surviving owned daemon.
+    const baseline = retainedOwnedProcessCount()
+    const record = makeRecord(cwd)
+    const adapter = new AcpAgentAdapter(mockLaunch('daemonize', logPath), record, () => {})
+    try {
+      await adapter.send('please ignore-term entirely')
+      await waitFor(() => record.session.status === 'ready', 'turn completion')
+      const daemon = await waitForReadyDaemon(logPath)
+      assert.equal(isOwnedMarkerAlive(daemon.pid, daemon.marker), true)
+
+      adapter.dispose()
+
+      // The helper survives the close-time SIGTERM; while it lives, its
+      // identity stays retained.
+      await waitFor(
+        () => retainedOwnedProcessCount() > baseline,
+        'the surviving helper is retained after the close',
+      )
+      assert.equal(isOwnedMarkerAlive(daemon.pid, daemon.marker), true, 'the helper still traps SIGTERM')
+
+      // The bounded follow-up kills it, and only then is the identity
+      // pruned (by the follow-up's prune or the delayed prune).
+      await waitFor(
+        () => !isOwnedMarkerAlive(daemon.pid, daemon.marker),
+        'trapping helper killed by the bounded follow-up',
+        6000,
+      )
+      await waitFor(
+        () => retainedOwnedProcessCount() === baseline,
+        'the dead helper identity was pruned',
+        6000,
+      )
+    } finally {
+      adapter.dispose()
+    }
   })
 })
 

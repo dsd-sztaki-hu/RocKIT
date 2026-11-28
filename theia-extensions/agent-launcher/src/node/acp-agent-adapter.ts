@@ -101,6 +101,17 @@ export interface AcpAgentLaunchConfig {
    */
   readonly manualModeValues?: readonly string[]
   /**
+   * Mode values this launch has verified to be safe for a session to
+   * already run in — asking before acting like the manual choices, or not
+   * acting at all — so a session reporting one of them is preserved
+   * instead of switched. ZCode's `plan` is read-only planning, more
+   * restrictive than its verified manual `build`: a plan session keeps
+   * running untouched. These values are never switch targets: an
+   * unconfirmed session is switched to a verified manual mode (or
+   * refused), never to a passive one.
+   */
+  readonly safeModeValues?: readonly string[]
+  /**
    * Instructions surfaced when the agent reports the workspace is not
    * trusted. Gemini CLI, for example, runs untrusted folders in a
    * restricted mode that skips crate-local settings, commands, hooks, and
@@ -442,6 +453,15 @@ export class AcpAgentAdapter implements Adapter {
       if (this.runtimeFailure) {
         throw recordedError(this.describeRuntimeFailure())
       }
+      // A dispatched turn that failed without killing the process — a
+      // session/prompt RPC error or timeout on a still-live connection —
+      // finalizes its streamed rows and resets the per-connection stream
+      // state (the fresh-connection reset lives in `launchRpc`): the dead
+      // turn's partial row stays in the transcript as its record, and a
+      // retry on the SAME connection gets its own rows instead of
+      // appending onto them (v1 unkeyed chunks and reused ids would
+      // otherwise concatenate the turns).
+      this.finalizeFailedTurnRows()
       if ((error as { userStopped?: boolean } | undefined)?.userStopped === true) {
         throw error
       }
@@ -1126,8 +1146,6 @@ export class AcpAgentAdapter implements Adapter {
       }
       this.rockitContextPending = false
     }
-    // Without the systemPrompt capability the RocKIT workspace context is
-    // passed with the first prompt instead (see `send`); nothing to do here.
     const setupTimeout = { timeoutMs: AcpAgentAdapter.sessionSetupTimeoutMs }
     // v2 requires `session/resume`; v1 gates it behind `sessionCapabilities.resume`.
     const resumeSupported = this.wireVersion === 2 || Boolean(capabilities?.resume)
@@ -1159,6 +1177,16 @@ export class AcpAgentAdapter implements Adapter {
     } else if (this.record.providerSessionId && !resumeSupported) {
       // The agent cannot resume; restore the stored transcript with the next prompt.
       this.startTranscriptFallback()
+    }
+    if (!capabilities?.systemPrompt) {
+      // A brand-new session is about to be created on a peer that only
+      // receives the RocKIT workspace context through the first prompt:
+      // that prompt belongs to THIS session, so the flag consumed by an
+      // earlier session's first prompt (typically on a dead connection the
+      // peer exited) is re-armed — the new session must receive the
+      // context again. A resumed session keeps its own history, context
+      // included, and is never re-armed.
+      this.rockitContextPending = true
     }
     const started = (await this.requestSessionSetup('session/new', setup, setupTimeout)) as
       | { sessionId?: string }
@@ -1234,23 +1262,29 @@ export class AcpAgentAdapter implements Adapter {
    * {@link AcpAgentLaunchConfig.autoApprovingModeValues} — ZCode's
    * guarded/edit) contradict RocKIT's approval policy: permission requests
    * must surface in the chat, never be answered silently. When the session
-   * advertises a permission-mode option that is currently auto-approving and
-   * offers a manual choice — from {@link AcpAgentLaunchConfig.manualModeValues}
+   * advertises a permission-mode option that is currently auto-approving
+   * and offers a manual choice — from {@link AcpAgentLaunchConfig.manualModeValues}
    * when the launch verified a vocabulary, else the generic `default` /
    * Manual / Ask heuristics — the client switches to it right after setup:
-   * the same choice a user makes in the agent's own mode picker.
+   * the same choice a user makes in the agent's own mode picker. For a
+   * verified vocabulary the same switch-or-refuse rule covers a mode
+   * option whose current value is merely unconfirmed — blank, missing, or
+   * outside everything the launch verified (a custom ZCODE_ACP_MODE) —
+   * while a confirmed-safe current value (a verified manual mode, or a
+   * {@link AcpAgentLaunchConfig.safeModeValues} passive value like ZCode's
+   * read-only plan) is preserved untouched.
    *
    * Fail-closed by default (`require-manual`): when the transition cannot
    * happen — no manual choice offered, the switch rejected, or the peer
-   * still reporting an auto-approving mode afterwards — session setup fails
-   * with an actionable error and no prompt is ever sent. Launches whose
-   * permission mode RocKIT itself picked (the bundled Codex adapter) opt
-   * into `best-effort`, which keeps the historical behavior of running on
-   * with the prompts still surfacing. Agents that advertise no mode state
-   * are left on their ordinary defaults under both policies. The switch
-   * itself is always session-scoped (a `session/set_config_option` /
-   * `session/set_mode` request); the agent's stored settings are never
-   * rewritten.
+   * still reporting an auto-approving or unconfirmed mode afterwards —
+   * session setup fails with an actionable error and no prompt is ever
+   * sent. Launches whose permission mode RocKIT itself picked (the bundled
+   * Codex adapter) opt into `best-effort`, which keeps the historical
+   * behavior of running on with the prompts still surfacing. Agents that
+   * advertise no mode state are left on their ordinary defaults under both
+   * policies. The switch itself is always session-scoped (a
+   * `session/set_config_option` / `session/set_mode` request); the agent's
+   * stored settings are never rewritten.
    */
   protected async applyManualApprovalMode(started: Record<string, any>): Promise<void> {
     const mode = this.permissionModeOption(started)
@@ -1277,14 +1311,28 @@ export class AcpAgentAdapter implements Adapter {
               : ''),
         )
       }
-      return
+      if (!mode || !this.isUnconfirmedModeValue(mode.currentValue)) {
+        // No mode state at all on a non-verified launch, or a confirmed
+        // current value (verified manual, or a verified safe passive value
+        // like ZCode's read-only plan): nothing to switch.
+        return
+      }
+      // A present mode option whose current value is unconfirmed for a
+      // verified vocabulary — blank, missing, or outside everything the
+      // launch verified — falls through to the same switch-or-refuse rule
+      // as an auto-approving mode: it is switched to the verified manual
+      // choice or the session fails closed, never run unconfirmed.
     }
     const sessionId = this.record.providerSessionId!
     const manualValue = mode.manualValue
     if (!manualValue) {
       const verified = this.launchConfig.manualModeValues
       this.handleUnmanualApprovalMode(
-        `it started in the auto-approving permission mode "${mode.currentValue}" and offers no manual permission choice` +
+        (mode.autoApproving
+          ? `it started in the auto-approving permission mode "${mode.currentValue}" and offers no manual permission choice`
+          : mode.currentValue
+            ? `it reported the unverified permission mode "${mode.currentValue}" and offers no manual permission choice`
+            : 'it reported no current permission mode and offers no manual permission choice') +
           (verified?.length ? ` (verified manual modes: ${verified.join(', ')})` : ''),
       )
       return
@@ -1347,7 +1395,8 @@ export class AcpAgentAdapter implements Adapter {
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error)
       this.handleUnmanualApprovalMode(
-        `switching its auto-approving permission mode "${mode.currentValue}" to the manual permission choice "${manualValue}" failed: ${reason}`,
+        `switching its ${mode.autoApproving ? 'auto-approving' : 'unverified'} permission mode ` +
+          `"${mode.currentValue || '(none)'}" to the manual permission choice "${manualValue}" failed: ${reason}`,
       )
     }
   }
@@ -1385,7 +1434,11 @@ export class AcpAgentAdapter implements Adapter {
    * no mode at all (verified-vocabulary launches fail closed on that in
    * {@link applyManualApprovalMode}). Returns the option's config id, its
    * current value, whether that value auto-approves, and the manual value
-   * it offers (groups included).
+   * it offers (groups included). For a launch with a verified mode
+   * vocabulary, a current value that is neither auto-approving nor
+   * confirmed safe (verified manual, or a verified safe passive value like
+   * ZCode's read-only plan) also reports the manual choice: the session
+   * must be switched to it or refused, never run unconfirmed.
    */
   protected permissionModeOption(
     started: Record<string, any>,
@@ -1402,6 +1455,9 @@ export class AcpAgentAdapter implements Adapter {
         Boolean(this.launchConfig.autoApprovingModeValues?.includes(trimmed))
       )
     }
+    /** True when the current value must be switched away from (or refused). */
+    const needsManualSwitch = (value: string): boolean =>
+      autoApprovingValue(value) || this.isUnconfirmedModeValue(value)
     const choiceId = (choice: Record<string, any>): string => String(choice.value ?? choice.id ?? '')
     /** Flattens v2 select values, which may be grouped under headers. */
     const flatChoices = (options: unknown): Array<Record<string, any>> => {
@@ -1453,7 +1509,7 @@ export class AcpAgentAdapter implements Adapter {
           configId: String(option.configId ?? option.id ?? 'mode'),
           currentValue: current,
           autoApproving: autoApprovingValue(current),
-          manualValue: autoApprovingValue(current)
+          manualValue: needsManualSwitch(current)
             ? manualChoice(flatChoices(option.options))
             : undefined,
         }
@@ -1478,12 +1534,33 @@ export class AcpAgentAdapter implements Adapter {
         configId: 'mode',
         currentValue: current,
         autoApproving: autoApprovingValue(current),
-        manualValue: autoApprovingValue(current)
+        manualValue: needsManualSwitch(current)
           ? manualChoice(Array.isArray(modes.availableModes) ? modes.availableModes : [])
           : undefined,
       }
     }
     return undefined
+  }
+
+  /**
+   * True when a reported permission-mode value is unconfirmed for a launch
+   * with a verified mode vocabulary: not auto-approving (that path always
+   * switches), not one of the verified manual switch targets, and not one
+   * of the verified safe passive values (ZCode's read-only `plan`, more
+   * restrictive than its verified manual `build`, is preserved instead of
+   * switched). Blank and missing values are unconfirmed too — a session
+   * whose mode the peer never stated is never run on guesses. Launches
+   * without a verified vocabulary keep their generic heuristics: only the
+   * shared auto-approving patterns switch.
+   */
+  protected isUnconfirmedModeValue(value: string): boolean {
+    if (!this.launchConfig.manualModeValues?.length) {
+      return false
+    }
+    if (this.launchConfig.manualModeValues.includes(value)) {
+      return false
+    }
+    return !(this.launchConfig.safeModeValues?.includes(value) ?? false)
   }
 
   protected mcpServerParams(mcpServer: NativeAgentMcpServer): Record<string, unknown> {
@@ -1613,6 +1690,24 @@ export class AcpAgentAdapter implements Adapter {
       return String((content as { text?: string }).text ?? '')
     }
     return ''
+  }
+
+  /**
+   * Finalizes the streamed rows of a failed dispatched turn on a live
+   * connection: every streaming assistant row stops streaming (the partial
+   * text stays visible as the failed turn's record), and the
+   * per-connection stream maps are reset so the retry's chunks, message
+   * ids, and tool-call updates resolve to fresh rows — the same reset a
+   * fresh connection performs in {@link launchRpc}, applied without
+   * releasing the connection the peer is still serving.
+   */
+  protected finalizeFailedTurnRows(): void {
+    for (const assistant of this.assistantMessages.values()) {
+      assistant.streaming = false
+    }
+    this.assistantMessages.clear()
+    this.toolMessages.clear()
+    this.toolStates.clear()
   }
 
   /**

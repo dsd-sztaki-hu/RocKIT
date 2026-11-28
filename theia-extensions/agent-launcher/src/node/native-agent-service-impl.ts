@@ -265,6 +265,19 @@ export class NativeAgentServiceImpl implements NativeAgentServer {
 
   async startSession(input: StartNativeAgentSessionInput): Promise<NativeAgentSession> {
     const stored = input.resumeSessionId ? this.readStoredSession(input.resumeSessionId) : undefined
+    if (input.resumeSessionId && !stored) {
+      // An explicit resume names a chat that no longer exists — deleted,
+      // cleared, or its stored file went missing. It must never silently
+      // open a new blank chat under the resume request (the history picker
+      // would show an unrelated empty chat where the chosen transcript
+      // should be), history-only opens included: the rejection happens
+      // before any writer slot or live record exists, so nothing is left
+      // behind and the caller keeps its currently open chat.
+      throw new Error(
+        `Chat ${input.resumeSessionId} no longer exists; it may have been deleted or cleared. ` +
+          'Refresh the chat history and open one of the remaining chats, or start a new chat.',
+      )
+    }
     if (stored && (stored.provider !== input.provider || stored.cwd !== input.cwd)) {
       // Resumed chats stay scoped to their provider and crate: resuming a
       // stored transcript through another provider's launch (or in another

@@ -83,6 +83,17 @@
 //                      (without answering): the helper is reparented, so
 //                      only the identity captured BEFORE the close can
 //                      still reach it
+//   daemonize-crash   v2 peer that spawns a detached helper on the first
+//                      prompt, then crashes mid-turn (code 3) after a
+//                      delay long enough for the client's periodic
+//                      descendant watch to capture the helper identity
+//   v1-prompt-error   v1 peer whose FIRST session/prompt streams a partial
+//                      chunk and then fails with -32603 while staying
+//                      alive: the retry reuses the same connection
+//   v1-no-sysprompt-crash v1 peer without the systemPrompt capability that
+//                      exits mid-turn on "crash-now" and refuses to resume
+//                      a dead peer's session id (fresh process, -32002),
+//                      forcing a new session on reconnect
 //   exit-during-turn   v2 peer that exits mid-prompt (code 3)
 //   v1-exit-during-turn v1 peer that exits while session/prompt is pending
 //   exit-on-crash      v2 peer that exits mid-prompt (code 3) only when the
@@ -143,6 +154,17 @@
 //                      must be confirmed through the config option, so the
 //                      session fails closed instead of trusting the v1
 //                      wire shape
+//   v1/v2-zcode-blank bridge-shaped peer whose session reports a BLANK
+//                      current mode (missing or unstated)
+//   v1/v2-zcode-unknown bridge-shaped peer reporting a mode outside the
+//                      ladder ("turbo", also offered in the vocabulary —
+//                      a custom ZCODE_ACP_MODE)
+//   v1/v2-zcode-plan bridge-shaped peer already in the read-only "plan"
+//                      mode (more restrictive than build; preserved)
+//   v1-zcode-unknown-no-build bridge-shaped peer reporting "turbo" whose
+//                      vocabulary offers no verified manual mode
+//   v1/v2-zcode-resume-blank bridge-shaped peer whose session/resume
+//                      reports a blank current mode
 //   trust-refused      v2 peer that logs Gemini-style untrusted-folder
 //                      stderr lines but otherwise behaves like v2
 //   trust-fatal        v2 peer that logs an untrusted-workspace stderr line
@@ -227,6 +249,13 @@ const V1_MODES = new Set([
   'v1-zcode-build',
   'v1-zcode-no-build',
   'v1-zcode-reject',
+  'v1-zcode-blank',
+  'v1-zcode-unknown',
+  'v1-zcode-plan',
+  'v1-zcode-unknown-no-build',
+  'v1-zcode-resume-blank',
+  'v1-prompt-error',
+  'v1-no-sysprompt-crash',
 ])
 const IS_V1_PEER = V1_MODES.has(mode)
 
@@ -239,7 +268,11 @@ const IS_V1_PEER = V1_MODES.has(mode)
  * decide); `vocabulary` narrows the offered values (the no-build variant);
  * `unexpectedSwitchMode` answers a v2 switch with a different unverified
  * mode still current; `unconfirmedSwitch` answers a v2 switch with no mode
- * state at all.
+ * state at all; `initial: ''` reports a blank current mode (missing or
+ * unstated by the peer); `initial: 'turbo'` reports a mode outside the
+ * ladder (a custom ZCODE_ACP_MODE), optionally offered in the vocabulary;
+ * `resumeInitial` makes session/resume report that mode instead, so the
+ * switch-or-refuse rule is exercised on the resume path too.
  */
 const ZCODE_VOCABULARY = ['plan', 'build', 'edit', 'guarded', 'yolo']
 const ZCODE_MODE_SPECS = {
@@ -255,6 +288,18 @@ const ZCODE_MODE_SPECS = {
   'v2-zcode-unexpected-mode': { initial: 'guarded', unexpectedSwitchMode: 'plan' },
   'v2-zcode-unconfirmed-mode': { initial: 'guarded', unconfirmedSwitch: true },
   'v2-zcode-empty-options': { initial: 'build', emptyConfigOptions: true },
+  'v1-zcode-blank': { initial: '' },
+  'v1-zcode-unknown': { initial: 'turbo', vocabulary: [...ZCODE_VOCABULARY, 'turbo'] },
+  'v1-zcode-plan': { initial: 'plan' },
+  'v1-zcode-unknown-no-build': {
+    initial: 'turbo',
+    vocabulary: ['plan', 'edit', 'guarded', 'yolo', 'turbo'],
+  },
+  'v2-zcode-blank': { initial: '' },
+  'v2-zcode-unknown': { initial: 'turbo', vocabulary: [...ZCODE_VOCABULARY, 'turbo'] },
+  'v2-zcode-plan': { initial: 'plan' },
+  'v1-zcode-resume-blank': { initial: 'guarded', resumeInitial: '' },
+  'v2-zcode-resume-blank': { initial: 'guarded', resumeInitial: '' },
 }
 const ZCODE_MODE_SPEC = ZCODE_MODE_SPECS[mode]
 /** Mutable mode state for the ZCode-shaped fixtures (follows switches). */
@@ -275,7 +320,7 @@ const SLOW_AUTH_LOGIN_DELAY_MS = 400
 function initializeResult() {
   if (IS_V1_PEER) {
     const sessionCapabilities = {}
-    if (mode !== 'v1-no-sysprompt') {
+    if (mode !== 'v1-no-sysprompt' && mode !== 'v1-no-sysprompt-crash') {
       sessionCapabilities.systemPrompt = {}
     }
     if (mode !== 'v1-no-resume') {
@@ -343,36 +388,45 @@ let pendingPromptId = null
 let permissionRequestId = null
 let permissionRequestCount = 0
 let daemonSpawned = false
+/** True once the v1-prompt-error fixture failed its first prompt. */
+let erroredPrompt = false
 /** The session's permission-mode option state (mode modes). */
 let modeOptions = null
+
+/**
+ * Builds the ZCode-bridge-shaped mode state (both wire representations)
+ * for a session answer, around the given current mode value.
+ */
+function zcodeModeStateFor(current) {
+  const vocabulary = ZCODE_MODE_SPEC.vocabulary ?? ZCODE_VOCABULARY
+  zcodeModeState.modes = {
+    currentModeId: current,
+    availableModes: vocabulary.map((value) => ({ id: value, name: value })),
+  }
+  zcodeModeState.configOptions = ZCODE_MODE_SPEC.emptyConfigOptions
+    ? []
+    : [
+        {
+          id: 'mode',
+          name: 'Mode',
+          category: 'mode',
+          type: 'select',
+          currentValue: current,
+          options: vocabulary.map((value) => ({ value, name: value })),
+        },
+      ]
+  modeOptions = zcodeModeState.configOptions
+}
 
 function sessionNewResult() {
   if (ZCODE_MODE_SPEC) {
     // The published ZCode bridge sends BOTH representations in session/new
     // (its own TUI reads the configOptions; v1 editors read the modes
     // state). The modesOnly variant sends just the v1 spec shape.
-    const vocabulary = ZCODE_MODE_SPEC.vocabulary ?? ZCODE_VOCABULARY
-    const current = ZCODE_MODE_SPEC.initial
-    zcodeModeState.modes = {
-      currentModeId: current,
-      availableModes: vocabulary.map((value) => ({ id: value, name: value })),
-    }
-    zcodeModeState.configOptions = ZCODE_MODE_SPEC.emptyConfigOptions
-      ? []
-      : [
-          {
-            id: 'mode',
-            name: 'Mode',
-            category: 'mode',
-            type: 'select',
-            currentValue: current,
-            options: vocabulary.map((value) => ({ value, name: value })),
-          },
-        ]
+    zcodeModeStateFor(ZCODE_MODE_SPEC.initial)
     if (ZCODE_MODE_SPEC.modesOnly) {
       return { sessionId, modes: zcodeModeState.modes }
     }
-    modeOptions = zcodeModeState.configOptions
     return { sessionId, modes: zcodeModeState.modes, configOptions: zcodeModeState.configOptions }
   }
   if (mode === 'v2-auto-mode' || mode === 'v2-auto-mode-reject') {
@@ -477,6 +531,13 @@ function sessionNewResult() {
 
 /** Mode state a `session/resume` response returns for the resume tests. */
 function sessionResumeResult() {
+  if (ZCODE_MODE_SPEC && ZCODE_MODE_SPEC.resumeInitial !== undefined) {
+    // The resume variants report an unconfirmed mode (blank here) instead
+    // of the session's original one, so the switch-or-refuse rule runs on
+    // the resume path exactly as it does on session/new.
+    zcodeModeStateFor(ZCODE_MODE_SPEC.resumeInitial)
+    return { modes: zcodeModeState.modes, configOptions: zcodeModeState.configOptions }
+  }
   if (mode === 'v2-resume-auto-mode' || mode === 'v2-resume-auto-mode-reject') {
     modeOptions = [
       {
@@ -620,6 +681,15 @@ function runTurn(message) {
     // only in the session/close behavior below.
     spawnDaemonHelper(false)
   }
+  if (mode === 'daemonize-crash' && !daemonSpawned) {
+    // The helper daemonizes during the turn, then the ROOT crashes
+    // unannounced mid-turn (no protocol close ever happens). The delay is
+    // long enough for the client's periodic descendant watch to capture
+    // the helper's identity while the root is still walkable; only that
+    // captured identity can still reach the reparented helper afterwards.
+    spawnDaemonHelper(false)
+    setTimeout(() => process.exit(3), 2500)
+  }
   if (mode === 'request-permission') {
     reply(message.id, { messageId: `msg-${message.id}` })
     update({ sessionUpdate: 'state_update', state: 'running' })
@@ -714,6 +784,19 @@ function runTurn(message) {
     return
   }
   // v1: stream without messageId, create tool calls with `tool_call`.
+  if (mode === 'v1-prompt-error') {
+    // The first prompt streams a partial chunk and then fails the
+    // session/prompt request itself (the process stays alive): the retry
+    // reuses the SAME connection, so distinct rows require the client to
+    // finalize and reset the per-connection stream state on the failure.
+    if (!erroredPrompt) {
+      erroredPrompt = true
+      update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'partial' } })
+      replyError(message.id, -32603, 'the v1 turn failed')
+      return
+    }
+    // The retry falls through to the normal v1 turn below.
+  }
   update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Hel' } })
   update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'lo' } })
   update({
@@ -724,7 +807,11 @@ function runTurn(message) {
     status: 'pending',
   })
   update({ sessionUpdate: 'tool_call_update', toolCallId: 't1', status: 'completed' })
-  if (mode === 'v1-exit-during-turn' || (mode === 'v1-exit-on-crash' && text.includes('crash-now'))) {
+  if (
+    mode === 'v1-exit-during-turn' ||
+    (mode === 'v1-exit-on-crash' && text.includes('crash-now')) ||
+    (mode === 'v1-no-sysprompt-crash' && text.includes('crash-now'))
+  ) {
     process.exit(3)
   }
   if (wantsHold && !cancelled) {
@@ -988,6 +1075,17 @@ function handleMessage(message) {
     }
     case 'session/resume':
       if (message.params && message.params.sessionId === 'gone-session') {
+        replyError(message.id, -32002, 'Session not found')
+        return
+      }
+      if (
+        mode === 'v1-no-sysprompt-crash' &&
+        message.params &&
+        message.params.sessionId !== sessionId
+      ) {
+        // A fresh process cannot resume a dead peer's session: the stored
+        // session id belongs to the exited process, so the realistic
+        // crash-reconnect shape falls back to session/new.
         replyError(message.id, -32002, 'Session not found')
         return
       }
