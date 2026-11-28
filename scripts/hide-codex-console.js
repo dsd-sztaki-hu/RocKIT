@@ -206,8 +206,8 @@ function applyPatches(source) {
     // A partially matching legacy patch must fail closed. Otherwise the new
     // helper or local const can collide with the leftover ESM declaration.
     if (
-      patched.includes('function findPackagedCodexExecutable() {') ||
-      patched.includes('const packagedCodexExecutable')
+      /\bfunction\s+findPackagedCodexExecutable\s*\(/.test(patched) ||
+      /\b(?:const|let|var)\s+packagedCodexExecutable\b/.test(patched)
     ) {
       throw new Error(
         'Codex CLI packaged lookup changed; review the prior patch before upgrading.',
@@ -224,8 +224,10 @@ function applyPatches(source) {
   }
   // Refuse a malformed mixed-format wrapper even when the new call is
   // already present; duplicate top-level declarations are invalid ESM.
-  const helperCount = patched.split('function findPackagedCodexExecutable() {').length - 1
-  const callCount = patched.split('const packagedCodexExecutable').length - 1
+  const helperCount =
+    patched.match(/\bfunction\s+findPackagedCodexExecutable\s*\(/g)?.length ?? 0
+  const callCount =
+    patched.match(/\b(?:const|let|var)\s+packagedCodexExecutable\b/g)?.length ?? 0
   if (helperCount !== 1 || callCount !== 1) {
     throw new Error(
       'Codex CLI packaged lookup changed; review the prior patch before upgrading.',

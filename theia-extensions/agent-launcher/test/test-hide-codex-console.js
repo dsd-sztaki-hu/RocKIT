@@ -280,6 +280,16 @@ test('the patch script rejects drifted legacy insertions before adding ESM decla
     `${legacyHelper.replace('electron-builder re-homes', 'locally modified packaging re-homes')}\n\n${legacyAnchor}`,
   )
   assert.throws(() => applyPatches(mixedFormat), /packaged lookup changed/)
+  const whitespaceHelper = freshPatched.replace(
+    legacyAnchor,
+    `function findPackagedCodexExecutable () { return null; }\n\n${legacyAnchor}`,
+  )
+  assert.throws(() => applyPatches(whitespaceHelper), /packaged lookup changed/)
+  const alternateLocal = freshPatched.replace(
+    legacyAnchor,
+    `${legacyAnchor}\n  let packagedCodexExecutable;`,
+  )
+  assert.throws(() => applyPatches(alternateLocal), /packaged lookup changed/)
 })
 
 test(
