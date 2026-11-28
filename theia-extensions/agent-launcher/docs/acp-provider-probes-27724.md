@@ -1299,3 +1299,44 @@ must be completed before claiming release verification across the plan's
 supported targets. The user will smoke test the branch on Windows and a
 colleague will smoke test it on macOS; this report claims Linux verification
 only until their results are available.
+
+## Windows and macOS smoke handoff
+
+Use a package built from this branch's current commit (record its full SHA,
+installer type, OS version, and CPU architecture). This branch is **not
+pushed**, so an installer built from the published branch would test older
+code. A fresh test profile and a disposable RO-Crate whose path contains
+spaces make discovery and path handling observable without disturbing a
+normal profile.
+
+For each installed provider, record the local adapter/CLI version and the
+negotiated ACP version. Codex should appear with **no standalone Codex CLI**;
+Claude, OpenCode, Gemini, Qwen, and ZCode need their local entry points.
+ZCode also needs its desktop headless CLI. Pi requires the explicitly
+configured MCP-forwarding adapter (`ROCKIT_ACP_PI_ADAPTER`); stock `pi-acp`
+must remain unavailable. DeepSeek remains out of this round.
+
+1. Open **In RocKIT** for the provider. If it is unavailable, capture the
+   exact install, authentication, or protocol message instead of treating
+   those as the same failure.
+2. Send a prompt and confirm text appears incrementally and the turn
+   completes. Send a longer prompt, click **Stop** during output, then send
+   another prompt in the same chat.
+3. Ask for the crate root title **using the RO-Crate MCP tool**. Confirm a
+   real `read_crate` activity/tool call and the fixture's exact title;
+   a plain-text guess or direct file read does not count.
+4. Close and reopen that chat from History. Confirm the transcript is
+   readable with no duplicate messages; note whether native provider
+   resume occurs or RocKIT starts a new provider session with a notice.
+5. Quit RocKIT while a turn is active. Confirm the app and its ACP process
+   and provider children exit. For agents that have **In terminal**, launch
+   that entry too and confirm its existing MCP setup flow still works.
+
+Record each provider as `pass`, `blocked` (with the exact prerequisite), or
+`fail` (with the first failing step). For a failure, retain the app error
+text and sanitized logs, the detected executable path, provider version,
+wire version, OS/architecture, and the shortest reproduction steps. Do not
+include login tokens or API keys. Windows should include a path with spaces
+and a supported `.cmd` entry point such as OpenCode; ZCode's `ZCODE_BIN`
+must instead name a directly spawnable CLI, not a `.cmd` shim. macOS should
+record whether the package and provider are arm64 or x64.
