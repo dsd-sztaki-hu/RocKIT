@@ -14,7 +14,10 @@
 // upstream's only error listener on the archive stream belongs to the
 // already-settled header promise, so an error during a body write was
 // swallowed and the piped file stream (unpiped by the error) never
-// ended — createPackageFromStreams hung instead of rejecting.
+// ended — createPackageFromStreams hung instead of rejecting. The
+// watcher is raced against every await in the body loop (packed writes,
+// unpacked copies, symlink recreation), so a hang cannot hide behind
+// any one of them.
 //
 // The other two patches keep the same write path fast enough for
 // release runs without changing a single archive byte:
@@ -41,19 +44,25 @@ const EXPECTED_VERSIONS = {
 }
 
 // disk.js: streamFilesystem must not settle before the bytes are on
-// disk, and an archive write error must reject it promptly. Three
-// anchors build that:
+// disk, and an archive write error must reject it promptly no matter
+// which body operation is being awaited. Five anchors build that:
 //   - the head anchor (the anchor includes the compiler-generated
 //     destructuring line, unique to streamFilesystem) installs a
 //     diskError watcher right after the write stream is created;
 //   - the body anchor races each packed-file write against that
 //     watcher, so a mid-body error fails the loop instead of hanging
 //     on the read stream that the error's unpipe left unfinished;
+//   - the unpacked anchor races each unpacked-file copy the same way:
+//     a stalled unpacked Readable must not hide an archive error that
+//     already fired;
+//   - the symlink anchor (its `file.` arguments distinguish it from
+//     writeFileListToStream's sibling call, a path electron-builder
+//     does not use) races the unpacked symlink recreation too, so an
+//     error firing mid-links still rejects promptly;
 //   - the tail anchor (it includes the following function declaration
-//     so the sibling `return out.end()` in writeFileListToStream, a
-//     path electron-builder does not use, cannot match by accident)
-//     awaits the stream's finish, raced against the same watcher so an
-//     error that fired between body writes still rejects.
+//     for the same sibling-exclusion reason) awaits the stream's
+//     finish, raced against the same watcher so an error that fired
+//     between body writes still rejects.
 const diskWatchAnchor =
   'async function streamFilesystem(dest, filesystem, lists) {\n    var _a, e_1, _b, _c;\n    const out = await createFilesystemWriteStream(filesystem, dest);'
 const diskWatchReplacement = `${diskWatchAnchor}
@@ -70,6 +79,15 @@ const diskBodyAnchor =
 const diskBodyReplacement = `                // RocKIT safeguard: fail the loop as soon as the archive write
                 // fails instead of hanging on the unpiped file stream.
                 await Promise.race([streamTransformedFile(file.streamGenerator(), out), diskError]);`
+const diskUnpackedAnchor =
+  '                await pipeline(file.streamGenerator(), writeStream);'
+const diskUnpackedReplacement = `                // RocKIT safeguard: fail the loop as soon as the archive write
+                // fails instead of waiting out a stalled unpacked copy.
+                await Promise.race([pipeline(file.streamGenerator(), writeStream), diskError]);`
+const diskSymlinkAnchor = '        await createSymlink(dest, file.filename, file.link);'
+const diskSymlinkReplacement = `        // RocKIT safeguard: reject promptly even while the error fires
+        // during symlink recreation.
+        await Promise.race([createSymlink(dest, file.filename, file.link), diskError]);`
 const diskFlushAnchor = '    return out.end();\n}\nfunction readArchiveHeaderSync'
 const diskFlushReplacement = `    // RocKIT safeguard: resolve only after the archive is fully flushed,
     // and reject promptly if the archive write failed at any point.
@@ -139,6 +157,8 @@ function applyDiskFlushPatch(source) {
   const patched =
     source.includes(diskWatchReplacement) &&
     source.includes(diskBodyReplacement) &&
+    source.includes(diskUnpackedReplacement) &&
+    source.includes(diskSymlinkReplacement) &&
     source.includes(diskFlushReplacement)
   if (patched) {
     return source
@@ -148,6 +168,8 @@ function applyDiskFlushPatch(source) {
   if (
     source.includes(diskWatchReplacement) ||
     source.includes(diskBodyReplacement) ||
+    source.includes(diskUnpackedReplacement) ||
+    source.includes(diskSymlinkReplacement) ||
     source.includes(diskFlushReplacement)
   ) {
     throw new Error(
@@ -157,6 +179,8 @@ function applyDiskFlushPatch(source) {
   if (
     countOccurrences(source, diskWatchAnchor) !== 1 ||
     countOccurrences(source, diskBodyAnchor) !== 1 ||
+    countOccurrences(source, diskUnpackedAnchor) !== 1 ||
+    countOccurrences(source, diskSymlinkAnchor) !== 1 ||
     countOccurrences(source, diskFlushAnchor) !== 1
   ) {
     throw new Error(
@@ -166,6 +190,8 @@ function applyDiskFlushPatch(source) {
   return source
     .replace(diskWatchAnchor, diskWatchReplacement)
     .replace(diskBodyAnchor, diskBodyReplacement)
+    .replace(diskUnpackedAnchor, diskUnpackedReplacement)
+    .replace(diskSymlinkAnchor, diskSymlinkReplacement)
     .replace(diskFlushAnchor, diskFlushReplacement)
 }
 
@@ -299,6 +325,10 @@ module.exports = {
     diskWatchReplacement,
     diskBodyAnchor,
     diskBodyReplacement,
+    diskUnpackedAnchor,
+    diskUnpackedReplacement,
+    diskSymlinkAnchor,
+    diskSymlinkReplacement,
     diskFlushAnchor,
     diskFlushReplacement,
     queueDeclaration,

@@ -38,6 +38,8 @@ function pristineDisk(patched) {
   return patched
     .replaceAll(patches.diskWatchReplacement, patches.diskWatchAnchor)
     .replaceAll(patches.diskBodyReplacement, patches.diskBodyAnchor)
+    .replaceAll(patches.diskUnpackedReplacement, patches.diskUnpackedAnchor)
+    .replaceAll(patches.diskSymlinkReplacement, patches.diskSymlinkAnchor)
     .replaceAll(patches.diskFlushReplacement, patches.diskFlushAnchor)
 }
 
@@ -112,6 +114,22 @@ fs.createWriteStream = function delayedCreateWriteStream(file, options) {
   return delayed
 }
 
+// The stalled-await tests arm this to hold one fs.promises.symlink
+// call pending forever, standing in for a symlink recreation that
+// outlives an already-fired archive write error. wrapped-fs captures
+// fs.promises.symlink when the asar modules below first load, so the
+// interposition must be installed before that require. Inert (a plain
+// passthrough) while disarmed.
+const realSymlink = fs.promises.symlink
+let holdSymlink = null
+fs.promises.symlink = function possiblyHeldSymlink(target, linkPath, linkType) {
+  if (!holdSymlink) {
+    return realSymlink(target, linkPath, linkType)
+  }
+  holdSymlink = null
+  return new Promise(() => {})
+}
+
 const installedAsar = require(
   path.join(repoRoot, 'node_modules', '@electron/asar', 'lib', 'asar.js'),
 )
@@ -149,6 +167,75 @@ function singleChunkStream(content) {
         this.push(null)
       },
     })
+}
+
+/**
+ * A stream generator for an unpacked entry whose copy never finishes:
+ * the first invocation feeds the integrity hash a short finite stream,
+ * and every later invocation - the actual unpacked copy in disk.js -
+ * yields a Readable that pushes a chunk every 10ms and never ends.
+ * This is the stalled unpacked copy from the review finding. The
+ * pushes ride unref'ed timers; stop() tears the streams down.
+ */
+function neverEndingUnpackedStream() {
+  const timers = new Set()
+  const streams = []
+  let invocations = 0
+  return {
+    streamGenerator: () => {
+      invocations += 1
+      if (invocations === 1) {
+        return singleChunkStream(Buffer.alloc(32, 0x44))()
+      }
+      const stream = new Readable({
+        read() {
+          const timer = setTimeout(() => {
+            timers.delete(timer)
+            if (!this.destroyed) {
+              this.push(Buffer.alloc(32, 0x43))
+            }
+          }, 10)
+          timer.unref()
+          timers.add(timer)
+        },
+      })
+      streams.push(stream)
+      return stream
+    },
+    stop() {
+      for (const timer of timers) {
+        clearTimeout(timer)
+      }
+      timers.clear()
+      for (const stream of streams) {
+        stream.destroy()
+      }
+      streams.length = 0
+    },
+  }
+}
+
+/**
+ * Packs `streams` into `output` with the `onWrite`-th write of the
+ * archive stream (3 = the first body chunk) failing, and reports how
+ * createPackageFromStreams settled. The unref'ed race timeout turns a
+ * hang - the reviewed bug - into a verdict instead of a stuck suite.
+ */
+async function packWithFailingWrite(module, output, streams, onWrite) {
+  failArchiveWrite = { file: output, onWrite, message: 'injected disk failure' }
+  try {
+    return await Promise.race([
+      module.createPackageFromStreams(output, streams).then(
+        () => 'resolved',
+        (error) => `rejected: ${error.message}`,
+      ),
+      new Promise((resolve) => {
+        setTimeout(() => resolve('hung'), 2000).unref()
+      }),
+    ])
+  } finally {
+    failArchiveWrite = null
+  }
 }
 
 test('the patch script round-trips the installed sources and stays idempotent', () => {
@@ -195,6 +282,16 @@ test('the patch script refuses drifted upstream code without writing', () => {
     'await streamTransformedFile(file.streamGenerator(), out, {});',
   )
   assert.throws(() => applyDiskFlushPatch(driftedBody), /stream finalization changed/)
+  const driftedUnpacked = pristineDisk(installed.disk).replace(
+    'await pipeline(file.streamGenerator(), writeStream);',
+    'await pipeline(file.streamGenerator(), writeStream, {});',
+  )
+  assert.throws(() => applyDiskFlushPatch(driftedUnpacked), /stream finalization changed/)
+  const driftedSymlink = pristineDisk(installed.disk).replace(
+    'await createSymlink(dest, file.filename, file.link);',
+    'await createSymlink(dest, file.filename, file.link, {});',
+  )
+  assert.throws(() => applyDiskFlushPatch(driftedSymlink), /stream finalization changed/)
   const corruptedDisk = installed.disk.replace(
     'out.once("error", reject);',
     'out.once("err", reject);',
@@ -203,6 +300,11 @@ test('the patch script refuses drifted upstream code without writing', () => {
   // A half-applied safeguard must fail closed rather than patch around.
   const halfPatchedDisk = installed.disk.replace(patches.diskBodyReplacement, '')
   assert.throws(() => applyDiskFlushPatch(halfPatchedDisk), /stream finalization changed/)
+  const halfPatchedUnpacked = installed.disk.replace(patches.diskUnpackedReplacement, '')
+  assert.throws(
+    () => applyDiskFlushPatch(halfPatchedUnpacked),
+    /stream finalization changed/,
+  )
   const corruptedWatch = installed.disk.replace(
     'const diskError = new Promise((_, reject) => out.once("error", reject));',
     'const diskError = new Promise((_, reject) => out.once("err", reject));',
@@ -333,30 +435,6 @@ test('an archive write error rejects packaging instead of hanging it', async () 
   const packedFast = entry('fast.bin', false, singleChunkStream(content))
   const unpackedFast = entry('side.bin', true, singleChunkStream(content))
 
-  /**
-   * Packs `streams` into `output` with the `onWrite`-th write of the
-   * archive stream (3 = the first body chunk) failing with the given
-   * message, and reports how createPackageFromStreams settled. The
-   * unref'ed race timeout turns a hang - the reviewed bug - into a
-   * verdict instead of a stuck suite.
-   */
-  const packWithFailingWrite = async (module, output, streams, onWrite) => {
-    failArchiveWrite = { file: output, onWrite, message: 'injected disk failure' }
-    try {
-      return await Promise.race([
-        module.createPackageFromStreams(output, streams).then(
-          () => 'resolved',
-          (error) => `rejected: ${error.message}`,
-        ),
-        new Promise((resolve) => {
-          setTimeout(() => resolve('hung'), 2000).unref()
-        }),
-      ])
-    } finally {
-      failArchiveWrite = null
-    }
-  }
-
   const output = path.join(os.tmpdir(), `rockit-asar-write-error-${process.pid}.asar`)
   try {
     // A body write failing while its read stream is still flowing must
@@ -400,6 +478,111 @@ test('an archive write error rejects packaging instead of hanging it', async () 
         'canary must reproduce the previous safeguard hang',
       )
     } finally {
+      fs.rmSync(canary, { force: true })
+      fs.rmSync(`${canary}.unpacked`, { recursive: true, force: true })
+    }
+  } finally {
+    fs.rmSync(staged.root, { recursive: true, force: true })
+  }
+})
+
+test('write errors during stalled unpacked copies and symlinks reject packaging', async () => {
+  const installed = installedSources()
+  const content = Buffer.alloc(64, 0x42)
+  const entry = (name, unpacked, streamGenerator) => ({
+    type: 'file',
+    path: name,
+    unpacked,
+    stat: { mode: 0o100644, size: content.length },
+    streamGenerator,
+  })
+  const packedFast = entry('fast.bin', false, singleChunkStream(content))
+  // An unpacked link whose recreation is held pending forever.
+  const heldLink = {
+    type: 'link',
+    path: 'sym',
+    unpacked: true,
+    symlink: 'side.bin',
+    stat: { mode: 0o120777 },
+  }
+  /** Runs `run` with one fs.promises.symlink call held pending. */
+  const withHeldSymlink = async (run) => {
+    holdSymlink = {}
+    try {
+      return await run()
+    } finally {
+      holdSymlink = null
+    }
+  }
+
+  const output = path.join(os.tmpdir(), `rockit-asar-stalled-${process.pid}.asar`)
+  const stalled = neverEndingUnpackedStream()
+  try {
+    // The archive error fires while the unpacked copy's Readable never
+    // ends - the reviewer's reproduction. The unpacked race must
+    // reject that very await instead of waiting the stream out.
+    assert.equal(
+      await packWithFailingWrite(
+        installedAsar,
+        output,
+        [packedFast, entry('side.bin', true, stalled.streamGenerator)],
+        3,
+      ),
+      'rejected: injected disk failure',
+      'write error during a stalled unpacked copy must reject packaging',
+    )
+    // The same while an unpacked symlink is being recreated.
+    assert.equal(
+      await withHeldSymlink(() =>
+        packWithFailingWrite(installedAsar, output, [packedFast, heldLink], 3),
+      ),
+      'rejected: injected disk failure',
+      'write error during symlink recreation must reject packaging',
+    )
+  } finally {
+    stalled.stop()
+    fs.rmSync(output, { force: true })
+    fs.rmSync(`${output}.unpacked`, { recursive: true, force: true })
+  }
+
+  // The previous safeguard - which raced only packed writes and the
+  // final flush - must hang on the same inputs: the canary proving
+  // this test detects the reviewed gap. It is exactly the installed
+  // source with the two new races reversed.
+  const previousSafeguard = (source) =>
+    source
+      .replaceAll(patches.diskUnpackedReplacement, patches.diskUnpackedAnchor)
+      .replaceAll(patches.diskSymlinkReplacement, patches.diskSymlinkAnchor)
+  const staged = stagePackage(path.join(repoRoot, 'node_modules', '@electron/asar'), {
+    'lib/disk.js': previousSafeguard(installed.disk),
+  })
+  try {
+    const previousAsar = require(path.join(staged.staged, 'lib', 'asar.js'))
+    const canary = path.join(
+      os.tmpdir(),
+      `rockit-asar-stalled-previous-${process.pid}.asar`,
+    )
+    const stalledCanary = neverEndingUnpackedStream()
+    try {
+      assert.equal(
+        await packWithFailingWrite(
+          previousAsar,
+          canary,
+          [packedFast, entry('side.bin', true, stalledCanary.streamGenerator)],
+          3,
+        ),
+        'hung',
+        'canary must reproduce the stalled unpacked-copy hang',
+      )
+      assert.equal(
+        await withHeldSymlink(() =>
+          packWithFailingWrite(previousAsar, canary, [packedFast, heldLink], 3),
+        ),
+        'hung',
+        'canary must reproduce the symlink-recreation hang',
+      )
+    } finally {
+      stalledCanary.stop()
       fs.rmSync(canary, { force: true })
       fs.rmSync(`${canary}.unpacked`, { recursive: true, force: true })
     }
