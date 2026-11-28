@@ -1352,7 +1352,7 @@ class NativeAgentChatView extends React.Component<
     }
     if (provider !== 'codex') {
       return (
-        <svg viewBox="0 0 16 16" className="native-agent-provider-icon-svg">
+        <svg viewBox="0 0 16 16" className="native-agent-provider-icon-svg" aria-hidden="true">
           <path
             d="M7.25 1h1.5v2.05c1.98.18 3.5 1.74 3.5 3.7V9h1.25a.75.75 0 010 1.5H12.2A4.5 4.5 0 013.8 10.5H2.5a.75.75 0 010-1.5H3.75V6.75c0-1.96 1.52-3.52 3.5-3.7V1zM5.25 7.25a.9.9 0 100 1.8.9.9 0 000-1.8zm5.5 0a.9.9 0 100 1.8.9.9 0 000-1.8zM8 11.9a2.8 2.8 0 01-2.6-1.7h5.2A2.8 2.8 0 018 11.9z"
             fill="currentColor"
