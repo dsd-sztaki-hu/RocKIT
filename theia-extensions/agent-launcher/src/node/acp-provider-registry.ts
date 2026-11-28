@@ -107,6 +107,23 @@ export interface AcpProviderDescriptor {
    * companion message when absent.
    */
   readonly missingCompanionsHint?: (context: AcpDetectionContext) => string
+  /**
+   * Mode values verified to auto-approve work on their own, beyond the
+   * shared auto/bypass/yolo detection — ZCode's `guarded` (yolo semantics
+   * plus a one-time approval on AST-recognized dangerous shell commands)
+   * and `edit` (auto-allows file edits), per the official CLI's own
+   * permission checker. Copied into the resolved launch so the shared
+   * client's manual-approval enforcement classifies them like yolo.
+   */
+  readonly autoApprovingModeValues?: readonly string[]
+  /**
+   * Manual permission-mode values verified to ask before acting, in switch
+   * preference order — ZCode's `build`, whose real permission round trips
+   * were verified live. Copied into the resolved launch; the shared client
+   * switches an auto-approving session to the first offered value from
+   * this list, and fails closed when the vocabulary offers none.
+   */
+  readonly manualModeValues?: readonly string[]
   /** Sign-in instructions surfaced on authentication failures. */
   readonly loginInstructions: string
   /** Install hint surfaced when the entry point is not detected. */
@@ -373,6 +390,9 @@ function zcodeCliBundleCandidates(context: AcpDetectionContext): string[] {
  *    accepts a PATH hit there only when it is a JS entry — a property an
  *    extension-less PATH name cannot prove without resolving its symlink
  *    target — so Linux relies on the bundle locations (or ZCODE_BIN).
+ *    On Windows only a directly spawnable `zcode.exe` counts, because the
+ *    bridge launches the pinned non-JS ZCODE_BIN itself with no shell and
+ *    Node refuses .cmd/.bat shims there.
  * 3. The official desktop-app bundle locations, in the bridge's order.
  *
  * Returns the exact resolved target, or undefined when the CLI is not
@@ -385,7 +405,25 @@ function resolveZcodeHeadlessCli(context: AcpDetectionContext): string | undefin
       ? explicit
       : undefined
   }
-  if (context.platform !== 'linux') {
+  if (context.platform === 'win32') {
+    // Windows PATH accepts only a real executable: the published bridge
+    // spawns the pinned non-JS ZCODE_BIN directly (`[zcodeBin, app-server,
+    // --stdio]`, no shell — `backend/resolve.js`), Node itself refuses
+    // .cmd/.bat shims on a direct spawn (CVE-2024-27980), and an
+    // extension-less file is not executable on Windows at all. npm-style
+    // `zcode.cmd` shims are therefore skipped on purpose and resolution
+    // continues to the desktop bundle's `zcode.cjs`, which the bridge runs
+    // through an explicit Node.
+    const onPath = findExecutableInDirs(
+      context,
+      ['zcode'],
+      parsePathEntries(context.env.PATH ?? '', context.platform),
+      ['.exe'],
+    )
+    if (onPath) {
+      return onPath
+    }
+  } else if (context.platform !== 'linux') {
     const onPath = findExecutableInDirs(
       context,
       ['zcode'],
@@ -444,10 +482,12 @@ function zcodeMissingRuntimeHint(context: AcpDetectionContext): string {
  *   `yolo` default — so the default replaces only `yolo`, never a user
  *   choice; a user's own `ZCODE_ACP_MODE` flows through the inherited
  *   environment untouched. The shared client's manual-approval enforcement
- *   stays inherited (`require-manual`): a session that still starts
- *   auto-approving fails setup, and build-mode sessions surface the
- *   bridge's real permission requests instead (verified live, #27724
- *   checkpoint 6).
+ *   stays inherited (`require-manual`) with the ZCode vocabulary attached:
+ *   a session that still starts auto-approving (yolo, guarded, edit) is
+ *   switched to the verified manual `build` before any prompt — failing
+ *   setup only when its vocabulary offers no manual choice — and
+ *   build-mode sessions surface the bridge's real permission requests
+ *   instead (verified live, #27724 checkpoint 6).
  */
 function zcodeCompanionEnv(
   companions: Record<string, string>,
@@ -575,12 +615,25 @@ export const ACP_PROVIDER_DESCRIPTORS: readonly AcpProviderDescriptor[] = [
     resolveCompanions: resolveZcodeCompanions,
     missingCompanionsHint: zcodeMissingRuntimeHint,
     companionEnv: (companions, context) => zcodeCompanionEnv(companions, context),
+    // ZCode's mode ladder (plan | build | edit | guarded | yolo), read from
+    // the official CLI's own permission checker (ZCode-4.0.0 .deb,
+    // app-server 0.18.0): `guarded` and `yolo` allow work through the yolo
+    // path ("Yolo mode bypasses permission prompts"), `edit` auto-allows
+    // file-edit tools ("Edit mode allows file edit tools"), while `build`
+    // asks before consequential tools (verified live in checkpoint 6: real
+    // permission round trips). `plan` is read-only planning — more
+    // restrictive than build — and stays untouched. The shared client
+    // therefore treats guarded/edit like yolo and switches such a session
+    // to the verified manual `build`, failing closed when the peer's
+    // vocabulary offers no build.
+    autoApprovingModeValues: ['guarded', 'edit'],
+    manualModeValues: ['build'],
     loginInstructions:
       'Sign in to the ZCode desktop app once so ~/.zcode/v2/config.json exists; the bridge reads its GLM credentials from there. Hosted credentials are required: the backend has no local model path a custom provider can fill.',
     installHint:
       'Install the ZCode ACP server and the ZCode desktop app: npm install -g zcode-acp-server, plus the app whose bundle carries the headless CLI the bridge spawns (Linux .deb: /opt/ZCode/resources/glm/zcode.cjs; also resolved through an absolute ZCODE_BIN, or PATH on Windows/macOS).',
     availabilityNote:
-      'new chats start in the bridge\u2019s low-privilege build mode (tool calls ask for approval in the chat) unless your own ZCODE_ACP_MODE or bridge session config chooses otherwise; turns need the ZCode desktop app\u2019s hosted GLM sign-in.',
+      'new chats start in the bridge\u2019s low-privilege build mode (tool calls ask for approval in the chat) unless your own ZCODE_ACP_MODE or bridge session config chooses otherwise; a session that still starts auto-approving (yolo, guarded, edit) is switched to the verified manual build mode for the RocKIT chat — or refused when its mode vocabulary offers no manual choice — and turns need the ZCode desktop app\u2019s hosted GLM sign-in.',
     // #27724 checkpoint 6: enabled. The full live acceptance through the
     // real shared ACP client passed 12/12 three consecutive runs (streamed
     // turns; one early-stream and two mid-stream cancels with the model
@@ -732,14 +785,15 @@ function findExecutableInDirs(
   context: AcpDetectionContext,
   candidates: readonly string[],
   dirs: readonly string[],
+  extensions?: readonly string[],
 ): string | undefined {
-  const extensions = executableExtensions(context.platform)
+  const exts = extensions ?? executableExtensions(context.platform)
   const uniqueDirs = [...new Set(dirs)].filter((dir) =>
     isAbsoluteForPlatform(dir, context.platform),
   )
   for (const dir of uniqueDirs) {
     for (const candidate of candidates) {
-      for (const ext of extensions) {
+      for (const ext of exts) {
         const full = path.join(dir, `${candidate}${ext}`)
         if (context.exists(full)) {
           return full
@@ -820,6 +874,10 @@ export function detectAcpProviderLaunch(
     ...(descriptor.workspaceTrustHint
       ? { workspaceTrustHint: descriptor.workspaceTrustHint }
       : {}),
+    ...(descriptor.autoApprovingModeValues
+      ? { autoApprovingModeValues: descriptor.autoApprovingModeValues }
+      : {}),
+    ...(descriptor.manualModeValues ? { manualModeValues: descriptor.manualModeValues } : {}),
     label: `${descriptor.label} ACP entry point`,
     source: 'path',
     loginInstructions: descriptor.loginInstructions,
@@ -844,6 +902,29 @@ function entryPointInstalled(
   return Boolean(
     findExecutableInDirs(context, descriptor.executables, acpSearchDirs(descriptor, context)),
   )
+}
+
+/**
+ * The availability detail for an entry point whose runtime pieces did not
+ * resolve. Falls back through the provider's own hint, the by-name
+ * companion list, and a generic runtime sentence — never crashing on a
+ * descriptor whose pieces resolve only through `resolveCompanions` (no
+ * companion names, no custom hint): the availability scan must report a
+ * missing runtime, not throw.
+ */
+export function missingCompanionRuntimeDetail(
+  descriptor: AcpProviderDescriptor,
+  context: AcpDetectionContext,
+): string {
+  const hint = descriptor.missingCompanionsHint?.(context)
+  if (hint) {
+    return hint
+  }
+  const names = descriptor.requiredCompanions?.join(', ')
+  if (names) {
+    return `install ${names} (${descriptor.installHint})`
+  }
+  return `its required runtime piece did not resolve (${descriptor.installHint})`
 }
 
 /** True when every runtime companion executable resolves. */
@@ -886,12 +967,10 @@ export function detectAcpProviderStatuses(
           provider,
           label: descriptor.label,
           available: false,
-          detail: `Entry point found, but its runtime is missing: ${
-            descriptor.missingCompanionsHint?.(context) ??
-            `install ${descriptor.requiredCompanions!.join(
-              ', ',
-            )} (${descriptor.installHint})`
-          }`,
+          detail: `Entry point found, but its runtime is missing: ${missingCompanionRuntimeDetail(
+            descriptor,
+            context,
+          )}`,
         }
       }
       return {

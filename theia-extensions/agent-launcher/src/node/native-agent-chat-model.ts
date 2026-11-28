@@ -7,6 +7,7 @@
 import type {
   NativeAgentMessage,
   NativeAgentMcpServer,
+  NativeAgentNoticeKind,
   NativeAgentSession,
 } from '../common/native-agent-protocol'
 
@@ -145,6 +146,24 @@ export function appendMessage(
   details?: NativeAgentMessage['details'],
 ): NativeAgentMessage {
   const message = createMessage(role, text, streaming, details)
+  admitMessage(session, message)
+  return message
+}
+
+/**
+ * Appends a system message the chat timeline shows as a user-facing
+ * notice: the actionable reason a chat is read-only, or the note that a
+ * new provider session continues an earlier transcript. All other system
+ * messages (start/stop/sign-in bookkeeping) stay hidden technical
+ * chatter, so this marker is the selective channel between them.
+ */
+export function appendNoticeMessage(
+  session: NativeAgentSession,
+  notice: NativeAgentNoticeKind,
+  text: string,
+): NativeAgentMessage {
+  const message = createMessage('system', text)
+  message.notice = notice
   admitMessage(session, message)
   return message
 }

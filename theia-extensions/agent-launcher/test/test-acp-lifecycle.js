@@ -522,6 +522,167 @@ test('a resume returning an unswitchable auto mode fails and never prompts', asy
   })
 })
 
+/**
+ * A launch carrying the ZCode bridge's verified mode vocabulary: guarded
+ * and edit auto-approve work (the official CLI's own permission checker
+ * runs them through the yolo path / auto-allows file edits), so both are
+ * classified like yolo and switched to the verified manual build mode.
+ */
+function zcodeLaunch(mode, logPath, overrides = {}) {
+  return mockLaunch(mode, logPath, {
+    autoApprovingModeValues: ['guarded', 'edit'],
+    manualModeValues: ['build'],
+    ...overrides,
+  })
+}
+
+test('a ZCode bridge-shaped guarded session is switched to the verified manual build mode', async () => {
+  await withTempLog(async (logPath, cwd) => {
+    const record = makeRecord(cwd)
+    // The published bridge sends BOTH the v1 modes state and the v2-shaped
+    // configOptions in session/new; the switch goes through the v1 wire's
+    // session/set_mode with the spec's modeId field.
+    const adapter = new AcpAgentAdapter(zcodeLaunch('v1-zcode-guarded', logPath), record, () => {})
+    await adapter.send('hello')
+    await waitFor(() => record.session.status === 'ready', 'turn completion after mode switch')
+    await shutdown(adapter, logPath)
+
+    const switchRequest = received(logPath, 'session/set_mode')[0]
+    assert.ok(switchRequest, 'the guarded mode was switched away')
+    assert.equal(switchRequest.params.modeId, 'build', 'switched to the verified manual build')
+    assert.equal(received(logPath, 'session/set_config_option').length, 0)
+    assert.equal(received(logPath, 'session/prompt').length, 1)
+    // The switch happens before the first prompt reaches the agent.
+    const log = readLog(logPath).map((entry) => entry.message)
+    const switchIndex = log.findIndex((message) => message.method === 'session/set_mode')
+    const promptIndex = log.findIndex((message) => message.method === 'session/prompt')
+    assert.ok(switchIndex >= 0 && promptIndex > switchIndex, 'switch precedes the prompt')
+    const activity = record.session.messages.find(
+      (message) => message.role === 'activity' && /approval mode set to build/.test(message.text),
+    )
+    assert.ok(activity, 'the manual switch was reported in the chat')
+  })
+})
+
+test('a ZCode session sending only the v1 modes state is switched the same way', async () => {
+  await withTempLog(async (logPath, cwd) => {
+    const record = makeRecord(cwd)
+    const adapter = new AcpAgentAdapter(
+      zcodeLaunch('v1-zcode-guarded-modes-only', logPath),
+      record,
+      () => {},
+    )
+    await adapter.send('hello')
+    await waitFor(() => record.session.status === 'ready', 'turn completion after mode switch')
+    await shutdown(adapter, logPath)
+
+    const switchRequest = received(logPath, 'session/set_mode')[0]
+    assert.ok(switchRequest, 'the modes-state guarded mode was switched away')
+    assert.equal(switchRequest.params.modeId, 'build')
+    assert.equal(received(logPath, 'session/prompt').length, 1)
+  })
+})
+
+test('retained ZCode yolo and edit sessions are switched to build, not trusted', async () => {
+  for (const peerMode of ['v1-zcode-yolo', 'v1-zcode-edit']) {
+    await withTempLog(async (logPath, cwd) => {
+      const record = makeRecord(cwd)
+      const adapter = new AcpAgentAdapter(zcodeLaunch(peerMode, logPath), record, () => {})
+      await adapter.send('hello')
+      await waitFor(() => record.session.status === 'ready', `turn completion (${peerMode})`)
+      await shutdown(adapter, logPath)
+
+      const switchRequest = received(logPath, 'session/set_mode')[0]
+      assert.ok(switchRequest, `${peerMode}: the auto-approving mode was switched away`)
+      assert.equal(switchRequest.params.modeId, 'build')
+      assert.equal(received(logPath, 'session/prompt').length, 1)
+    })
+  }
+})
+
+test('a ZCode session already in the manual build mode runs without a switch', async () => {
+  await withTempLog(async (logPath, cwd) => {
+    const record = makeRecord(cwd)
+    const adapter = new AcpAgentAdapter(zcodeLaunch('v1-zcode-build', logPath), record, () => {})
+    await adapter.send('hello')
+    await waitFor(() => record.session.status === 'ready', 'turn completion')
+    await shutdown(adapter, logPath)
+
+    assert.equal(received(logPath, 'session/set_mode').length, 0, 'no switch for a build session')
+    assert.equal(received(logPath, 'session/set_config_option').length, 0)
+    assert.equal(received(logPath, 'session/prompt').length, 1)
+  })
+})
+
+test('a ZCode vocabulary without the verified manual mode fails closed', async () => {
+  await withTempLog(async (logPath, cwd) => {
+    const record = makeRecord(cwd)
+    const adapter = new AcpAgentAdapter(zcodeLaunch('v1-zcode-no-build', logPath), record, () => {})
+    await assert.rejects(
+      adapter.send('hello'),
+      (error) => {
+        assert.match(error.message, /cannot run with manual approvals/)
+        assert.match(error.message, /auto-approving permission mode "guarded"/)
+        assert.match(error.message, /offers no manual permission choice/)
+        assert.match(error.message, /verified manual modes: build/)
+        return true
+      },
+    )
+    assert.equal(received(logPath, 'session/prompt').length, 0)
+    assert.equal(
+      received(logPath, 'session/set_mode').length,
+      0,
+      'without a verified manual choice there is nothing to switch to',
+    )
+    const pids = [...new Set(readLog(logPath).map((entry) => entry.pid))]
+    await waitFor(() => pids.every(isDead), 'failed-setup connection release')
+  })
+})
+
+test('a ZCode guarded session whose switch is rejected fails closed', async () => {
+  await withTempLog(async (logPath, cwd) => {
+    const record = makeRecord(cwd)
+    const adapter = new AcpAgentAdapter(zcodeLaunch('v1-zcode-reject', logPath), record, () => {})
+    await assert.rejects(
+      adapter.send('hello'),
+      (error) => {
+        assert.match(error.message, /cannot run with manual approvals/)
+        assert.match(error.message, /auto-approving permission mode "guarded"/)
+        assert.match(error.message, /manual permission choice "build"/)
+        assert.match(error.message, /mode switch rejected by policy/)
+        return true
+      },
+    )
+    assert.equal(received(logPath, 'session/prompt').length, 0)
+    const pids = [...new Set(readLog(logPath).map((entry) => entry.pid))]
+    await waitFor(() => pids.every(isDead), 'failed-setup connection release')
+  })
+})
+
+test('a v2 ZCode-shaped guarded session is switched with the response verified', async () => {
+  await withTempLog(async (logPath, cwd) => {
+    const record = makeRecord(cwd)
+    const adapter = new AcpAgentAdapter(zcodeLaunch('v2-zcode-guarded', logPath), record, () => {})
+    await adapter.send('hello')
+    await waitFor(() => record.session.status === 'ready', 'turn completion after mode switch')
+    await shutdown(adapter, logPath)
+
+    const switchRequest = received(logPath, 'session/set_config_option')[0]
+    assert.ok(switchRequest, 'the guarded mode was switched away')
+    assert.deepEqual(switchRequest.params, {
+      sessionId: record.providerSessionId,
+      configId: 'mode',
+      value: 'build',
+      type: 'id',
+    })
+    assert.equal(received(logPath, 'session/prompt').length, 1)
+    const activity = record.session.messages.find(
+      (message) => message.role === 'activity' && /approval mode set to build/.test(message.text),
+    )
+    assert.ok(activity, 'the verified switch was reported in the chat')
+  })
+})
+
 test('an agent reporting an untrusted workspace surfaces the launch trust hint', async () => {
   await withTempLog(async (logPath, cwd) => {
     const record = makeRecord(cwd)

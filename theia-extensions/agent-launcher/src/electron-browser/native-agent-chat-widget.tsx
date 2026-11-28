@@ -33,6 +33,11 @@ import {
   NativeAgentService,
   NativeAgentSession,
 } from '../common/native-agent-protocol'
+import {
+  buildNativeAgentTimeline,
+  NativeAgentTimelineItem,
+  sessionCompletionIsCurrent,
+} from './native-chat-view-model'
 import './native-agent-chat.css'
 
 export interface NativeAgentChatWidgetOptions {
@@ -46,15 +51,6 @@ export interface NativeAgentChatWidgetOptions {
    */
   resumeSessionId?: string
 }
-
-type NativeAgentTimelineItem =
-  | { type: 'message'; message: NativeAgentMessage }
-  | {
-      type: 'assistant-turn'
-      id: string
-      assistants: NativeAgentMessage[]
-      activities: NativeAgentMessage[]
-    }
 
 type NativeAgentActivityStatus = 'running' | 'done' | 'fail'
 
@@ -483,40 +479,16 @@ class NativeAgentChatView extends React.Component<
   }
 
   protected buildTimeline(messages: NativeAgentMessage[]): NativeAgentTimelineItem[] {
-    const items: NativeAgentTimelineItem[] = []
-    let activeAssistantTurn: Extract<NativeAgentTimelineItem, { type: 'assistant-turn' }> | undefined
-
-    for (const message of messages) {
-      if (message.role === 'system') {
-        continue
-      }
-      if (message.role === 'assistant') {
-        if (!activeAssistantTurn) {
-          activeAssistantTurn = {
-            type: 'assistant-turn',
-            id: message.id,
-            assistants: [],
-            activities: [],
-          }
-          items.push(activeAssistantTurn)
-        }
-        activeAssistantTurn.assistants.push(message)
-        continue
-      }
-
-      if ((message.role === 'activity' || message.role === 'error') && activeAssistantTurn) {
-        activeAssistantTurn.activities.push(message)
-        continue
-      }
-
-      activeAssistantTurn = undefined
-      items.push({ type: 'message', message })
-    }
-
-    return items
+    // See native-chat-view-model.ts: system messages stay hidden technical
+    // chatter unless marked as user-facing notices (the read-only reason,
+    // the new-provider-session note).
+    return buildNativeAgentTimeline(messages)
   }
 
   protected renderTimelineItem(item: NativeAgentTimelineItem): React.ReactNode {
+    if (item.type === 'notice') {
+      return this.renderNotice(item.message)
+    }
     if (item.type === 'message') {
       return this.renderMessage(item.message)
     }
@@ -551,6 +523,30 @@ class NativeAgentChatView extends React.Component<
           {this.localizeMessageRole(message.role)}
         </div>
         {this.renderMessageBody(message)}
+      </div>
+    )
+  }
+
+  /**
+   * One user-facing notice in the timeline: the actionable reason a chat
+   * is read-only, or the note that a new provider session continues an
+   * earlier transcript. Plain text only — the technical system chatter
+   * around these notices stays out of the timeline entirely.
+   */
+  protected renderNotice(message: NativeAgentMessage): React.ReactNode {
+    const paragraphs = message.text
+      .replace(/\r\n/g, '\n')
+      .split(/\n+/)
+      .map((paragraph) => paragraph.trim())
+      .filter(Boolean)
+    return (
+      <div
+        key={message.id}
+        className={`native-agent-notice notice-${message.notice ?? 'generic'}`}
+      >
+        {paragraphs.map((paragraph, index) => (
+          <p key={index}>{paragraph}</p>
+        ))}
       </div>
     )
   }
@@ -1973,17 +1969,27 @@ export class NativeAgentChatWidget extends ReactWidget {
     }
     try {
       const session = await this.nativeAgentService.getSession(sessionId)
-      if (session) {
+      // A refresh that settles after the widget switched chats (or closed)
+      // is ignored: it describes the old session, and the currently open
+      // chat keeps its own state.
+      if (session && sessionCompletionIsCurrent(this.session, sessionId)) {
         this.session = session
         this.updateTitle()
         this.update()
         void this.maybePromptForDataverseCrateReplacement()
       }
-      if (this.session?.status === 'running' && Date.now() < this.sessionRefreshUntil) {
+      if (
+        sessionCompletionIsCurrent(this.session, sessionId) &&
+        this.session?.status === 'running' &&
+        Date.now() < this.sessionRefreshUntil
+      ) {
         this.scheduleSessionRefresh(1000)
       }
     } catch (error) {
-      if (Date.now() < this.sessionRefreshUntil) {
+      if (
+        sessionCompletionIsCurrent(this.session, sessionId) &&
+        Date.now() < this.sessionRefreshUntil
+      ) {
         this.scheduleSessionRefresh(1000)
       }
     }
@@ -2385,7 +2391,10 @@ export class NativeAgentChatWidget extends ReactWidget {
   /** Runs the standard sign-in for the session that owns the sign-in card. */
   protected readonly handleSignIn = async (sessionId: string): Promise<void> => {
     const session = await this.nativeAgentService.authenticate(sessionId)
-    if (session) {
+    // The sign-in ran for the session that owned the card (captured at
+    // click); only its completion must not flip the widget back to a chat
+    // the user already switched away from.
+    if (session && sessionCompletionIsCurrent(this.session, sessionId)) {
       this.session = session
     }
     this.update()
@@ -2413,11 +2422,24 @@ export class NativeAgentChatWidget extends ReactWidget {
         validationErrors: this.appStateService.validationErrors,
       },
     })
+    let settledForAnotherChat = false
     try {
       const session = await Promise.race([request, stoppedByUser])
-      if (session) {
+      if (session && sessionCompletionIsCurrent(this.session, sessionId)) {
+        // A completion for a session this widget switched away from (or
+        // that was closed) mid-send is ignored: its outcome already
+        // reached that chat through the session event stream, and the
+        // currently open chat must not be replaced by the stale snapshot.
         this.session = session
       }
+    } catch (error) {
+      if (sessionCompletionIsCurrent(this.session, sessionId)) {
+        throw error
+      }
+      // The send failed for a chat this widget no longer shows: reported
+      // there through the session events, never surfaced as an error of
+      // the chat the user switched to.
+      settledForAnotherChat = true
     } finally {
       if (this.sendAttemptStop?.attempt === attempt) {
         this.sendAttemptStop = undefined
@@ -2426,6 +2448,9 @@ export class NativeAgentChatWidget extends ReactWidget {
       // (including a rejection) must never surface as an unhandled error —
       // the session event stream already reports it in the chat.
       request.then(() => undefined, () => undefined)
+    }
+    if (settledForAnotherChat) {
+      return
     }
     await this.refreshPromptHistory()
     this.update()

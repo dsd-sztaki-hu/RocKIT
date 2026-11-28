@@ -15,6 +15,7 @@ import {
   Adapter,
   appendActivity,
   appendMessage,
+  appendNoticeMessage,
   formatRestoredConversationContext,
   hasRestorableConversation,
   id,
@@ -78,6 +79,27 @@ export interface AcpAgentLaunchConfig {
    * agent without a mode surface to be safe.
    */
   readonly manualApprovalPolicy?: 'require-manual' | 'best-effort'
+  /**
+   * Mode values this launch has verified to auto-approve work on their
+   * own, beyond the shared auto/bypass/yolo value detection. ZCode's
+   * `guarded` is yolo semantics plus a one-time approval on
+   * AST-recognized dangerous shell commands, and its `edit` auto-allows
+   * file edits (the official CLI's own permission checker: "Yolo mode
+   * bypasses permission prompts", "Edit mode allows file edit tools"), so
+   * a session that starts in — or resumes into — one of them is treated
+   * exactly like yolo: switched to the manual choice or refused.
+   */
+  readonly autoApprovingModeValues?: readonly string[]
+  /**
+   * The manual permission-mode values this launch has verified to ask
+   * before acting, in switch preference order — ZCode's `build`, the
+   * low-privilege default verified live to surface real permission
+   * requests. When set, the switch accepts only a value from this list
+   * that the peer actually offers; a vocabulary without any of them fails
+   * closed instead of falling back to name heuristics, because the launch
+   * has already stated what manual means for this provider.
+   */
+  readonly manualModeValues?: readonly string[]
   /**
    * Instructions surfaced when the agent reports the workspace is not
    * trusted. Gemini CLI, for example, runs untrusted folders in a
@@ -1184,21 +1206,27 @@ export class AcpAgentAdapter implements Adapter {
    * session with the earlier transcript passed along as context — for a
    * stale stored provider session, a peer without resume support, and an
    * SDK-era saved chat that never carried a provider session id alike.
+   * Marked as a `new-provider-session` notice so the chat timeline shows
+   * it instead of dropping it with the hidden system chatter.
    */
   protected announceTranscriptFallback(): void {
-    appendMessage(
+    appendNoticeMessage(
       this.record.session,
-      'system',
+      'new-provider-session',
       `This chat could not be resumed in the ${this.launchConfig.label}; a new agent session will be started and the earlier transcript passed along as context.`,
     )
   }
 
   /**
    * Agents whose default permission mode approves work on their own (Auto,
-   * Bypass, YOLO) contradict RocKIT's approval policy: permission requests
+   * Bypass, YOLO, and the launch-verified additions of
+   * {@link AcpAgentLaunchConfig.autoApprovingModeValues} — ZCode's
+   * guarded/edit) contradict RocKIT's approval policy: permission requests
    * must surface in the chat, never be answered silently. When the session
    * advertises a permission-mode option that is currently auto-approving and
-   * offers a manual choice, the client switches to it right after setup —
+   * offers a manual choice — from {@link AcpAgentLaunchConfig.manualModeValues}
+   * when the launch verified a vocabulary, else the generic `default` /
+   * Manual / Ask heuristics — the client switches to it right after setup:
    * the same choice a user makes in the agent's own mode picker.
    *
    * Fail-closed by default (`require-manual`): when the transition cannot
@@ -1208,7 +1236,10 @@ export class AcpAgentAdapter implements Adapter {
    * permission mode RocKIT itself picked (the bundled Codex adapter) opt
    * into `best-effort`, which keeps the historical behavior of running on
    * with the prompts still surfacing. Agents that advertise no mode state
-   * are left on their ordinary defaults under both policies.
+   * are left on their ordinary defaults under both policies. The switch
+   * itself is always session-scoped (a `session/set_config_option` /
+   * `session/set_mode` request); the agent's stored settings are never
+   * rewritten.
    */
   protected async applyManualApprovalMode(started: Record<string, any>): Promise<void> {
     const mode = this.permissionModeOption(started)
@@ -1218,8 +1249,10 @@ export class AcpAgentAdapter implements Adapter {
     const sessionId = this.record.providerSessionId!
     const manualValue = mode.manualValue
     if (!manualValue) {
+      const verified = this.launchConfig.manualModeValues
       this.handleUnmanualApprovalMode(
-        `it started in the auto-approving permission mode "${mode.currentValue}" and offers no manual permission choice`,
+        `it started in the auto-approving permission mode "${mode.currentValue}" and offers no manual permission choice` +
+          (verified?.length ? ` (verified manual modes: ${verified.join(', ')})` : ''),
       )
       return
     }
@@ -1296,8 +1329,18 @@ export class AcpAgentAdapter implements Adapter {
   protected permissionModeOption(
     started: Record<string, any>,
   ): { configId: string; currentValue: string; autoApproving: boolean; manualValue?: string } | undefined {
-    const autoApprovingValue = (value: unknown): boolean =>
-      typeof value === 'string' && /bypass|yolo|^auto$/i.test(value.trim())
+    const autoApprovingValue = (value: unknown): boolean => {
+      if (typeof value !== 'string') {
+        return false
+      }
+      const trimmed = value.trim()
+      return (
+        /bypass|yolo|^auto$/i.test(trimmed) ||
+        // Launch-verified vocabulary wins for providers whose auto-approving
+        // mode names the shared patterns do not match (ZCode's guarded/edit).
+        Boolean(this.launchConfig.autoApprovingModeValues?.includes(trimmed))
+      )
+    }
     const choiceId = (choice: Record<string, any>): string => String(choice.value ?? choice.id ?? '')
     /** Flattens v2 select values, which may be grouped under headers. */
     const flatChoices = (options: unknown): Array<Record<string, any>> => {
@@ -1319,6 +1362,15 @@ export class AcpAgentAdapter implements Adapter {
       return flat
     }
     const manualChoice = (choices: Array<Record<string, any>>): string | undefined => {
+      const verified = this.launchConfig.manualModeValues
+      if (verified?.length) {
+        // The launch's verified manual vocabulary decides: only a value
+        // from that list counts, and no heuristic fallback guesses a
+        // "manual" mode the launch has not verified for this provider —
+        // an offer that matches none of them fails closed.
+        const offered = new Set(choices.map((choice) => choiceId(choice)))
+        return verified.find((value) => offered.has(value))
+      }
       const preferred =
         choices.find((choice) => choiceId(choice) === 'default') ??
         choices.find((choice) => /manual|ask/i.test(String(choice.name ?? '')))

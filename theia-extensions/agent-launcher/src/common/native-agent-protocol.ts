@@ -55,6 +55,15 @@ export type NativeAgentRole = 'user' | 'assistant' | 'system' | 'activity' | 'er
 export type NativeAgentSessionStatus = 'starting' | 'ready' | 'running' | 'error' | 'closed'
 
 /**
+ * The kinds of system message the chat timeline shows as a user-facing
+ * notice instead of hiding them as technical chatter: the actionable
+ * reason a chat is read-only, and the note that a new provider session
+ * continues an earlier transcript. Every other system message stays out
+ * of the timeline.
+ */
+export type NativeAgentNoticeKind = 'read-only' | 'new-provider-session'
+
+/**
  * Embedded-chat availability of one provider, resolved from the locally
  * installed ACP entry point. A settings folder or an installed underlying CLI
  * never makes a provider available; only a usable local ACP entry point (or
@@ -75,6 +84,12 @@ export interface NativeAgentMessage {
   createdAt: string
   streaming?: boolean
   details?: NativeAgentMessageDetail[]
+  /**
+   * Present only on the system messages the timeline must surface as a
+   * user-facing notice ({@link NativeAgentNoticeKind}); every other
+   * system message is technical chatter the timeline keeps hiding.
+   */
+  notice?: NativeAgentNoticeKind
 }
 
 export interface NativeAgentMessageDetail {

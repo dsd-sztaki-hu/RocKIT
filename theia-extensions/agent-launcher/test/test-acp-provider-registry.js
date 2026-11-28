@@ -10,6 +10,7 @@ const {
   detectAcpProviderLaunch,
   detectAcpProviderStatuses,
   liveDetectionContext,
+  missingCompanionRuntimeDetail,
   parsePathEntries,
 } = require('../lib/node/acp-provider-registry')
 const {
@@ -407,10 +408,13 @@ test('PATH discovery of the ZCode CLI follows the platform rule', () => {
   )
   assert.equal(mac.env.ZCODE_BIN, '/opt/tools/zcode')
 
-  // Windows: PATHEXT-style shims resolve the same way. path.join keeps
-  // the registry's own join semantics on the test platform, like the
-  // other Windows cases above.
-  const win = detectAcpProviderLaunch(
+  // Windows: only a directly spawnable executable resolves from PATH. The
+  // published bridge launches the pinned non-JS ZCODE_BIN itself with no
+  // shell (`[zcodeBin, app-server, --stdio]`, backend/resolve.js) and Node
+  // refuses .cmd/.bat shims on a direct spawn, so an npm-style zcode.cmd
+  // must not be pinned — with only the shim installed the launch stays
+  // unresolved and names the missing runtime.
+  const winShimOnly = detectAcpProviderLaunch(
     'zcode',
     makeContext({
       platform: 'win32',
@@ -420,8 +424,102 @@ test('PATH discovery of the ZCode CLI follows the platform rule', () => {
         candidate === path.join('C:\\Tools', 'zcode.cmd'),
     }),
   )
-  assert.equal(win.command, path.join('C:\\npm', 'zcode-acp-server.cmd'))
-  assert.equal(win.env.ZCODE_BIN, path.join('C:\\Tools', 'zcode.cmd'))
+  assert.equal(winShimOnly, undefined, 'a .cmd shim is not a spawnable headless CLI')
+
+  // A real zcode.exe on PATH resolves and is pinned.
+  const winExe = detectAcpProviderLaunch(
+    'zcode',
+    makeContext({
+      platform: 'win32',
+      env: { PATH: 'C:\\npm;C:\\Tools' },
+      exists: (candidate) =>
+        candidate === path.join('C:\\npm', 'zcode-acp-server.cmd') ||
+        candidate === path.join('C:\\Tools', 'zcode.exe'),
+    }),
+  )
+  assert.equal(winExe.env.ZCODE_BIN, path.join('C:\\Tools', 'zcode.exe'))
+
+  // With only the shim on PATH, resolution continues to the valid desktop
+  // bundle, whose zcode.cjs the bridge runs through an explicit Node.
+  const winBundle = path.join(
+    '/home/tester',
+    'AppData',
+    'Local',
+    'Programs',
+    'ZCode',
+    'resources',
+    'glm',
+    'zcode.cjs',
+  )
+  const winWithBundle = detectAcpProviderLaunch(
+    'zcode',
+    makeContext({
+      platform: 'win32',
+      env: { PATH: 'C:\\npm;C:\\Tools' },
+      exists: (candidate) =>
+        candidate === path.join('C:\\npm', 'zcode-acp-server.cmd') ||
+        candidate === path.join('C:\\Tools', 'zcode.cmd') ||
+        candidate === winBundle,
+    }),
+  )
+  assert.equal(winWithBundle.env.ZCODE_BIN, winBundle, 'the desktop bundle carries the CLI')
+})
+
+test('the ZCode launch carries its verified permission-mode vocabulary', () => {
+  const dir = '/opt/agents'
+  const cliBundle = '/opt/ZCode/resources/glm/zcode.cjs'
+  const exists = (candidate) =>
+    candidate === path.join(dir, 'zcode-acp-server') || candidate === cliBundle
+  const context = makeContext({ env: { PATH: `/usr/bin:${dir}` }, exists })
+
+  // Guarded and edit auto-approve in the official CLI; build is the
+  // verified manual mode the shared client switches such sessions to.
+  const launch = detectAcpProviderLaunch('zcode', context)
+  assert.deepEqual(launch.autoApprovingModeValues, ['guarded', 'edit'])
+  assert.deepEqual(launch.manualModeValues, ['build'])
+
+  // Providers without a verified vocabulary keep the generic detection:
+  // nothing is copied into their launches.
+  const claude = detectAcpProviderLaunch(
+    'claude',
+    makeContext({
+      env: { PATH: `/usr/bin:${dir}` },
+      exists: (candidate) => candidate === path.join(dir, 'claude-agent-acp'),
+    }),
+  )
+  assert.equal(claude.autoApprovingModeValues, undefined)
+  assert.equal(claude.manualModeValues, undefined)
+})
+
+test('a resolver-only descriptor without companion names or hint reports a missing runtime instead of crashing', () => {
+  // A descriptor whose runtime pieces resolve only through
+  // `resolveCompanions` — no by-name companions, no custom hint — used to
+  // crash the availability scan on `requiredCompanions!.join`. The detail
+  // must be a sentence naming the install hint, never a throw.
+  const descriptor = {
+    id: 'zcode',
+    label: 'ZCode',
+    executables: ['zcode-acp-server'],
+    args: [],
+    resolveCompanions: () => undefined,
+    loginInstructions: 'sign in',
+    installHint: 'install the runtime piece',
+  }
+  const detail = missingCompanionRuntimeDetail(descriptor, makeContext({ env: {} }))
+  assert.equal(typeof detail, 'string')
+  assert.match(detail, /its required runtime piece did not resolve/)
+  assert.match(detail, /install the runtime piece/)
+
+  // The by-name fallback keeps its shape for descriptors that list names.
+  const named = missingCompanionRuntimeDetail(
+    {
+      ...descriptor,
+      resolveCompanions: undefined,
+      requiredCompanions: ['pi'],
+    },
+    makeContext({ env: {} }),
+  )
+  assert.match(named, /^install pi \(install the runtime piece\)$/)
 })
 
 test("the user's own ZCODE_ACP_MODE choice is never overridden", () => {

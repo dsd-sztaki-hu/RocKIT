@@ -100,6 +100,25 @@
 //   v2-category-mode   v2 peer whose mode option uses the standardized
 //                      category "mode" with an arbitrary configId and
 //                      grouped option values
+//   v1-zcode-guarded  v1 peer shaped like the published ZCode bridge: the
+//                      session starts in mode "guarded" and session/new
+//                      carries BOTH the v1 modes state and the v2-shaped
+//                      configOptions (id/category "mode") over the
+//                      plan/build/edit/guarded/yolo vocabulary
+//   v1-zcode-guarded-modes-only the same peer sending only the v1 modes
+//                      state (spec field currentModeId "guarded"), no
+//                      configOptions
+//   v1-zcode-yolo     bridge-shaped peer starting in "yolo"
+//   v1-zcode-edit     bridge-shaped peer starting in "edit" (the real CLI
+//                      auto-allows file-edit tools in edit mode)
+//   v1-zcode-build    bridge-shaped peer already starting in the verified
+//                      manual "build" mode
+//   v1-zcode-no-build bridge-shaped peer starting in "guarded" whose
+//                      vocabulary omits "build" (nothing manual to switch to)
+//   v1-zcode-reject   bridge-shaped peer whose session/set_mode fails
+//   v2-zcode-guarded  v2 peer with the bridge's configOptions shape
+//                      starting in "guarded" (the switch is verified
+//                      through the set_config_option response)
 //   trust-refused      v2 peer that logs Gemini-style untrusted-folder
 //                      stderr lines but otherwise behaves like v2
 //   trust-fatal        v2 peer that logs an untrusted-workspace stderr line
@@ -175,8 +194,40 @@ const V1_MODES = new Set([
   'v1-mcp',
   'v1-request-permission',
   'v1-auth-methods',
+  'v1-zcode-guarded',
+  'v1-zcode-guarded-modes-only',
+  'v1-zcode-yolo',
+  'v1-zcode-edit',
+  'v1-zcode-build',
+  'v1-zcode-no-build',
+  'v1-zcode-reject',
 ])
 const IS_V1_PEER = V1_MODES.has(mode)
+
+/**
+ * ZCode-bridge-shaped mode fixtures: the vocabulary the published bridge
+ * advertises (plan/build/edit/guarded/yolo), the initial mode each variant
+ * starts in, and whether the switch should fail. `modesOnly` sends just the
+ * v1 modes state (no configOptions); `vocabulary` narrows the offered
+ * values (the no-build variant).
+ */
+const ZCODE_VOCABULARY = ['plan', 'build', 'edit', 'guarded', 'yolo']
+const ZCODE_MODE_SPECS = {
+  'v1-zcode-guarded': { initial: 'guarded' },
+  'v1-zcode-guarded-modes-only': { initial: 'guarded', modesOnly: true },
+  'v1-zcode-yolo': { initial: 'yolo' },
+  'v1-zcode-edit': { initial: 'edit' },
+  'v1-zcode-build': { initial: 'build' },
+  'v1-zcode-no-build': { initial: 'guarded', vocabulary: ['plan', 'edit', 'guarded', 'yolo'] },
+  'v1-zcode-reject': { initial: 'guarded', rejectSwitch: true },
+  'v2-zcode-guarded': { initial: 'guarded' },
+}
+const ZCODE_MODE_SPEC = ZCODE_MODE_SPECS[mode]
+/** Mutable mode state for the ZCode-shaped fixtures (follows switches). */
+const zcodeModeState = {
+  modes: undefined,
+  configOptions: undefined,
+}
 /** Modes whose initialize answer is delayed to test stops during setup. */
 const SLOW_INIT_MODES = new Set(['slow-init', 'slow-init-v1'])
 /** How long a slow-init peer delays its initialize answer. */
@@ -262,6 +313,32 @@ let daemonSpawned = false
 let modeOptions = null
 
 function sessionNewResult() {
+  if (ZCODE_MODE_SPEC) {
+    // The published ZCode bridge sends BOTH representations in session/new
+    // (its own TUI reads the configOptions; v1 editors read the modes
+    // state). The modesOnly variant sends just the v1 spec shape.
+    const vocabulary = ZCODE_MODE_SPEC.vocabulary ?? ZCODE_VOCABULARY
+    const current = ZCODE_MODE_SPEC.initial
+    zcodeModeState.modes = {
+      currentModeId: current,
+      availableModes: vocabulary.map((value) => ({ id: value, name: value })),
+    }
+    zcodeModeState.configOptions = [
+      {
+        id: 'mode',
+        name: 'Mode',
+        category: 'mode',
+        type: 'select',
+        currentValue: current,
+        options: vocabulary.map((value) => ({ value, name: value })),
+      },
+    ]
+    if (ZCODE_MODE_SPEC.modesOnly) {
+      return { sessionId, modes: zcodeModeState.modes }
+    }
+    modeOptions = zcodeModeState.configOptions
+    return { sessionId, modes: zcodeModeState.modes, configOptions: zcodeModeState.configOptions }
+  }
   if (mode === 'v2-auto-mode' || mode === 'v2-auto-mode-reject') {
     modeOptions = [
       {
@@ -787,6 +864,25 @@ function handleMessage(message) {
       return
     }
     case 'session/set_config_option': {
+      if (ZCODE_MODE_SPEC) {
+        // The bridge's configOptions use `id` (not `configId`); the switch
+        // updates the state and answers with the full option list so the
+        // client can verify the new current value.
+        if (ZCODE_MODE_SPEC.rejectSwitch) {
+          replyError(message.id, -32603, 'mode switch rejected by policy')
+          return
+        }
+        const option = modeOptions.find(
+          (entry) => (entry.configId ?? entry.id) === message.params.configId,
+        )
+        if (!option) {
+          replyError(message.id, -32602, 'Unknown config option')
+          return
+        }
+        option.currentValue = message.params.value
+        reply(message.id, { configOptions: modeOptions })
+        return
+      }
       if (!Array.isArray(modeOptions)) {
         replyError(message.id, -32601, 'Method not found')
         return
@@ -813,6 +909,27 @@ function handleMessage(message) {
       return
     }
     case 'session/set_mode': {
+      if (ZCODE_MODE_SPEC) {
+        // The bridge's spec-spelling handler (`session/set_mode` with
+        // `modeId`); a successful switch updates both representations.
+        if (ZCODE_MODE_SPEC.rejectSwitch) {
+          replyError(message.id, -32603, 'mode switch rejected by policy')
+          return
+        }
+        const next = message.params && message.params.modeId
+        if (typeof next !== 'string' || !next) {
+          replyError(message.id, -32602, 'setMode requires mode')
+          return
+        }
+        if (zcodeModeState.modes) {
+          zcodeModeState.modes.currentModeId = next
+        }
+        if (Array.isArray(modeOptions) && modeOptions[0]) {
+          modeOptions[0].currentValue = next
+        }
+        reply(message.id, {})
+        return
+      }
       if (mode !== 'v1-yolo-mode' && mode !== 'v1-resume-yolo') {
         replyError(message.id, -32601, 'Method not found')
         return

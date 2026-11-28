@@ -1,0 +1,91 @@
+// ******************************************************************************************
+// Copyright (C) 2025-2026 SZTAKI, Department of Distributed Systems (https://dsd.sztaki.hu).
+//
+// SPDX-License-Identifier: Apache-2.0
+// ******************************************************************************************
+
+import type {
+  NativeAgentMessage,
+  NativeAgentSession,
+} from '../common/native-agent-protocol'
+
+/**
+ * Pure view-model helpers for the native agent chat widget (#27724): the
+ * message timeline the chat renders and the staleness rule for backend
+ * completions. Kept free of React and Theia dependencies so the behavior
+ * is directly covered by specs.
+ */
+
+export type NativeAgentTimelineItem =
+  | { type: 'message'; message: NativeAgentMessage }
+  | { type: 'notice'; message: NativeAgentMessage }
+  | {
+      type: 'assistant-turn'
+      id: string
+      assistants: NativeAgentMessage[]
+      activities: NativeAgentMessage[]
+    }
+
+/**
+ * Builds the chat timeline from a session's messages. System messages
+ * stay hidden technical chatter unless the backend marked them as a
+ * user-facing notice (`notice`): the actionable reason a chat is
+ * read-only and the note that a new provider session continues an
+ * earlier transcript are shown as notices, while start/stop/sign-in
+ * bookkeeping never floods the timeline. Assistant messages group into
+ * turns with their trailing activity, exactly as before.
+ */
+export function buildNativeAgentTimeline(
+  messages: NativeAgentMessage[],
+): NativeAgentTimelineItem[] {
+  const items: NativeAgentTimelineItem[] = []
+  let activeAssistantTurn: Extract<NativeAgentTimelineItem, { type: 'assistant-turn' }> | undefined
+
+  for (const message of messages) {
+    if (message.role === 'system') {
+      if (message.notice) {
+        items.push({ type: 'notice', message })
+      }
+      continue
+    }
+    if (message.role === 'assistant') {
+      if (!activeAssistantTurn) {
+        activeAssistantTurn = {
+          type: 'assistant-turn',
+          id: message.id,
+          assistants: [],
+          activities: [],
+        }
+        items.push(activeAssistantTurn)
+      }
+      activeAssistantTurn.assistants.push(message)
+      continue
+    }
+
+    if ((message.role === 'activity' || message.role === 'error') && activeAssistantTurn) {
+      activeAssistantTurn.activities.push(message)
+      continue
+    }
+
+    activeAssistantTurn = undefined
+    items.push({ type: 'message', message })
+  }
+
+  return items
+}
+
+/**
+ * True when a backend completion — a send's returned session, a refresh
+ * snapshot, a sign-in result — still belongs to the chat this widget is
+ * currently showing. The widget switches chats without tearing down
+ * (the history picker reopens another stored chat in place), so a
+ * request that settles after a switch must never write the old session
+ * back into the widget or reschedule refreshes for it: its outcome
+ * already reached the old chat through the session event stream.
+ */
+export function sessionCompletionIsCurrent(
+  current: Pick<NativeAgentSession, 'id'> | undefined,
+  sessionId: string | undefined,
+): boolean {
+  return current !== undefined && current.id === sessionId
+}

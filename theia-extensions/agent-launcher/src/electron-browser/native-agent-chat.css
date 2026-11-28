@@ -782,3 +782,25 @@
     left: 100%;
   }
 }
+
+/* A user-facing notice in the chat timeline: the actionable reason a chat
+   is read-only, or the note that a new provider session continues an
+   earlier transcript. Same visual language as the permission cards. */
+.native-agent-notice {
+  margin: 0 12px 10px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid color-mix(in srgb, var(--theia-editorWidget-border) 90%, transparent);
+  background: color-mix(in srgb, var(--theia-editorWidget-background) 92%, transparent);
+}
+
+.native-agent-notice p {
+  margin: 0 0 6px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  opacity: 0.9;
+}
+
+.native-agent-notice p:last-child {
+  margin-bottom: 0;
+}

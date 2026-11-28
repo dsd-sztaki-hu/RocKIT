@@ -755,7 +755,11 @@ supported platform.
   none of the advertised modes is a manual permission choice, so
   RocKIT's existing fail-closed manual-approval enforcement would refuse
   a yolo session (no manual choice offered) rather than send prompts —
-  the check stays as is.
+  the check stays as is. (Superseded by the "ZCode mode vocabulary and
+  stale-record gating round" below: `build` is a verified manual choice —
+  the CLI's own permission checker asks before consequential tools in
+  build, while guarded/edit run the yolo path — so such sessions are now
+  switched to build instead of refused.)
 - The registry's ZCode blocker and install hint now state the
   authentication limit and the Linux `.deb` CLI location; the checkpoint
   4 packaging observation (machine-global
@@ -1006,3 +1010,134 @@ Artifacts: `/tmp/opencode/zcode-cancel-cp6/` (README, probe, fixture,
 three run logs, wire evidence, isolated tree with CLI + bridge logs) and
 `/tmp/opencode/zcode-fix-cp5/` (checkpoint 5 probe, deb extraction
 evidence, dual-env catalog probe).
+
+### Post-patch integration verification — 13/13 twice
+
+After the enablement patch, the supervisor ran a 13-check integration
+verification twice: first against the prepared build
+(`/tmp/opencode/zcode-enable-verify/verify-enablement-trial.log`), then
+re-verified against the repo's own compiled lib on the committed
+successor (`verify-enablement-final.log`, exit 0). Checks covered: the
+real `detectAcpProviderLaunch`/availability scan resolving the launch,
+the `ZCODE_BIN` pin and the `ZCODE_ACP_MODE=build` default, a real
+warm-up turn (exact 1..20 reply), a `read_crate` tool turn surfacing a
+real `session/request_permission` round trip (answered allow_once), the
+crate title in the reply, `dispose()` killing the owned process tree
+(pid+starttime identity), the user's own `ZCODE_ACP_MODE=yolo` flowing
+through inheritance with the launch adding no mode of its own, the
+then-current yolo refusal by the manual-approval enforcement, and a
+misconfigured `ZCODE_BIN` leaving the launch unresolved and named by the
+availability scan. Artifacts: `/tmp/opencode/zcode-enable-verify/`
+(README, probe, fixture, both run logs, wire evidence).
+
+**What 12/12 ×3 and 13/13 ×2 are — and are not.** Both verifications are
+**Linux protocol/local-fixture integration evidence**: the real bridge,
+the real official CLI, the real shared ACP client and registry, real
+RO-Crate MCP round trips, on Linux x64 with a deterministic loopback
+model fixture standing in for hosted credentials. They are explicitly
+**not**: app-quit behavior evidence (backend shutdown, Electron quit
+paths), saved-history evidence (stored-chat persistence and reopen
+flows), hosted-credential evidence (the real GLM sign-in, quota, and
+hosted-model behavior), or platform-release evidence (no Windows or
+macOS install was ever run — the Windows bundle path is source-verified
+only, and the Windows registry custom-install locations stay outside the
+conservative mirror).
+
+## ZCode mode vocabulary and stale-record gating round · 2026-11-28
+
+- **Date:** 2026-11-28 · **OS:** Linux x64 (Node v24.22.3) · **Scope:**
+  the ZCode permission-mode classification, plus the service/widget
+  stale-record and chat-switch fixes of the same review round.
+- **Method:** read-only source analysis of the installed official CLI
+  (`ZCode-4.0.0-linux-x64.deb` → `opt/ZCode/resources/glm/zcode.cjs`,
+  app-server 0.18.0) and the published bridge 0.96.3 dist, plus the
+  mock-peer test matrix below. No new live runs; the acceptance evidence
+  of the rounds above still stands.
+
+### ZCode `guarded` and `edit` auto-approve — closed with a verified manual `build`
+
+The CLI's own permission checker settles the mode semantics:
+
+| Mode | CLI behavior (zcode.cjs) | Classification |
+| --- | --- | --- |
+| `yolo` | `allow(... "Yolo mode bypasses permission prompts")` | auto-approving (already matched) |
+| `guarded` | the same yolo allow path (one-time approval only on AST-recognized dangerous shell commands) | **auto-approving — was misclassified as manual** |
+| `edit` | `checkEditMode` auto-allows file-edit tools (`"Edit mode allows file edit tools"`), build-checks the rest | **auto-approving — was misclassified as manual** |
+| `build` | asks for critical/high-risk tools (`"Critical risk tools require explicit approval"`); live-verified permission round trips in every cp6 run | the verified manual mode |
+| `plan` | read-only planning, more restrictive than build | untouched (never switched away, never widened) |
+
+The fix is vocabulary-driven, not name-driven: the registry's ZCode
+launch carries `autoApprovingModeValues: ['guarded', 'edit']` and
+`manualModeValues: ['build']` into the shared client, whose
+manual-approval enforcement now classifies a ZCode session starting in
+(or resuming into) `guarded`, `edit`, `yolo`, `bypass`, or `auto` as
+auto-approving and switches it — before any prompt — to the first
+verified manual value the peer's vocabulary offers (`build`), through
+the wire's own switch request (`session/set_mode` on v1, including the
+bridge's `modeId` spelling; `session/set_config_option` with the `id`
+type discriminator on v2, the response's current value verified). The
+switch is session-scoped: the bridge's stored user config
+(`session.mode`) and the user's `ZCODE_ACP_MODE` are never rewritten —
+a retained guarded/yolo choice keeps flowing through inheritance and
+keeps its stored settings; the RocKIT chat session itself is what runs
+in `build`. A vocabulary that offers no verified manual value, or a
+rejected switch, fails session setup with an actionable error and zero
+prompts (fail closed), naming the verified manual modes it looked for.
+
+This supersedes the round 2 statement that "none of the advertised
+modes is a manual permission choice, so … the enforcement would refuse a
+yolo session": `build` is the manual choice, so such sessions are
+switched (verified through the switch response/acceptance) instead of
+refused — the refusal remains for vocabularies without a manual value.
+Consequently the 13/13 verification's yolo-refusal check (B) reflects
+the previous behavior; with this round, a retained yolo/guarded/edit
+session is switched to `build` before its first prompt (mock-peer tests
+below cover both wire shapes the published bridge actually sends: the
+v1 `modes` state with `currentModeId`/`availableModes`, and the
+v2-shaped `configOptions` with `id`/`category "mode"` — the bridge sends
+both in `session/new`).
+
+Tests (`test-acp-lifecycle.js`): bridge-shaped guarded (both wire
+shapes) switched to `build` before any prompt; retained yolo and edit
+switched; a build session running without a switch; a vocabulary
+without `build` failing closed with zero prompts and zero switch
+requests; a rejected switch failing closed; the v2 shape verified
+through the switch response. Registry tests cover the vocabulary
+reaching the launch and other providers keeping the generic detection.
+
+### Windows PATH shims and the availability crash
+
+Two registry fixes from the same review: on Windows, the headless CLI's
+PATH resolution now accepts only a directly spawnable `zcode.exe` — the
+published bridge launches the pinned non-JS `ZCODE_BIN` itself with no
+shell (`[zcodeBin, app-server, --stdio]`, `backend/resolve.js`) and
+Node refuses `.cmd`/`.bat` shims on a direct spawn, so an npm-style
+`zcode.cmd` must not be pinned; with only a shim on PATH, resolution
+continues to the desktop bundle's `zcode.cjs` (which the bridge runs
+through an explicit Node). And an availability scan no longer crashes
+for a descriptor whose runtime pieces resolve only through the custom
+resolver (no by-name companions, no custom hint): the missing-runtime
+detail falls back to a generic sentence naming the install hint.
+
+### Stale-record gating (persistence and events)
+
+Close, delete, and clear now revoke a live record — removing it from
+the session map and releasing its writer slot — **before** disposing its
+adapter, and `publish`/`notify` gate on active-record identity plus
+writer-slot ownership: a late callback of a disposed adapter (a send
+rejection settling after close, stderr from a process that outlived the
+protocol close, a late sign-in completion) can neither resurrect a
+deleted/cleared chat, overwrite the writer that took over the stored
+chat, nor fire events for a session id no widget holds. Closing a chat
+keeps its real transcript: the closing writer's final snapshot — with
+the streaming state disposal just finalized — is written once as part
+of the close itself. The chat widget symmetrically ignores send,
+refresh, and sign-in completions that settle after the user switched to
+another chat, and the timeline now shows the two system notices that
+matter (the actionable read-only reason and the new-provider-session
+note) as notices while keeping every other system message out of the
+timeline. Covered by service tests (late rejection/completion after
+close while a new writer has sent; delete/clear preventing
+resurrection; close keeping the finalized transcript; late sign-in),
+widget view-model specs (notice selection, completion staleness), and
+the existing suite (175 passing).

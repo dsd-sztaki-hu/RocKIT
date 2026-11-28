@@ -1972,3 +1972,231 @@ test('deleting a stored chat while its writer is still starting fails the start 
     assert.notEqual(fresh.id, stored.id)
   })
 })
+
+test('a late send rejection after close neither persists nor notifies', async () => {
+  await withService(async (service) => {
+    const session = await service.startSession({ provider: 'codex', cwd: '/tmp/crate' })
+    let rejectSend
+    const adapter = fakeAdapter()
+    adapter.send = () =>
+      new Promise((resolve, reject) => {
+        rejectSend = reject
+      })
+    service.sessions.get(session.id).adapter = adapter
+
+    const events = []
+    service.onDidChangeSession((event) => events.push(event))
+    const sendPromise = service.sendMessage({ sessionId: session.id, text: 'hello' })
+    await service.closeSession(session.id)
+    const eventsAtClose = events.length
+
+    // The send settles after the chat closed: its failure is returned to
+    // the caller, but the revoked record must not persist the error into
+    // the stored transcript nor fire events for the closed session.
+    rejectSend(new Error('the agent died mid-turn'))
+    const settled = await sendPromise
+    assert.match(settled.lastError, /the agent died mid-turn/)
+    assert.equal(events.length, eventsAtClose, 'no session event for the closed record')
+    assert.equal(service.sessions.size, 0)
+    const stored = service.readStoredSession(session.id)
+    assert.ok(stored, 'closing kept the stored chat')
+    assert.equal(
+      stored.messages.some((message) => message.role === 'error'),
+      false,
+      'the late failure never reached the stored transcript',
+    )
+    assert.equal(adapter.disposed, true)
+  })
+})
+
+test("a late callback after close cannot overwrite the new writer's transcript", async () => {
+  await withService(async (service) => {
+    // Writer 1 opens a stored chat and sends a message.
+    const first = await service.startSession({ provider: 'codex', cwd: '/tmp/crate' })
+    service.sessions.get(first.id).adapter = fakeAdapter()
+    await service.sendMessage({ sessionId: first.id, text: 'first message' })
+    const storedId = first.storedChatId ?? first.id
+    const closedRecord = service.sessions.get(first.id)
+    await service.closeSession(first.id)
+
+    // A later open of the same stored chat becomes the writer and sends.
+    const second = await service.startSession({
+      provider: 'codex',
+      cwd: '/tmp/crate',
+      resumeSessionId: storedId,
+    })
+    assert.equal(second.storedChatId, storedId)
+    assert.notEqual(second.id, first.id, 'the reopen has its own live identity')
+    service.sessions.get(second.id).adapter = fakeAdapter()
+    await service.sendMessage({ sessionId: second.id, text: 'second message' })
+
+    // The closed record's late callback fires while the new writer owns
+    // the slot: the stale snapshot must not resurrect over it.
+    const events = []
+    service.onDidChangeSession((event) => events.push(event))
+    service.publish(closedRecord)
+    assert.equal(events.length, 0, 'no event for the revoked record')
+    const stored = service.readStoredSession(storedId)
+    assert.ok(stored)
+    assert.equal(
+      stored.messages.some((message) => message.text === 'second message'),
+      true,
+      "the new writer's transcript is intact",
+    )
+    assert.equal(
+      stored.messages.filter((message) => message.role === 'user').length,
+      2,
+      'both sent turns are the stored conversation',
+    )
+  })
+})
+
+test('deleting an open chat prevents resurrection by late callbacks', async () => {
+  await withService(async (service) => {
+    const session = await service.startSession({ provider: 'codex', cwd: '/tmp/crate' })
+    let rejectSend
+    const adapter = fakeAdapter()
+    adapter.send = () =>
+      new Promise((resolve, reject) => {
+        rejectSend = reject
+      })
+    service.sessions.get(session.id).adapter = adapter
+    const sendPromise = service.sendMessage({ sessionId: session.id, text: 'hello' })
+    const record = service.sessions.get(session.id)
+
+    await service.deleteChatSession(session.id)
+    assert.equal(
+      fs.existsSync(path.join(service.sessionsRoot, `${session.id}.json`)),
+      false,
+      'the stored file is gone',
+    )
+
+    // Late callbacks of the disposed adapter: a direct publish and the
+    // settling send rejection. Neither may re-create the deleted chat.
+    const events = []
+    service.onDidChangeSession((event) => events.push(event))
+    service.publish(record)
+    rejectSend(new Error('gone'))
+    await sendPromise
+    assert.equal(events.length, 0)
+    assert.equal(
+      fs.existsSync(path.join(service.sessionsRoot, `${session.id}.json`)),
+      false,
+      'the deleted chat was not resurrected',
+    )
+    assert.equal((await service.listChatSessions({ cwd: '/tmp/crate' })).length, 0)
+  })
+})
+
+test('clearing chat history prevents resurrection by late callbacks', async () => {
+  await withService(async (service) => {
+    const first = await service.startSession({ provider: 'codex', cwd: '/tmp/crate' })
+    service.sessions.get(first.id).adapter = fakeAdapter()
+    await service.sendMessage({ sessionId: first.id, text: 'one' })
+    const second = await service.startSession({ provider: 'codex', cwd: '/tmp/crate' })
+    service.sessions.get(second.id).adapter = fakeAdapter()
+    await service.sendMessage({ sessionId: second.id, text: 'two' })
+    const records = [service.sessions.get(first.id), service.sessions.get(second.id)]
+
+    const cleared = await service.clearChatSessions({ cwd: '/tmp/crate' })
+    assert.equal(cleared, 2)
+    for (const record of records) {
+      assert.equal(
+        fs.existsSync(path.join(service.sessionsRoot, `${record.storedId ?? record.session.id}.json`)),
+        false,
+      )
+    }
+
+    const events = []
+    service.onDidChangeSession((event) => events.push(event))
+    for (const record of records) {
+      service.publish(record)
+    }
+    assert.equal(events.length, 0)
+    for (const record of records) {
+      assert.equal(
+        fs.existsSync(path.join(service.sessionsRoot, `${record.storedId ?? record.session.id}.json`)),
+        false,
+        'a cleared chat was not resurrected',
+      )
+    }
+    assert.equal((await service.listChatSessions({ cwd: '/tmp/crate' })).length, 0)
+  })
+})
+
+test('closing a chat keeps the real transcript, finalized', async () => {
+  await withService(async (service) => {
+    const session = await service.startSession({ provider: 'codex', cwd: '/tmp/crate' })
+    const adapter = fakeAdapter()
+    // Like the real AcpAgentAdapter, disposal finalizes the streaming
+    // state of the live transcript in memory.
+    adapter.dispose = () => {
+      adapter.disposed = true
+      for (const message of session.messages) {
+        message.streaming = false
+      }
+    }
+    service.sessions.get(session.id).adapter = adapter
+    await service.sendMessage({ sessionId: session.id, text: 'real question' })
+    const record = service.sessions.get(session.id)
+    record.session.messages.push({
+      id: 'streaming-tail',
+      role: 'assistant',
+      text: 'partial answer',
+      createdAt: new Date().toISOString(),
+      streaming: true,
+    })
+    service.publish(record)
+
+    await service.closeSession(session.id)
+    const stored = service.readStoredSession(session.id)
+    assert.ok(stored, 'the stored chat survives the close')
+    assert.equal(
+      stored.messages.some((message) => message.role === 'user' && message.text === 'real question'),
+      true,
+      'the real conversation is kept',
+    )
+    const tail = stored.messages.find((message) => message.id === 'streaming-tail')
+    assert.ok(tail)
+    assert.equal(tail.text, 'partial answer', 'the streamed partial answer is kept')
+    assert.equal(tail.streaming, false, 'the closed transcript is finalized, not mid-stream')
+
+    // Renaming the closed chat still works on the stored file, and a late
+    // callback of the closed record still changes nothing.
+    const renamed = await service.renameChatSession(session.id, 'Renamed after close')
+    assert.equal(renamed.title, 'Renamed after close')
+    const events = []
+    service.onDidChangeSession((event) => events.push(event))
+    service.publish(record)
+    assert.equal(events.length, 0)
+    assert.equal(service.readStoredSession(session.id).title, 'Renamed after close')
+  })
+})
+
+test('a late sign-in completion after close is ignored', async () => {
+  await withService(async (service) => {
+    const session = await service.startSession({ provider: 'codex', cwd: '/tmp/crate' })
+    let resolveAuth
+    const adapter = fakeAdapter()
+    adapter.authenticate = () =>
+      new Promise((resolve) => {
+        resolveAuth = resolve
+      })
+    service.sessions.get(session.id).adapter = adapter
+    // A sign-in resolves the credentials error that offered it; arm that
+    // state so the success path would publish when the promise settles.
+    const record = service.sessions.get(session.id)
+    record.session.status = 'error'
+    record.session.lastError = 'Authentication required'
+
+    const authPromise = service.authenticate(session.id)
+    await service.closeSession(session.id)
+    const events = []
+    service.onDidChangeSession((event) => events.push(event))
+
+    resolveAuth()
+    await authPromise
+    assert.equal(events.length, 0, 'the late sign-in completion fired no event')
+    assert.equal(service.sessions.size, 0)
+  })
+})

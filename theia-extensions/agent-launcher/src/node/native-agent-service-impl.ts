@@ -28,6 +28,7 @@ import {
   Adapter,
   admitMessage,
   appendMessage,
+  appendNoticeMessage,
   createMessage,
   id,
   nowIso,
@@ -245,7 +246,13 @@ export class NativeAgentServiceImpl implements NativeAgentServer {
   }
 
   protected disposeAllSessions(): void {
-    for (const record of this.sessions.values()) {
+    const records = [...this.sessions.values()]
+    // Revoke every record first — the same revoke-before-disposal rule as
+    // close/delete/clear — so a callback fired during the synchronous
+    // shutdown teardown finds no live record to persist or notify.
+    this.sessions.clear()
+    this.storedChatWriters.clear()
+    for (const record of records) {
       try {
         if (record.adapter?.disposeForShutdown) {
           record.adapter.disposeForShutdown()
@@ -254,8 +261,6 @@ export class NativeAgentServiceImpl implements NativeAgentServer {
         }
       } catch {}
     }
-    this.sessions.clear()
-    this.storedChatWriters.clear()
   }
 
   async startSession(input: StartNativeAgentSessionInput): Promise<NativeAgentSession> {
@@ -309,7 +314,7 @@ export class NativeAgentServiceImpl implements NativeAgentServer {
         storedId,
         readOnlyReason: reason,
       }
-      appendMessage(session, 'system', reason)
+      appendNoticeMessage(session, 'read-only', reason)
       this.sessions.set(liveId, record)
       this.notify(record)
       return session
@@ -364,7 +369,7 @@ export class NativeAgentServiceImpl implements NativeAgentServer {
           '→ In RocKIT) to continue chatting with the RO-Crate tools.'
         session.readOnly = true
         record.readOnlyReason = reason
-        appendMessage(session, 'system', reason)
+        appendNoticeMessage(session, 'read-only', reason)
         this.releaseWriterSlot(storedId, liveId)
         holdsWriterSlot = false
       } else if (stored) {
@@ -379,9 +384,9 @@ export class NativeAgentServiceImpl implements NativeAgentServer {
         } catch (error) {
           const message = error instanceof Error ? error.message : String(error)
           session.readOnly = true
-          appendMessage(
+          appendNoticeMessage(
             session,
-            'system',
+            'read-only',
             `${message}\n\nThe saved chat stays readable; install the entry point and reopen the chat to continue it.`,
           )
           // A reopen that can never write must not hold the writer slot:
@@ -430,6 +435,31 @@ export class NativeAgentServiceImpl implements NativeAgentServer {
     }
   }
 
+  /**
+   * True when `record` is still the live record registered under its own
+   * session id. Close, delete, and clear revoke a record — removing it
+   * from the session map and releasing its writer slot — before disposing
+   * its adapter, so an async callback that reports back afterwards (a
+   * send rejection settling after close, a late turn completion, stderr
+   * from a process that outlived the protocol close) finds itself revoked
+   * and can neither persist nor notify.
+   */
+  protected isActiveRecord(record: SessionRecord): boolean {
+    return this.sessions.get(record.session.id) === record
+  }
+
+  /**
+   * True when `record` still owns its stored chat's single-writer slot.
+   * Persistence is reserved to the registered writer: a record that lost
+   * the slot (its chat was deleted or cleared while it was still live or
+   * starting, or another open took the writer after it closed) must never
+   * rewrite the stored transcript, whatever late callback still holds the
+   * record.
+   */
+  protected recordOwnsWriterSlot(record: SessionRecord): boolean {
+    return this.storedChatWriters.get(record.storedId ?? record.session.id) === record.session.id
+  }
+
   async getSession(sessionId: string): Promise<NativeAgentSession | undefined> {
     const session = this.sessions.get(sessionId)?.session
     return session ? this.clone(session) : undefined
@@ -449,9 +479,11 @@ export class NativeAgentServiceImpl implements NativeAgentServer {
     // disposed, so deleting an open chat ends all of its windows' records.
     for (const [liveId, record] of [...this.sessions]) {
       if (liveId === sessionId || record.storedId === sessionId) {
-        record.adapter?.dispose()
+        // Revoke before disposal, so the disposed adapter's late callbacks
+        // can neither resurrect the deleted chat nor notify a gone session.
         this.sessions.delete(liveId)
         this.releaseWriterSlot(record.storedId ?? liveId, liveId)
+        record.adapter?.dispose()
       }
     }
     // The stored chat itself is gone, so its writer name is free again even
@@ -473,9 +505,11 @@ export class NativeAgentServiceImpl implements NativeAgentServer {
     const deletingIds = new Set(deleting.map((entry) => entry.id))
     for (const [liveId, record] of [...this.sessions]) {
       if (deletingIds.has(record.storedId ?? liveId)) {
-        record.adapter?.dispose()
+        // Revoke before disposal — same rule as delete — so a cleared chat
+        // cannot be resurrected by a late callback of its disposed adapter.
         this.sessions.delete(liveId)
         this.releaseWriterSlot(record.storedId ?? liveId, liveId)
+        record.adapter?.dispose()
         try {
           fs.rmSync(this.sessionPath(record.storedId ?? liveId), { force: true })
         } catch {}
@@ -510,10 +544,13 @@ export class NativeAgentServiceImpl implements NativeAgentServer {
     this.writeStoredSession(stored)
     if (live) {
       live.title = trimmed
-      if (!live.session.readOnly) {
+      if (!live.session.readOnly && this.recordOwnsWriterSlot(live)) {
         // A read-only live record never rewrites the stored chat from its
         // in-memory transcript; the rename itself was persisted above from
-        // the stored session.
+        // the stored session. The writer-slot check keeps the same rule as
+        // `publish`: only the registered single writer rewrites the stored
+        // chat, so a record that lost its slot cannot clobber the current
+        // writer's transcript with its own snapshot.
         this.persistSession(live)
       }
     }
@@ -710,14 +747,26 @@ export class NativeAgentServiceImpl implements NativeAgentServer {
 
   async closeSession(sessionId: string): Promise<void> {
     const record = this.sessions.get(sessionId)
-    record?.adapter?.dispose()
+    if (!record) {
+      return
+    }
+    // Revoke before disposal: from here on, no callback this record's
+    // adapter fires — during or after disposal — can persist or notify.
     this.sessions.delete(sessionId)
     // Closing the writer releases the stored chat's single-writer slot, so
     // a later reopen becomes the writer and reads the recent full
     // transcript from disk. Closing a read-only follower releases nothing
     // (the identity check keeps another open's slot intact).
-    if (record) {
-      this.releaseWriterSlot(record.storedId ?? record.session.id, sessionId)
+    this.releaseWriterSlot(record.storedId ?? record.session.id, sessionId)
+    record.adapter?.dispose()
+    if (!record.session.readOnly) {
+      // The stored chat keeps its real transcript: disposal just finalized
+      // the live streaming state in memory (the adapter's dispose clears
+      // the streaming flags), and that final snapshot is written once here
+      // — the sanctioned last write of the closing writer, never a
+      // post-close callback. A read-only follower never rewrote the stored
+      // chat and keeps it that way.
+      this.persistSession(record)
     }
   }
 
@@ -1004,10 +1053,20 @@ export class NativeAgentServiceImpl implements NativeAgentServer {
   }
 
   protected publish(record: SessionRecord): void {
+    if (!this.isActiveRecord(record)) {
+      // A revoked record (closed, deleted, cleared) never persists and
+      // never notifies: its late callbacks must not resurrect a deleted
+      // chat, overwrite the writer that took over, or fire events for a
+      // session id no widget holds anymore.
+      return
+    }
     // A read-only chat never rewrites its stored history: the stored file is
     // the real conversation RocKIT keeps listing, while the live transcript
-    // also carries the read-only note and guarded send attempts.
-    if (!record.session.readOnly) {
+    // also carries the read-only note and guarded send attempts. The writer
+    // slot is part of the same rule: only the registered single writer
+    // persists the stored chat, so a record that lost the slot cannot
+    // clobber the writer that owns it now.
+    if (!record.session.readOnly && this.recordOwnsWriterSlot(record)) {
       this.persistSession(record)
     }
     this.notify(record)
@@ -1015,6 +1074,9 @@ export class NativeAgentServiceImpl implements NativeAgentServer {
 
   /** Delivers the session to the client without touching stored history. */
   protected notify(record: SessionRecord): void {
+    if (!this.isActiveRecord(record)) {
+      return
+    }
     const event = {
       sessionId: record.session.id,
       session: this.clone(record.session),
