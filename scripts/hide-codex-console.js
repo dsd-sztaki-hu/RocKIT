@@ -5,13 +5,16 @@
 // Keep this narrow patch until @openai/codex applies the option upstream.
 //
 // The same wrapper resolves its platform binary through the
-// "@openai/codex-<platform>" npm alias. electron-builder re-homes that
-// package under its real npm name "@openai/codex" inside
-// resources/app.asar.unpacked, so in the packaged app the alias no longer
-// resolves and the wrapper dies with "Missing optional dependency". The
-// second patch below teaches the wrapper the exact package-relative
-// app.asar.unpacked fallback paths for that layout; dev installs keep
-// resolving through the standard alias path.
+// "@openai/codex-<platform>" npm alias. Inside the packaged app that alias
+// still resolves, but to a virtual app.asar path: Electron's asar layer
+// lets existsSync accept the path (reads redirect into the archive), while
+// process.execve and spawn cannot execute through the archive file and die
+// with ENOTDIR. The second patch below therefore prefers the physical
+// app.asar.unpacked binary over anything the alias lookup can return, and
+// teaches the wrapper the exact package-relative unpacked locations for
+// both layouts electron-builder produces. Dev installs match no archive
+// segment, keep resolving through the standard alias path, and are
+// unaffected.
 const fs = require('node:fs')
 const path = require('node:path')
 const { createRequire } = require('node:module')
@@ -32,20 +35,30 @@ const originalLookup = `  const codexExecutable = path.join(
   }
 `
 
-const patchedLookup = `${originalLookup}
+const lookupAnchor = 'function findCodexExecutable() {'
+
+// The packaged lookup must run before the alias lookup: inside a packaged
+// app the alias resolves to a virtual app.asar path that existsSync
+// accepts (Electron redirects fs calls into the archive) but execve and
+// spawn cannot execute, failing with ENOTDIR. Preferring the physical
+// app.asar.unpacked binary fixes the packaged app; dev installs match no
+// archive segment and keep the standard alias resolution untouched.
+const patchedLookup = `${lookupAnchor}
   const packagedCodexExecutable = findPackagedCodexExecutable();
   if (packagedCodexExecutable) {
     return packagedCodexExecutable;
   }
 `
 
-const lookupAnchor = 'function findCodexExecutable() {'
-
-const packagedLookupHelper = `// RocKIT packaging fallback: electron-builder re-homes the platform package
-// (its real npm name is "@openai/codex") under the CLI package, so the
-// "@openai/codex-<platform>" alias no longer resolves inside app.asar. The
-// whole @openai/codex* tree is unpacked, so before giving up check the
-// exact physical app.asar.unpacked locations relative to this file.
+const packagedLookupHelper = `// RocKIT packaging fallback: the platform package is an npm alias
+// ("@openai/codex-<platform>" for the real package "@openai/codex"), and
+// electron-builder unpacks the whole @openai/codex* tree next to the
+// archive. This must be consulted before the alias lookup above, because
+// that lookup returns a virtual app.asar path inside the packaged app:
+// existsSync accepts it, but execve cannot execute through the archive
+// file. Check the exact physical app.asar.unpacked locations relative to
+// this file: the platform package nested under the CLI package under its
+// real npm name, or as a sibling under its alias name.
 function findPackagedCodexExecutable() {
   const packageRoot = path.join(__dirname, "..");
   const archiveSegments = [
@@ -78,7 +91,6 @@ function findPackagedCodexExecutable() {
         physicalRoot,
         "..",
         "..",
-        "@openai",
         platformPackage,
         "vendor",
         targetTriple,
@@ -116,7 +128,7 @@ function applyPatches(source) {
       )
     }
     patched = patched
-      .replace(originalLookup, patchedLookup)
+      .replace(lookupAnchor, patchedLookup)
       .replace(lookupAnchor, `${packagedLookupHelper}\n\n${lookupAnchor}`)
   }
   return patched

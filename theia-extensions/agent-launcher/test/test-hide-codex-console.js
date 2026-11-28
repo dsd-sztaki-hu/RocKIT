@@ -107,6 +107,12 @@ test('the patch script applies both patches and stays idempotent', () => {
     patched,
     /const packagedCodexExecutable = findPackagedCodexExecutable\(\);/,
   )
+  // The packaged lookup must precede the alias lookup, or a resolvable
+  // virtual app.asar path wins and execve later fails with ENOTDIR.
+  assert.ok(
+    patched.indexOf('const packagedCodexExecutable') < patched.indexOf('let vendorRoot;'),
+    'packaged lookup must run before the alias lookup',
+  )
   assert.equal(applyPatches(patched), patched, 'second application must change nothing')
 })
 
@@ -177,6 +183,83 @@ test(
       })
       assert.notEqual(broken.status, 0)
       assert.match(broken.stderr, /Missing optional dependency/)
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true })
+    }
+  },
+)
+
+test(
+  'patched wrapper prefers the physical unpacked binary over the resolvable virtual alias path',
+  { skip: !TARGET_TRIPLE && 'unsupported platform' },
+  () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'rockit-hide-codex-'))
+    try {
+      const { source } = pristineWrapper()
+      const patched = applyPatches(source)
+      // A plain directory stands in for the virtual archive: the alias
+      // package and its binary live inside it, so the wrapper's
+      // require.resolve and existsSync both succeed on the app.asar path —
+      // exactly what Electron's asar layer reports inside the packaged
+      // app, where that path cannot actually be executed (ENOTDIR).
+      const resources = path.join(root, 'resources')
+      const asarModules = path.join(resources, 'app.asar', 'node_modules')
+      const wrapperPath = stageWrapper(path.join(asarModules, '@openai', 'codex'), source)
+      const aliasPackage = path.join(asarModules, PLATFORM_PACKAGE)
+      fs.mkdirSync(aliasPackage, { recursive: true })
+      fs.writeFileSync(
+        path.join(aliasPackage, 'package.json'),
+        '{"name":"@openai/codex","type":"module"}',
+      )
+      const binaryName = process.platform === 'win32' ? 'codex.exe' : 'codex'
+      const virtualBinary = path.join(
+        aliasPackage,
+        'vendor',
+        TARGET_TRIPLE,
+        'bin',
+        binaryName,
+      )
+      // The binary electron-builder unpacks next to the archive, under the
+      // platform package's alias name.
+      const physicalBinary = path.join(
+        resources,
+        'app.asar.unpacked',
+        'node_modules',
+        PLATFORM_PACKAGE,
+        'vendor',
+        TARGET_TRIPLE,
+        'bin',
+        binaryName,
+      )
+      const virtualProbe = path.join(root, 'virtual-probe.cjs')
+      const physicalProbe = path.join(root, 'physical-probe.cjs')
+      const virtualMarker = stageFakeBinary(virtualBinary, virtualProbe)
+      const physicalMarker = stageFakeBinary(physicalBinary, physicalProbe)
+
+      // The pristine wrapper launches the virtual archive path — the very
+      // resolution that dies with ENOTDIR once app.asar is a real archive.
+      const broken = spawnSync(process.execPath, [wrapperPath, virtualProbe, 'probe'], {
+        encoding: 'utf8',
+        timeout: 30000,
+      })
+      assert.equal(broken.status, 0, `stderr: ${broken.stderr}`)
+      assert.deepEqual(readMarker(virtualMarker), [virtualBinary, virtualProbe, 'probe'])
+
+      // The patched wrapper must prefer the physical app.asar.unpacked
+      // binary over the virtual path the alias lookup would return.
+      fs.rmSync(virtualMarker)
+      fs.writeFileSync(wrapperPath, patched)
+      const fixed = spawnSync(process.execPath, [wrapperPath, physicalProbe, 'probe'], {
+        encoding: 'utf8',
+        timeout: 30000,
+      })
+      assert.equal(fixed.status, 0, `stderr: ${fixed.stderr}`)
+      assert.deepEqual(readMarker(physicalMarker), [
+        physicalBinary,
+        physicalProbe,
+        'probe',
+      ])
+      assert.ok(!fs.existsSync(virtualMarker), 'virtual binary must not run')
     } finally {
       fs.rmSync(root, { recursive: true, force: true })
     }
