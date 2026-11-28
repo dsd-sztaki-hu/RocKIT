@@ -10,6 +10,8 @@ const {
   resolveJsonRpcLaunch,
   killAllJsonRpcProcessesForExit,
   collectDescendantPids,
+  hasVerifiableProcessIdentity,
+  killOwnedProcessGroupSync,
   readProcessStartTime,
   isSameOwnedProcess,
   retainedOwnedProcessCount,
@@ -922,4 +924,122 @@ test('an already-exited root is never retained or signaled by pid again', async 
       'an exited root is never retained in the long-lived cleanup registry',
     )
   })
+})
+
+// ---------------------------------------------------------------------------
+// Non-Linux POSIX close path: bounded synchronous group kill (#27724 final
+// review). Without /proc there is no kernel identity a delayed signal could
+// verify, so those closes signal the still-owned process group synchronously
+// and bounded, and identity-less roots are never retained.
+// ---------------------------------------------------------------------------
+
+test('only verifiable (start-time) identities may use delayed signaling', () => {
+  assert.equal(hasVerifiableProcessIdentity(undefined), false, 'no ref at all')
+  assert.equal(
+    hasVerifiableProcessIdentity({ pid: 123 }),
+    false,
+    'an identity-less ref (non-Linux) must never reach a delayed signal',
+  )
+  assert.equal(
+    hasVerifiableProcessIdentity({ pid: 123, startTime: 456 }),
+    true,
+    'a /proc start-time identity verifies',
+  )
+})
+
+test('the synchronous group kill terminates a stubborn group within its bound', () => {
+  const signals = []
+  let alive = true
+  let delayed = 0
+  killOwnedProcessGroupSync(4242, {
+    graceMs: 50,
+    stepMs: 5,
+    groupAlive: () => alive,
+    sendSignal: (target, signal) => signals.push({ target, signal }),
+    delay: () => {
+      delayed += 1
+      // The group dies partway through the grace period.
+      if (delayed === 3) {
+        alive = false
+      }
+    },
+  })
+  assert.deepEqual(signals, [
+    { target: -4242, signal: 'SIGTERM' },
+  ], 'the group got its SIGTERM and died inside the grace period')
+  assert.ok(delayed >= 3, 'the grace loop actually waited')
+})
+
+test('the synchronous group kill escalates to SIGKILL when the group traps SIGTERM', () => {
+  const signals = []
+  killOwnedProcessGroupSync(777, {
+    graceMs: 20,
+    stepMs: 5,
+    // The group never dies: only the bounded escalation can end it.
+    groupAlive: () => true,
+    sendSignal: (target, signal) => signals.push({ target, signal }),
+    delay: () => undefined,
+  })
+  assert.deepEqual(signals, [
+    { target: -777, signal: 'SIGTERM' },
+    { target: -777, signal: 'SIGKILL' },
+  ], 'a stubborn group gets exactly the escalation, bounded to one kill signal')
+})
+
+test('an already-gone group gets one best-effort root signal and nothing delayed', () => {
+  const signals = []
+  killOwnedProcessGroupSync(31337, {
+    groupAlive: () => false,
+    sendSignal: (target, signal) => signals.push({ target, signal }),
+    delay: () => {
+      throw new Error('no delay may run for a gone group')
+    },
+  })
+  assert.deepEqual(signals, [{ target: 31337, signal: 'SIGTERM' }])
+})
+
+test('a group signal that finds no group falls back to the owned root pid', () => {
+  const signals = []
+  let groupGone = false
+  killOwnedProcessGroupSync(999, {
+    graceMs: 10,
+    groupAlive: () => !groupGone,
+    sendSignal: (target, signal) => {
+      signals.push({ target, signal })
+      if (target < 0) {
+        // ESRCH: the group vanished between the liveness check and the
+        // signal — the root pid itself is the fallback, and with the group
+        // gone there is nothing left to escalate to.
+        groupGone = true
+        throw new Error('ESRCH')
+      }
+    },
+    delay: () => undefined,
+  })
+  assert.deepEqual(signals, [
+    { target: -999, signal: 'SIGTERM' },
+    { target: 999, signal: 'SIGTERM' },
+  ], 'the failed group signal fell back to the root pid, once')
+})
+
+test('the synchronous group kill is bounded by the grace period, never by the group', () => {
+  const signals = []
+  const started = Date.now()
+  // A group that never dies, with the real synchronous delay: the call
+  // must return within the grace period plus a small margin, having sent
+  // exactly one escalation.
+  killOwnedProcessGroupSync(555, {
+    graceMs: 50,
+    stepMs: 5,
+    groupAlive: () => true,
+    sendSignal: (target, signal) => signals.push({ target, signal }),
+  })
+  const elapsed = Date.now() - started
+  assert.ok(elapsed >= 45, `the grace period was actually waited (${elapsed}ms)`)
+  assert.ok(elapsed < 2000, `the kill stayed bounded by its grace period (${elapsed}ms)`)
+  assert.deepEqual(
+    signals.map((entry) => entry.signal),
+    ['SIGTERM', 'SIGKILL'],
+    'exactly one escalation after the bounded grace',
+  )
 })

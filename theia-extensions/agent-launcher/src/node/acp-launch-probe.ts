@@ -9,6 +9,7 @@ import {
   ACP_V1_INITIALIZE_PARAMS,
   ACP_V2_INITIALIZE_PARAMS,
   AcpAgentLaunchConfig,
+  advertisesSessionMcpSupport,
   isProtocolVersionRejection,
 } from './acp-agent-adapter'
 import { JsonRpcChildProcess, JsonRpcResponseError } from './json-rpc-child-process'
@@ -68,19 +69,6 @@ export async function probeAcpLaunchMcpSupport(
     }
     return initialized
   }
-  const advertisement = (initialized: Record<string, any>, wireVersion: 1 | 2): boolean => {
-    // The same advertisement check the shared client enforces at connect
-    // time (`assertRequiredSessionMcpSupport`): the probe result and the
-    // runtime guard can never disagree.
-    const capabilities =
-      (wireVersion === 2 ? initialized.capabilities : initialized.agentCapabilities) ?? {}
-    return wireVersion === 2
-      ? Boolean(
-          capabilities?.session?.mcp &&
-            (capabilities.session.mcp.stdio || capabilities.session.mcp.http),
-        )
-      : capabilities?.mcpCapabilities?.http === true
-  }
   let rpc: JsonRpcChildProcess | undefined
   try {
     rpc = connect()
@@ -129,13 +117,17 @@ export async function probeAcpLaunchMcpSupport(
       }
     }
     const wireVersion: 1 | 2 = initialized.protocolVersion === 2 ? 2 : 1
-    if (!advertisement(initialized, wireVersion)) {
+    // The same shared capability predicate the runtime guard enforces at
+    // connect time: the probe result and the in-session check can never
+    // disagree, and a v2 build that only mounts HTTP servers fails both
+    // (the RO-Crate MCP proxy is a stdio server).
+    if (!advertisesSessionMcpSupport(initialized, wireVersion)) {
       return {
         supported: false,
         reason:
-          `the entry point negotiated ACP v${wireVersion} but does not advertise MCP server ` +
-          'support on the wire, so the RO-Crate MCP servers passed in session setup would ' +
-          'never reach the agent',
+          `the entry point negotiated ACP v${wireVersion} but does not advertise stdio MCP ` +
+          'server support on the wire, so the RO-Crate MCP servers passed in session setup ' +
+          'would never reach the agent',
       }
     }
     return { supported: true, wireVersion }

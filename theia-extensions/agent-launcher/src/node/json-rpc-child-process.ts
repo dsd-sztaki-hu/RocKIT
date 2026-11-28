@@ -56,21 +56,19 @@ let exitHookRegistered = false
  * here by identity; the exit hook sweeps this registry with identity-checked
  * kills, closing both gaps.
  *
- * Every entry is identity-paired to its owner's OS exit semantics: the
- * moment the transport's child `exit` event fires, the entry is released
- * and can never be signaled again (the pid may be recycled from then on).
- * While an entry is retained, its pid is still held by the live or not yet
- * reaped child, so a recycled pid is never signaled:
+ * Every entry carries a kernel identity: on Linux the `/proc/<pid>/stat`
+ * start time, re-verified before every signal. Identity-less roots are
+ * never retained — without /proc there is nothing a delayed signal could
+ * verify, and the child `exit` event alone cannot make it safe (libuv may
+ * deliver that event after other pending events reorder), so non-Linux
+ * POSIX closes use a bounded synchronous group kill instead (see
+ * {@link killOwnedProcessGroupSync}) and nothing enters this registry.
  *
- * - Linux: escaped descendants carry the `/proc/<pid>/stat` start time and
- *   are re-verified against it before every signal; a reused pid with a
- *   new start time is skipped.
- * - Other POSIX platforms (no `/proc`): only the root is retained, and only
- *   while its child exit event has not fired. This is the documented
- *   unverified limit of the platform fallback: liveness is paired to the
- *   child exit event rather than kernel identity, so a signal racing the
- *   event's delivery could observe a just-reaped pid. The pid is not
- *   reusable before the reap, which keeps the window closed in practice.
+ * While an entry is retained, its pid is still held by the live or not yet
+ * reaped child, so a recycled pid is never signaled: the moment the
+ * transport's child `exit` event fires, the entry is released and can never
+ * be signaled again (the pid may be recycled from then on), and on Linux a
+ * reused pid with a new start time is skipped even before that.
  */
 interface RetainedOwnedProcess {
   readonly ref: OwnedProcessRef
@@ -81,7 +79,16 @@ interface RetainedOwnedProcess {
 const retainedOwnedProcesses = new Set<RetainedOwnedProcess>()
 
 /** Retains one owned process identity for the exit sweep. */
-function retainOwnedProcess(ref: OwnedProcessRef): RetainedOwnedProcess {
+function retainOwnedProcess(ref: OwnedProcessRef): RetainedOwnedProcess | undefined {
+  if (ref.startTime === undefined) {
+    // Identity-less refs are never retained: without a kernel start time
+    // (non-Linux, no /proc) a later sweep could only trust the child exit
+    // event, and libuv may deliver that event after other pending events
+    // reorder — so a retained-but-unchecked root must not exist at all.
+    // Non-Linux closes use the bounded synchronous group kill instead (see
+    // {@link killOwnedProcessGroupSync}).
+    return undefined
+  }
   const entry = { ref, released: false }
   retainedOwnedProcesses.add(entry)
   return entry
@@ -243,10 +250,11 @@ export function trackOwnedProcess(pid: number): OwnedProcessRef | undefined {
 /**
  * True when the pid still names the captured process instance. Without a
  * start time (non-Linux) the pid is assumed unchanged — that best-effort
- * guarantee is only sound because identity-less refs are never kept past
- * their owner's child exit event (see {@link RetainedOwnedProcess}); a pid
- * cannot be recycled while its (possibly zombie) child is unreaped, and the
- * exit event fires at the reap.
+ * guarantee is only sound because identity-less refs are never retained in
+ * the delayed-signal registry at all (see {@link RetainedOwnedProcess});
+ * non-Linux closes signal the group synchronously while the root is known
+ * live, and a pid cannot be recycled while its (possibly zombie) child is
+ * unreaped.
  */
 export function isSameOwnedProcess(
   ref: OwnedProcessRef,
@@ -256,6 +264,17 @@ export function isSameOwnedProcess(
     return true
   }
   return readProcessStartTime(ref.pid, readFile) === ref.startTime
+}
+
+/**
+ * True when a captured root identity can be verified before a delayed
+ * signal (a Linux `/proc` start time exists). Identity-less roots — non-Linux
+ * POSIX, where no kernel identity is available — must never enter the
+ * delayed/retained signaling paths; their closes use the bounded
+ * synchronous group kill instead.
+ */
+export function hasVerifiableProcessIdentity(ref: OwnedProcessRef | undefined): boolean {
+  return ref !== undefined && ref.startTime !== undefined
 }
 
 /**
@@ -275,6 +294,100 @@ function signalProcessTree(pid: number, signal: NodeJS.Signals): void {
     try {
       process.kill(pid, signal)
     } catch {}
+  }
+}
+
+/** How long the synchronous group kill waits before its kill signal. */
+const SYNC_GROUP_KILL_GRACE_MS = 250
+/** Liveness check interval inside that grace period. */
+const SYNC_GROUP_KILL_STEP_MS = 10
+
+/** A truly synchronous sleep, usable from process `exit` handlers. */
+function sleepSync(ms: number): void {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)
+}
+
+export interface SyncGroupKillOptions {
+  /** Signal sent first while the group is alive. Defaults to SIGTERM. */
+  readonly termSignal?: NodeJS.Signals
+  /** Signal sent when the group outlives the grace period. Defaults to SIGKILL. */
+  readonly killSignal?: NodeJS.Signals
+  /** How long to wait for the group to die before the kill signal. */
+  readonly graceMs?: number
+  /** Liveness check interval inside the grace period. */
+  readonly stepMs?: number
+  /** Test seam: true while the process group still has members. */
+  readonly groupAlive?: (pid: number) => boolean
+  /** Test seam: sends one signal. */
+  readonly sendSignal?: (target: number, signal: NodeJS.Signals) => void
+  /** Test seam: synchronous sleep between liveness checks. */
+  readonly delay?: (ms: number) => void
+}
+
+/**
+ * Bounded synchronous kill of a still-owned process group — the non-Linux
+ * POSIX close/shutdown path (macOS and the other Unixes without /proc).
+ *
+ * The caller may only invoke this while the root is known live (its child
+ * `exit` event has not fired), so the root pid — which is also the group
+ * id — cannot have been recycled yet: every signal lands on the group
+ * RocKIT spawned, never on a reused one, and no delayed signal is ever
+ * sent after the call returns. Within the synchronous grace loop the event
+ * loop is blocked, so the child's exit event cannot fire mid-loop either;
+ * a root that dies stays an unreaped (pid-preserving) zombie until libuv
+ * reaps it after the call.
+ *
+ * The kill is bounded twice: the grace period is short and the loop checks
+ * liveness between steps, so a healthy group exits on the first signal and
+ * a stubborn one (trapping SIGTERM) receives the kill signal at most once.
+ */
+export function killOwnedProcessGroupSync(pid: number, options: SyncGroupKillOptions = {}): void {
+  const termSignal = options.termSignal ?? 'SIGTERM'
+  const killSignal = options.killSignal ?? 'SIGKILL'
+  const graceMs = options.graceMs ?? SYNC_GROUP_KILL_GRACE_MS
+  const stepMs = options.stepMs ?? SYNC_GROUP_KILL_STEP_MS
+  const groupAlive =
+    options.groupAlive ??
+    ((candidate: number): boolean => {
+      try {
+        process.kill(-candidate, 0)
+        return true
+      } catch {
+        return false
+      }
+    })
+  const sendSignal =
+    options.sendSignal ??
+    ((target: number, signal: NodeJS.Signals): void => {
+      process.kill(target, signal)
+    })
+  const delay = options.delay ?? sleepSync
+  const signalGroup = (signal: NodeJS.Signals): void => {
+    try {
+      sendSignal(-pid, signal)
+    } catch {
+      // No such group (for example the sole member just died): fall back
+      // to the root pid itself, which the caller guarantees is owned.
+      try {
+        sendSignal(pid, signal)
+      } catch {}
+    }
+  }
+  if (!groupAlive(pid)) {
+    // The group is already gone; the root may linger ungrouped, so it gets
+    // one best-effort signal and nothing else.
+    try {
+      sendSignal(pid, termSignal)
+    } catch {}
+    return
+  }
+  signalGroup(termSignal)
+  const deadline = Date.now() + graceMs
+  while (groupAlive(pid) && Date.now() < deadline) {
+    delay(stepMs)
+  }
+  if (groupAlive(pid)) {
+    signalGroup(killSignal)
   }
 }
 
@@ -434,40 +547,38 @@ export class JsonRpcChildProcess extends EventEmitter {
   }
 
   /**
-   * Graceful teardown for chat close: SIGTERM to the process tree (group
-   * signal plus every descendant that daemonized out of the group), then a
-   * bounded follow-up SIGKILL after 2s. The follow-up re-signals the tree
-   * only while the root still lives (its exit event has not fired) and
-   * otherwise kills only descendants whose captured start time still
-   * matches, so a reused pid is never signaled.
+   * Graceful teardown for chat close. Platform paths, with their precise
+   * limits:
    *
-   * The root and the captured descendants are retained by identity in the
-   * exit-sweep registry until a sweep observes them gone: the follow-up is
-   * an unref'd timer that cannot run once the backend exits, so a root that
-   * traps SIGTERM (surviving the close-time signal) must stay reachable for
-   * the process-exit hook, which kills it by identity.
-   *
-   * Platform limits (best effort by design):
-   * - Linux: descendants are enumerated from `/proc` parent chains, so
-   *   daemonized helpers are reached even in new process groups.
-   * - macOS: `/proc` does not exist; only the process group is signaled. A
-   *   helper that left the group and whose parent already exited cannot be
-   *   reached by RocKIT (no identity could be captured without /proc), but
-   *   the retained root is still killed by the exit sweep — and only while
-   *   its child exit event has not fired, so a recycled root pid or group
-   *   is never signaled.
+   * - Linux: SIGTERM to the tree (group signal plus every /proc-enumerated
+   *   descendant that daemonized out of the group), then a bounded 2s
+   *   follow-up SIGKILL. The root and the captured descendants are retained
+   *   by start-time identity in the exit-sweep registry until a sweep
+   *   observes them gone, so a root that traps SIGTERM survives the
+   *   close-time signal only until the process-exit hook kills it by
+   *   identity. A reused pid (different start time) is never signaled.
+   * - macOS and other non-Linux POSIX: no /proc, so no kernel identity
+   *   exists to verify a delayed signal against — an identity-less root is
+   *   never retained (the child exit event alone cannot make a delayed
+   *   signal safe: libuv may deliver it after other pending events). The
+   *   still-owned process group is instead killed synchronously and
+   *   bounded (SIGTERM, ≤250ms grace, then SIGKILL), which reaches every
+   *   in-group helper even after the root exits. A helper that left the
+   *   group AND whose root already exited is not reachable by RocKIT on
+   *   these platforms — the documented limit.
    * - Windows: `taskkill /T` walks the process tree by parentage and forces
    *   termination, so a trapping root cannot survive it; a detached process
    *   whose parent already exited is not reachable.
-   * - A descendant spawned after the SIGTERM snapshot can survive this path;
-   *   the retained identities are re-killed by the process-exit sweep, and
-   *   the synchronous shutdown kill (`killTreeSync`) is the harder bound.
+   * - A descendant spawned after the Linux SIGTERM snapshot can survive the
+   *   follow-up; the retained identities are re-killed by the exit sweep,
+   *   and the synchronous shutdown kill (`killTreeSync`) is the harder
+   *   bound.
    * - An already-exited root is never signaled or retained again: its pid
    *   may have been recycled, so disposal of a dead chat does nothing by
    *   pid.
    * - A force-quit of the RocKIT backend itself (SIGKILL) runs no user-space
-   *   cleanup at all, so owned agent processes outlive it — identical to any
-   *   other child process.
+   *   cleanup at all, so owned agent processes outlive it — identical to
+   *   any other child process.
    */
   dispose(): void {
     if (this.disposed) {
@@ -495,17 +606,28 @@ export class JsonRpcChildProcess extends EventEmitter {
       return
     }
     if (pid && !this.childExited) {
-      // Snapshot identities while the tree is alive: the root, and every
-      // descendant that daemonized out of the process group (which a group
-      // signal can never reach). Both stay retained in the exit-sweep
-      // registry — the root until its exit event releases it, the captured
-      // descendants until a sweep observes them gone.
+      // Snapshot the root identity while the tree is alive. With a start
+      // time (Linux) the graceful retained path below runs; without one
+      // there is no identity a later signal could verify, so the group is
+      // killed synchronously right here — while the root is known live and
+      // its pid (the group id) cannot have been recycled.
       const rootRef = trackOwnedProcess(pid)
+      if (!rootRef || !hasVerifiableProcessIdentity(rootRef)) {
+        killOwnedProcessGroupSync(pid)
+        return
+      }
+      // Every descendant that daemonized out of the process group (which a
+      // group signal can never reach), captured by identity. Both the root
+      // and these stay retained in the exit-sweep registry — the root until
+      // its exit event releases it, the captured descendants until a sweep
+      // observes them gone.
       const escapedRefs = collectDescendantPids(pid)
         .map((descendant) => trackOwnedProcess(descendant))
-        .filter((ref) => ref !== undefined)
-      this.retainedRootEntry = rootRef ? retainOwnedProcess(rootRef) : undefined
-      const escapedEntries = escapedRefs.map((ref) => retainOwnedProcess(ref))
+        .filter((ref): ref is OwnedProcessRef => ref !== undefined && ref.startTime !== undefined)
+      this.retainedRootEntry = retainOwnedProcess(rootRef)
+      const escapedEntries = escapedRefs
+        .map((ref) => retainOwnedProcess(ref))
+        .filter((entry): entry is RetainedOwnedProcess => entry !== undefined)
       signalProcessTree(pid, 'SIGTERM')
       setTimeout(() => {
         // Bound the graceful close: re-reach the whole tree only while the
@@ -534,6 +656,12 @@ export class JsonRpcChildProcess extends EventEmitter {
    * process `exit` handler: it relies only on synchronous system calls and is
    * bounded on every platform. An already-exited root is never signaled: its
    * pid (and group) may have been recycled.
+   *
+   * Platform shapes: Linux enumerates /proc descendants (including
+   * daemonized ones) and SIGKILLs them with the group; non-Linux POSIX has
+   * no /proc, so the still-owned process group itself gets the SIGKILL —
+   * every in-group helper dies with it, while a helper that already escaped
+   * the group is the documented unreachable case; Windows uses taskkill /T.
    */
   killTreeSync(): void {
     this.disposed = true

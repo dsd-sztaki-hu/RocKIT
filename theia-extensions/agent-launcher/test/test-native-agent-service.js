@@ -372,7 +372,7 @@ test('a configured Pi adapter is gated by the negotiated initialize probe, hones
       let pi = statuses.find((status) => status.provider === 'pi')
       assert.equal(pi.available, false, 'the stock-shaped configured build is unavailable')
       assert.match(pi.detail, /embedded chat is disabled/)
-      assert.match(pi.detail, /does not advertise MCP server support/)
+      assert.match(pi.detail, /does not advertise stdio MCP server support/)
       await assert.rejects(
         service.startSession({ provider: 'pi', cwd: '/tmp/crate' }),
         /Pi Coding Agent is not enabled for embedded chat: .*did not verify as an MCP-forwarding build/,
@@ -1416,7 +1416,7 @@ test('authenticate is refused while a send is settling and while a cancellation 
   }
 })
 
-test('two opens of the same stored chat keep independent live backend records', async () => {
+test('two opens of the same stored chat split into one writer and one read-only follower', async () => {
   await withService(async (service) => {
     const stored = {
       id: 'session-codex-dual',
@@ -1447,47 +1447,491 @@ test('two opens of the same stored chat keep independent live backend records', 
       args: ['--stdio'],
       env: { ROCKIT_MCP: '1' },
     }
+    const readStored = () =>
+      JSON.parse(fs.readFileSync(path.join(service.sessionsRoot, `${stored.id}.json`), 'utf8'))
 
-    // Two opens of the same stored chat (two widgets or windows): each
-    // gets its own live identity, and the saved underlying launch still
-    // carries the MCP server for the installed provider.
-    const first = await service.startSession({
+    // Two opens of the same stored chat (two widgets or windows): each gets
+    // its own live identity, but only the first is the writer — the second
+    // is a clearly read-only follower, so the two opens can never persist
+    // divergent snapshots over each other's updates (lost updates).
+    const writer = await service.startSession({
       provider: 'codex',
       cwd: '/tmp/crate',
       resumeSessionId: stored.id,
       mcpServer,
     })
-    const second = await service.startSession({
+    const follower = await service.startSession({
       provider: 'codex',
       cwd: '/tmp/crate',
       resumeSessionId: stored.id,
       mcpServer,
     })
-    assert.notEqual(first.id, second.id, 'each open has its own live identity')
-    assert.equal(first.storedChatId, stored.id)
-    assert.equal(second.storedChatId, stored.id)
+    assert.notEqual(writer.id, follower.id, 'each open has its own live identity')
+    assert.equal(writer.storedChatId, stored.id)
+    assert.equal(follower.storedChatId, stored.id)
+    assert.equal(writer.readOnly, undefined, 'the first open is the writer')
+    assert.equal(follower.readOnly, true, 'the second open is a read-only follower')
+    assert.ok(
+      follower.messages.some(
+        (message) => message.role === 'system' && /already open in another RocKIT window/.test(message.text),
+      ),
+      'the follower open explains why it is read-only',
+    )
     assert.equal(service.sessions.size, 2, 'no live record was replaced')
-    assert.deepEqual(service.sessions.get(second.id).mcpServer, mcpServer)
+    assert.equal(service.sessions.get(writer.id).adapter !== undefined, true)
+    assert.equal(service.sessions.get(follower.id).adapter, undefined, 'the follower starts no adapter')
+    assert.deepEqual(service.sessions.get(writer.id).mcpServer, mcpServer)
 
-    // Closing one open never closes the other's live record: the surviving
-    // open still sends on its own backend session.
-    await service.closeSession(first.id)
-    assert.equal(service.sessions.has(first.id), false)
-    assert.equal(service.sessions.has(second.id), true)
-    const survivingAdapter = fakeAdapter()
-    service.sessions.get(second.id).adapter = survivingAdapter
-    const sent = await service.sendMessage({ sessionId: second.id, text: 'still here' })
-    assert.deepEqual(survivingAdapter.sentTexts, ['still here'])
+    // The writer's dispatched turn persists; the follower cannot send at
+    // all, so its (older) snapshot can never overwrite the writer's update.
+    const writerAdapter = fakeAdapter()
+    const writerRecord = service.sessions.get(writer.id)
+    writerAdapter.send = async (text, onDispatched) => {
+      writerAdapter.sentTexts.push(text)
+      onDispatched?.()
+      // A real adapter completes the turn and returns to ready.
+      writerRecord.session.status = 'ready'
+    }
+    writerRecord.adapter = writerAdapter
+    const sent = await service.sendMessage({ sessionId: writer.id, text: 'writer turn' })
     assert.equal(
-      sent.messages.some((message) => message.role === 'user' && message.text === 'still here'),
+      sent.messages.some((message) => message.role === 'user' && message.text === 'writer turn'),
       true,
+    )
+    const guarded = await service.sendMessage({ sessionId: follower.id, text: 'follower turn' })
+    assert.equal(guarded.status, 'error')
+    assert.match(guarded.lastError, /already open in another RocKIT window/)
+    assert.equal(
+      readStored().messages.some((message) => message.role === 'user' && message.text === 'follower turn'),
+      false,
+      'the follower send never touched the stored transcript',
+    )
+    assert.equal(
+      readStored().messages.some((message) => message.role === 'user' && message.text === 'writer turn'),
+      true,
+      'the writer turn persisted',
+    )
+
+    // Closing either open never closes the other's live record: the writer
+    // keeps sending on its own backend session after the follower closed.
+    await service.closeSession(follower.id)
+    assert.equal(service.sessions.has(follower.id), false)
+    assert.equal(service.sessions.has(writer.id), true, 'the writer survived the follower close')
+    const surviving = await service.sendMessage({ sessionId: writer.id, text: 'still here' })
+    assert.deepEqual(writerAdapter.sentTexts, ['writer turn', 'still here'])
+    assert.equal(
+      surviving.messages.some((message) => message.role === 'user' && message.text === 'still here'),
+      true,
+    )
+    await service.closeSession(writer.id)
+    assert.equal(service.sessions.has(writer.id), false)
+
+    // Reopen after the writer closed: the reservation was released, so the
+    // new open becomes the writer and reads the recent full transcript
+    // from disk — including the writer's dispatched turn.
+    const reopened = await service.startSession({
+      provider: 'codex',
+      cwd: '/tmp/crate',
+      resumeSessionId: stored.id,
+      mcpServer,
+    })
+    assert.notEqual(reopened.id, writer.id)
+    assert.equal(reopened.readOnly, undefined, 'the reopen after the writer close is the new writer')
+    assert.equal(
+      reopened.messages.some((message) => message.role === 'user' && message.text === 'writer turn'),
+      true,
+      'the reopen sees the recent full transcript',
     )
 
     // Deleting the stored chat disposes every live record persisting to
     // it, keyed by the stored identity.
     await service.deleteChatSession(stored.id)
-    assert.equal(service.sessions.has(second.id), false, 'the surviving open was disposed')
-    assert.equal(survivingAdapter.disposed, true)
+    assert.equal(service.sessions.has(reopened.id), false, 'the surviving open was disposed')
     assert.equal((await service.listChatSessions({ cwd: '/tmp/crate' })).length, 0)
+  })
+})
+
+test('concurrent starts of one stored chat reserve exactly one writer before the async launch', async () => {
+  await withService(async (service) => {
+    const stored = {
+      id: 'session-codex-concurrent',
+      provider: 'codex',
+      cwd: '/tmp/crate',
+      title: 'Concurrent open chat',
+      preview: 'old answer',
+      createdAt: '2026-01-01T00:00:00.000Z',
+      updatedAt: '2026-01-01T00:00:01.000Z',
+      messageCount: 2,
+      messages: [
+        { id: 'm1', role: 'user', text: 'old question', createdAt: '2026-01-01T00:00:00.000Z' },
+        { id: 'm2', role: 'assistant', text: 'old answer', createdAt: '2026-01-01T00:00:01.000Z' },
+      ],
+    }
+    fs.mkdirSync(service.sessionsRoot, { recursive: true })
+    fs.writeFileSync(
+      path.join(service.sessionsRoot, `${stored.id}.json`),
+      JSON.stringify(stored),
+    )
+    fs.writeFileSync(
+      path.join(service.historyRoot, 'sessions-index.json'),
+      JSON.stringify([stored]),
+    )
+
+    // Gate the async launch validation: the first start stays inside it
+    // while the second start runs, proving the writer reservation happens
+    // synchronously — before any await — so the concurrent start can
+    // never also become a writer.
+    const originalCreateAdapter = service.createAdapter.bind(service)
+    let createCalls = 0
+    let resumeCreate
+    service.createAdapter = async (provider, record) => {
+      createCalls += 1
+      if (createCalls === 1) {
+        await new Promise((resolve) => {
+          resumeCreate = resolve
+        })
+      }
+      return originalCreateAdapter(provider, record)
+    }
+
+    const firstStart = service.startSession({
+      provider: 'codex',
+      cwd: '/tmp/crate',
+      resumeSessionId: stored.id,
+    })
+    const secondStart = service.startSession({
+      provider: 'codex',
+      cwd: '/tmp/crate',
+      resumeSessionId: stored.id,
+    })
+    // The follower resolves without waiting for the gated launch.
+    const follower = await secondStart
+    assert.equal(follower.readOnly, true, 'the concurrent start is a read-only follower')
+    assert.ok(/already open in another RocKIT window/.test(follower.messages.at(-1).text))
+    resumeCreate()
+    const writer = await firstStart
+    assert.equal(writer.readOnly, undefined, 'the first start is the writer')
+    assert.equal(createCalls, 1, 'only the writer resolved a launch')
+    assert.equal(service.sessions.size, 2)
+  })
+})
+
+test('a brand-new chat also reserves its stored id, so a later resume cannot double-write it', async () => {
+  await withService(async (service) => {
+    // A new chat persists under its own live id; that id must be reserved
+    // too, or opening the saved chat from the history picker while the
+    // original is still open would create a second writer over the same
+    // stored file.
+    const fresh = await service.startSession({ provider: 'codex', cwd: '/tmp/crate' })
+    const adapter = fakeAdapter()
+    const record = service.sessions.get(fresh.id)
+    record.adapter = adapter
+    record.session.status = 'ready'
+    await service.sendMessage({ sessionId: fresh.id, text: 'first turn' })
+    assert.equal(
+      service.readStoredSession(fresh.id).messages.some(
+        (message) => message.role === 'user' && message.text === 'first turn',
+      ),
+      true,
+      'the new chat persisted under its own id',
+    )
+
+    const resumed = await service.startSession({
+      provider: 'codex',
+      cwd: '/tmp/crate',
+      resumeSessionId: fresh.id,
+    })
+    assert.equal(resumed.storedChatId, fresh.id)
+    assert.equal(resumed.readOnly, true, 'the resume while the original is open is read-only')
+    const guarded = await service.sendMessage({ sessionId: resumed.id, text: 'second turn' })
+    assert.match(guarded.lastError, /already open in another RocKIT window/)
+
+    // After the original closes, the same resume becomes the writer and
+    // sees the full transcript.
+    await service.closeSession(fresh.id)
+    const reopened = await service.startSession({
+      provider: 'codex',
+      cwd: '/tmp/crate',
+      resumeSessionId: fresh.id,
+    })
+    assert.equal(reopened.readOnly, undefined)
+    assert.equal(
+      reopened.messages.some((message) => message.role === 'user' && message.text === 'first turn'),
+      true,
+    )
+  })
+})
+
+test('an offline history widget reopen stays read-only even when the provider is installed', async () => {
+  const binDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rockit-claude-installed-'))
+  const claudeAcp = path.join(binDir, 'claude-agent-acp')
+  fs.writeFileSync(claudeAcp, '#!/bin/sh\nexit 0\n', { mode: 0o755 })
+  const previousPath = process.env.PATH
+  process.env.PATH = `${binDir}:${previousPath}`
+  try {
+    await withService(async (service) => {
+      const stored = {
+        id: 'session-claude-offline-history',
+        provider: 'claude',
+        cwd: '/tmp/crate',
+        title: 'Offline history chat',
+        preview: 'old answer',
+        createdAt: '2026-01-01T00:00:00.000Z',
+        updatedAt: '2026-01-01T00:00:01.000Z',
+        messageCount: 2,
+        messages: [
+          { id: 'm1', role: 'user', text: 'old question', createdAt: '2026-01-01T00:00:00.000Z' },
+          { id: 'm2', role: 'assistant', text: 'old answer', createdAt: '2026-01-01T00:00:01.000Z' },
+        ],
+      }
+      fs.mkdirSync(service.sessionsRoot, { recursive: true })
+      fs.writeFileSync(
+        path.join(service.sessionsRoot, `${stored.id}.json`),
+        JSON.stringify(stored),
+      )
+      fs.writeFileSync(
+        path.join(service.historyRoot, 'sessions-index.json'),
+        JSON.stringify([stored]),
+      )
+
+      // The entry point IS installed, but the widget opens history-only
+      // (its RO-Crate MCP connection was never prepared): no adapter may
+      // start, so no send-capable session exists without the proxy.
+      const session = await service.startSession({
+        provider: 'claude',
+        cwd: '/tmp/crate',
+        resumeSessionId: stored.id,
+        historyOnly: true,
+      })
+      assert.equal(session.readOnly, true, 'the history-only reopen is read-only')
+      assert.equal(session.messages.length, 3, 'the stored transcript plus the read-only note')
+      assert.ok(
+        session.messages.some(
+          (message) => message.role === 'system' && /RO-Crate MCP connection/.test(message.text),
+        ),
+        'the note explains how to get a send-capable chat',
+      )
+      const record = service.sessions.get(session.id)
+      assert.equal(record.adapter, undefined, 'no adapter was created for a history-only open')
+      assert.equal(
+        service.storedChatWriters.has(stored.id),
+        false,
+        'a history-only open holds no writer slot',
+      )
+
+      // A guarded send explains itself with the history-only reason.
+      const guarded = await service.sendMessage({ sessionId: session.id, text: 'hello' })
+      assert.equal(guarded.status, 'error')
+      assert.match(guarded.lastError, /RO-Crate MCP connection/)
+
+      // Without the flag, the same installed provider resume stays the
+      // normal send-capable writer path.
+      const normal = await service.startSession({
+        provider: 'claude',
+        cwd: '/tmp/crate',
+        resumeSessionId: stored.id,
+      })
+      assert.equal(normal.readOnly, undefined)
+      assert.notEqual(service.sessions.get(normal.id).adapter, undefined)
+    })
+  } finally {
+    process.env.PATH = previousPath
+    fs.rmSync(binDir, { recursive: true, force: true })
+  }
+})
+
+test('a stop followed by a late initialize rejection finishes intentionally stopped', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rockit-agent-service-stopreject-'))
+  const logPath = path.join(dir, 'mock-agent-log.jsonl')
+  const crateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rockit acp fixture '))
+  try {
+    await withService(async (service) => {
+      const session = await service.startSession({ provider: 'codex', cwd: crateDir })
+      const record = service.sessions.get(session.id)
+      record.adapter = new AcpAgentAdapter(
+        mockLaunch('slow-init-reject', logPath),
+        record,
+        () => service.publish(record),
+      )
+      try {
+        // The send is settling inside the slow initialize; the user stops.
+        const first = service.sendMessage({ sessionId: session.id, text: 'hello' })
+        await waitFor(() => received(logPath, 'initialize').length === 1, 'initialize sent')
+        await service.cancel(session.id)
+        const stopped = await first
+        // The initialize rejection lands AFTER the stop: the stop owns the
+        // outcome — no error status, no error message, a system note.
+        assert.equal(stopped.status, 'ready', 'the intentionally stopped chat stays ready')
+        assert.equal(stopped.lastError, undefined)
+        assert.ok(
+          stopped.messages.some(
+            (message) => message.role === 'system' && /was not sent/.test(message.text),
+          ),
+          'the stop is visible as a system note',
+        )
+        assert.equal(
+          stopped.messages.some((message) => message.role === 'error'),
+          false,
+          'the late rejection never overwrote the stopped state',
+        )
+        assert.equal(
+          stopped.messages.some((message) => message.role === 'user' && message.text === 'hello'),
+          false,
+          'the never-dispatched prompt left no user message',
+        )
+
+        // The fast retry reports the real handshake failure itself: the
+        // chat ends in error with exactly one error message — the retry's
+        // own, never a duplicate of the stopped send's outcome.
+        const retried = await service.sendMessage({ sessionId: session.id, text: 'hello again' })
+        assert.equal(retried.status, 'error')
+        assert.match(retried.lastError, /rejected the ACP v2 handshake: internal error/)
+        assert.equal(
+          retried.messages.filter((message) => message.role === 'error').length,
+          1,
+          'exactly the retry error, no duplicate from the stopped send',
+        )
+        assert.equal(received(logPath, 'session/prompt').length, 0, 'no prompt was ever dispatched')
+      } finally {
+        record.adapter?.dispose?.()
+      }
+    })
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+    fs.rmSync(crateDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+  }
+})
+
+test('a stop-then-retry interleaving never lets the stale stopped send clobber the retry', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rockit-agent-service-stoprace-'))
+  const logPath = path.join(dir, 'mock-agent-log.jsonl')
+  const crateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rockit acp fixture '))
+  try {
+    await withService(async (service) => {
+      const session = await service.startSession({ provider: 'codex', cwd: crateDir })
+      const record = service.sessions.get(session.id)
+      record.adapter = new AcpAgentAdapter(
+        mockLaunch('slow-init-reject', logPath),
+        record,
+        () => service.publish(record),
+      )
+      try {
+        // Send, stop, and immediately retry — the first send is still
+        // settling inside the same slow initialize when the retry starts.
+        const first = service.sendMessage({ sessionId: session.id, text: 'hello' })
+        await waitFor(() => received(logPath, 'initialize').length === 1, 'initialize sent')
+        await service.cancel(session.id)
+        const second = service.sendMessage({ sessionId: session.id, text: 'hello again' })
+        const stopped = await first
+        assert.ok(
+          stopped.messages.some(
+            (message) => message.role === 'system' && /was not sent/.test(message.text),
+          ),
+          'the stopped send reports its stop as a system note',
+        )
+        assert.equal(
+          stopped.messages.some((message) => message.role === 'error'),
+          false,
+          'the stopped send contributed no error',
+        )
+        // The retry owns the outcome: the shared startup failed for real,
+        // and only the retry's error is recorded.
+        const retried = await second
+        assert.equal(retried.status, 'error')
+        assert.equal(
+          retried.messages.filter((message) => message.role === 'error').length,
+          1,
+          'exactly the retry error',
+        )
+        assert.match(retried.lastError, /rejected the ACP v2 handshake: internal error/)
+        assert.equal(received(logPath, 'session/prompt').length, 0, 'no prompt was dispatched')
+      } finally {
+        record.adapter?.dispose?.()
+      }
+    })
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+    fs.rmSync(crateDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+  }
+})
+
+test('the launch probe fails a v2 HTTP-only MCP build because the RO-Crate proxy is stdio', async () => {
+  const { probeAcpLaunchMcpSupport } = require('../lib/node/acp-launch-probe')
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rockit-pi-v2-http-'))
+  const logPath = path.join(dir, 'mock-agent-log.jsonl')
+  try {
+    // A v2 build that mounts HTTP MCP servers but not stdio ones: it
+    // advertises the transport, yet RocKIT's RO-Crate proxy is a stdio
+    // server, so both the preflight probe and the runtime discriminator
+    // must fail it.
+    const result = await probeAcpLaunchMcpSupport({
+      command: process.execPath,
+      args: [MOCK_AGENT, 'v2-http-mcp', logPath],
+      label: 'Pi ACP adapter (configured)',
+    })
+    assert.equal(result.supported, false)
+    assert.match(result.reason, /negotiated ACP v2/)
+    assert.match(result.reason, /does not advertise stdio MCP server support/)
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+  }
+})
+
+test('deleting a stored chat while its writer is still starting fails the start and frees the name', async () => {
+  await withService(async (service) => {
+    const stored = {
+      id: 'session-codex-delete-race',
+      provider: 'codex',
+      cwd: '/tmp/crate',
+      title: 'Delete race chat',
+      preview: 'old answer',
+      createdAt: '2026-01-01T00:00:00.000Z',
+      updatedAt: '2026-01-01T00:00:01.000Z',
+      messageCount: 2,
+      messages: [
+        { id: 'm1', role: 'user', text: 'old question', createdAt: '2026-01-01T00:00:00.000Z' },
+        { id: 'm2', role: 'assistant', text: 'old answer', createdAt: '2026-01-01T00:00:01.000Z' },
+      ],
+    }
+    fs.mkdirSync(service.sessionsRoot, { recursive: true })
+    fs.writeFileSync(
+      path.join(service.sessionsRoot, `${stored.id}.json`),
+      JSON.stringify(stored),
+    )
+    fs.writeFileSync(
+      path.join(service.historyRoot, 'sessions-index.json'),
+      JSON.stringify([stored]),
+    )
+
+    // Hold the start inside its async launch validation, delete the stored
+    // chat meanwhile, then let the start finish: it must not become a
+    // writer over the deleted chat (which would resurrect the file).
+    const originalCreateAdapter = service.createAdapter.bind(service)
+    let resumeCreate
+    let createCalls = 0
+    service.createAdapter = async (provider, record) => {
+      createCalls += 1
+      if (createCalls === 1) {
+        await new Promise((resolve) => {
+          resumeCreate = resolve
+        })
+      }
+      return originalCreateAdapter(provider, record)
+    }
+    const starting = service.startSession({
+      provider: 'codex',
+      cwd: '/tmp/crate',
+      resumeSessionId: stored.id,
+    })
+    await service.deleteChatSession(stored.id)
+    resumeCreate()
+    await assert.rejects(starting, /was deleted while it was opening/)
+    assert.equal(service.sessions.size, 0, 'no live record survived the failed start')
+    assert.equal(service.storedChatWriters.has(stored.id), false, 'the name is free again')
+    assert.equal(fs.existsSync(path.join(service.sessionsRoot, `${stored.id}.json`)), false)
+
+    // A fresh open of the (now gone) stored id is just a new chat.
+    const fresh = await service.startSession({ provider: 'codex', cwd: '/tmp/crate' })
+    assert.notEqual(fresh.id, stored.id)
   })
 })

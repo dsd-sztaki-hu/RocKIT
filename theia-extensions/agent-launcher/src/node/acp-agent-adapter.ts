@@ -164,6 +164,37 @@ function looksLikeAuthFailure(message: string, errorName?: unknown): boolean {
 }
 
 /**
+ * The negotiated wire's own statement that ACP session `mcpServers` reach the
+ * agent. Shared by the shared client's connect-time guard
+ * (`assertRequiredSessionMcpSupport`) and the launch probe
+ * (`probeAcpLaunchMcpSupport`), so the preflight and the runtime
+ * discriminator can never disagree.
+ *
+ * Version-aware by necessity:
+ *
+ * - v2 agents advertise transports through `capabilities.session.mcp`
+ *   (present objects). RocKIT's RO-Crate MCP proxy is a stdio server, so a
+ *   v2 peer that only mounts HTTP servers (`mcp.http` without `mcp.stdio`)
+ *   cannot receive it: the v2 discriminator requires stdio specifically.
+ * - v1 agents advertise booleans through `agentCapabilities.mcpCapabilities`.
+ *   The v1 discriminator stays `http: true` — pinned to the known
+ *   MCP-forwarding pi-acp builds (the stock adapter advertises `http: false`
+ *   while accepting and dropping the servers); it is an honest build
+ *   discriminator for v1, not a proof of stdio forwarding by itself, and the
+ *   live MCP round trip remains the actual acceptance proof.
+ */
+export function advertisesSessionMcpSupport(
+  initialized: Record<string, any>,
+  wireVersion: AcpWireVersion,
+): boolean {
+  const capabilities =
+    (wireVersion === 2 ? initialized.capabilities : initialized.agentCapabilities) ?? {}
+  return wireVersion === 2
+    ? Boolean(capabilities?.session?.mcp?.stdio)
+    : capabilities?.mcpCapabilities?.http === true
+}
+
+/**
  * True when a failed v2 `initialize` answer is a protocol-version rejection
  * (the only negotiation result that justifies a fresh v1 connection). Other
  * peer answers — internal errors, unknown methods — say nothing about the
@@ -197,6 +228,8 @@ export class AcpAgentAdapter implements Adapter {
 
   protected rpc: JsonRpcChildProcess | undefined
   protected wireVersion: AcpWireVersion | undefined
+  /** The negotiated `initialize` result, kept for capability predicates. */
+  protected initializedResult: Record<string, any> | undefined
   protected agentCapabilities: Record<string, any> | undefined
   /** Sign-in methods the negotiated peer advertised (`initialize` result). */
   protected authMethods: Array<Record<string, any>> = []
@@ -296,7 +329,23 @@ export class AcpAgentAdapter implements Adapter {
     this.activeSend = send
     let promptDispatched = false
     try {
-      await this.ensureStarted()
+      try {
+        await this.ensureStarted()
+      } catch (error) {
+        if (send.cancelled || this.closed) {
+          // The user stopped the turn while the agent was still starting,
+          // and the startup then failed (a late initialize rejection, a
+          // timeout, a process death): the stop owns the outcome. The send
+          // finishes intentionally stopped — never overwritten with the
+          // startup error — and the retry surfaces the real failure itself,
+          // because the failed connection was released and a fresh
+          // negotiation runs then.
+          throw userStoppedError(
+            `The prompt was not sent: the turn was stopped while the ${this.launchConfig.label} was starting.`,
+          )
+        }
+        throw error
+      }
       if (send.cancelled || this.closed) {
         // The user stopped the turn while the agent was still starting: the
         // prompt must not reach the agent, and the restored-transcript and
@@ -869,6 +918,7 @@ export class AcpAgentAdapter implements Adapter {
     }
     const wireVersion: AcpWireVersion = initialized.protocolVersion === 2 ? 2 : 1
     this.wireVersion = wireVersion
+    this.initializedResult = initialized
     this.agentCapabilities =
       (wireVersion === 2 ? initialized.capabilities : initialized.agentCapabilities) ?? {}
     this.authMethods = Array.isArray(initialized.authMethods) ? initialized.authMethods : []
@@ -887,28 +937,23 @@ export class AcpAgentAdapter implements Adapter {
    * no session and no prompt, instead of a chat whose RO-Crate MCP tools
    * silently never arrive.
    *
-   * Version-aware by necessity: v1 agents advertise MCP transports through
-   * `agentCapabilities.mcpCapabilities` (booleans), v2 agents through
-   * `capabilities.session.mcp` (present objects). For the v1 Pi case the
-   * check requires `http: true` — an honest discriminator pinned to the
-   * known MCP-forwarding builds (the stock adapter advertises `http: false`
-   * while accepting and dropping the servers), not a proof of stdio
-   * forwarding by itself; the live MCP round trip remains the actual
+   * The check is {@link advertisesSessionMcpSupport} — the same shared
+   * predicate the launch probe used before the chat existed. On v2 it
+   * requires stdio specifically (RocKIT's RO-Crate MCP proxy is a stdio
+   * server, so an HTTP-only v2 build cannot receive it); the v1 Pi
+   * discriminator stays `mcpCapabilities.http`, pinned to the known
+   * MCP-forwarding builds, with the live MCP round trip as the actual
    * acceptance proof.
    */
   protected assertRequiredSessionMcpSupport(): void {
     if (!this.launchConfig.requireSessionMcpServers) {
       return
     }
-    const forwards =
-      this.wireVersion === 2
-        ? Boolean(
-            this.agentCapabilities?.session?.mcp &&
-              (this.agentCapabilities.session.mcp.stdio ||
-                this.agentCapabilities.session.mcp.http),
-          )
-        : this.agentCapabilities?.mcpCapabilities?.http === true
-    if (forwards) {
+    if (
+      this.initializedResult &&
+      this.wireVersion !== undefined &&
+      advertisesSessionMcpSupport(this.initializedResult, this.wireVersion)
+    ) {
       return
     }
     throw new Error(
@@ -916,7 +961,8 @@ export class AcpAgentAdapter implements Adapter {
         'ACP wire, so the RO-Crate MCP servers passed in session setup would never reach the ' +
         'agent. Point the configured entry point at a build that forwards them ' +
         '(for Pi: the pi-acp PR #164 port, an MCP-forwarding adapter build; ' +
-        'see docs/acp-provider-probes-27724.md).',
+        'see docs/acp-provider-probes-27724.md). ' +
+        `(Negotiated ACP v${this.wireVersion ?? '?'}; RocKIT passes the RO-Crate proxy as a stdio server.)`,
     )
   }
 

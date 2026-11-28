@@ -83,10 +83,19 @@ export type SessionRecord = {
    * The stored chat id this live record persists to (`session.id` for a
    * brand-new chat). Independent of the live session id, so two opens of
    * the same saved chat keep separate live records — one can never replace
-   * or close the other's — while both accumulate the same stored
-   * transcript.
+   * or close the other's — while exactly one of them, the reserved single
+   * writer, accumulates the stored transcript.
    */
   storedId?: string
+  /**
+   * Why a record without an adapter is read-only, when the reason is not
+   * simply a missing provider installation: the guarded-send explanation
+   * and the chat note use it verbatim (for example the single-writer rule
+   * for an extra open of an already-open stored chat, or an offline
+   * history reopen whose RO-Crate MCP connection was never prepared).
+   * Runtime state; never persisted.
+   */
+  readOnlyReason?: string
 }
 
 export function nowIso(): string {

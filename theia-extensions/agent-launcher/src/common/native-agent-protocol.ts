@@ -159,6 +159,14 @@ export interface StartNativeAgentSessionInput {
   cwd: string
   resumeSessionId?: string
   mcpServer?: NativeAgentMcpServer
+  /**
+   * Open the chat read-only even when the provider's entry point is
+   * installed and the transcript could be continued: the caller (an
+   * offline history widget) never resolved the RO-Crate MCP connection,
+   * and no send-capable session may exist without it. The stored
+   * transcript stays readable; no adapter is created or started.
+   */
+  historyOnly?: boolean
 }
 
 export interface NativeAgentMcpServer {

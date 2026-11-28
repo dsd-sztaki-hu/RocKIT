@@ -1463,6 +1463,16 @@ export class NativeAgentChatWidget extends ReactWidget {
   protected promptHistory: string[] = []
   protected sessionRefreshTimer: number | undefined
   protected sessionRefreshUntil = 0
+  /**
+   * Identity of the widget's current send attempt. A real Stop
+   * acknowledgment for that attempt may release the composer before the
+   * backend send settles (a stop during a slow setup keeps the send pending
+   * until the setup answers); the identity keeps a stale stop
+   * acknowledgment from releasing a newer attempt's composer.
+   */
+  protected sendAttemptId = 0
+  /** Stop release for the in-flight send attempt, when there is one. */
+  protected sendAttemptStop: { attempt: number; resolve: () => void } | undefined
   protected readonly deleteChatSessionButton: QuickInputButton = {
     iconClass: 'codicon-trashcan',
     tooltip: nls.localize('rockit/agentChat/deleteChat', 'Delete chat'),
@@ -1525,7 +1535,14 @@ export class NativeAgentChatWidget extends ReactWidget {
     this.provider = options.provider
     this.cwd = options.cwd
     this.mcpServer = options.mcpServer
-    this.session = await this.nativeAgentService.startSession(options)
+    // A widget without an MCP server is an offline history widget: every
+    // session it starts is history-only (read-only, no adapter), so it can
+    // never produce a send-capable chat missing the RO-Crate proxy — the
+    // normal launcher open is what prepares MCP for send-capable chats.
+    this.session = await this.nativeAgentService.startSession({
+      ...options,
+      historyOnly: options.mcpServer === undefined,
+    })
     await this.refreshPromptHistory()
     this.updateTitle()
     this.update()
@@ -1787,6 +1804,7 @@ export class NativeAgentChatWidget extends ReactWidget {
         provider: this.provider,
         cwd: this.cwd,
         mcpServer: this.mcpServer,
+        historyOnly: this.mcpServer === undefined,
       })
     } catch (error) {
       // A fresh chat needs the provider's entry point installed (the
@@ -1817,6 +1835,7 @@ export class NativeAgentChatWidget extends ReactWidget {
         cwd: this.cwd,
         resumeSessionId: sessionId,
         mcpServer: this.mcpServer,
+        historyOnly: this.mcpServer === undefined,
       })
     } catch (error) {
       // A stored chat that can no longer be opened (for example its file
@@ -2309,8 +2328,40 @@ export class NativeAgentChatWidget extends ReactWidget {
   }
 
   protected readonly handleCancel = (): void => {
-    if (this.session) {
-      void this.nativeAgentService.cancel(this.session.id)
+    const sessionId = this.session?.id
+    if (sessionId) {
+      void this.releaseComposerOnRealStop(sessionId)
+    }
+  }
+
+  /**
+   * A real Stop releases the in-flight send attempt's composer wait, but
+   * only when it is safe: the stop must be acknowledged (the peer answered
+   * or no turn was on the wire, so the returned session is no longer
+   * running) and it must still apply to the same send attempt it was
+   * clicked for. A stop the peer never acknowledged keeps the send's
+   * normal wait, exactly like before.
+   */
+  protected async releaseComposerOnRealStop(sessionId: string): Promise<void> {
+    const attemptAtStop = this.sendAttemptStop?.attempt
+    if (attemptAtStop === undefined) {
+      // No send of ours is waiting: the stop only cancels the backend turn.
+      await this.nativeAgentService.cancel(sessionId).catch(() => undefined)
+      return
+    }
+    let stopped: NativeAgentSession | undefined
+    try {
+      stopped = await this.nativeAgentService.cancel(sessionId)
+    } catch {
+      // The stop itself failed; the send keeps its normal wait.
+      return
+    }
+    if (
+      stopped &&
+      stopped.status !== 'running' &&
+      this.sendAttemptStop?.attempt === attemptAtStop
+    ) {
+      this.sendAttemptStop.resolve()
     }
   }
 
@@ -2344,15 +2395,38 @@ export class NativeAgentChatWidget extends ReactWidget {
     if (!this.session) {
       return
     }
+    const sessionId = this.session.id
+    const attempt = ++this.sendAttemptId
+    // The composer's send wait races a real Stop for this attempt: the user
+    // stopping a send that is still settling (for example a stop during a
+    // slow setup, whose backend send stays pending until the setup answers)
+    // must not keep the composer locked until that answer arrives.
+    const stoppedByUser = new Promise<void>((resolve) => {
+      this.sendAttemptStop = { attempt, resolve }
+    })
     this.keepRefreshingRunningSession()
-    this.session = await this.nativeAgentService.sendMessage({
-      sessionId: this.session.id,
+    const request = this.nativeAgentService.sendMessage({
+      sessionId,
       text,
       context: {
         selectedEntityId: this.appStateService.selectedEntityId,
         validationErrors: this.appStateService.validationErrors,
       },
     })
+    try {
+      const session = await Promise.race([request, stoppedByUser])
+      if (session) {
+        this.session = session
+      }
+    } finally {
+      if (this.sendAttemptStop?.attempt === attempt) {
+        this.sendAttemptStop = undefined
+      }
+      // The send may have lost the race to the stop; its late settlement
+      // (including a rejection) must never surface as an unhandled error —
+      // the session event stream already reports it in the chat.
+      request.then(() => undefined, () => undefined)
+    }
     await this.refreshPromptHistory()
     this.update()
     this.scheduleSessionRefresh(750)

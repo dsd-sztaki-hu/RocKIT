@@ -259,6 +259,54 @@ test('launches requiring session MCP servers fail closed against a v2 peer witho
   })
 })
 
+test('launches requiring session MCP servers fail closed against a v2 HTTP-only peer (the RO-Crate proxy is stdio)', async () => {
+  await withTempLog(async (logPath, cwd) => {
+    // A v2 build that mounts HTTP MCP servers only: it advertises the mcp
+    // capability, but RocKIT passes the RO-Crate proxy as a stdio server,
+    // so the runtime discriminator must fail it exactly like the preflight
+    // probe (both use the same shared capability predicate).
+    const record = makeRecord(cwd, { mcpServer: MCP_SERVER })
+    const adapter = new AcpAgentAdapter(
+      mockLaunch('v2-http-mcp', logPath, { requireSessionMcpServers: true }),
+      record,
+      () => {},
+    )
+
+    await assert.rejects(adapter.send('hello'), (error) => {
+      assert.match(error.message, /does not advertise MCP server support/)
+      assert.match(error.message, /stdio server/, 'the error names the stdio requirement')
+      return true
+    })
+    assert.equal(received(logPath, 'session/new').length, 0, 'no session was set up')
+    assert.equal(received(logPath, 'session/prompt').length, 0, 'no prompt was ever sent')
+    await shutdown(adapter, logPath)
+  })
+})
+
+test('a stop followed by a late initialize rejection finishes the send as stopped', async () => {
+  await withTempLog(async (logPath, cwd) => {
+    const record = makeRecord(cwd)
+    const adapter = new AcpAgentAdapter(mockLaunch('slow-init-reject', logPath), record, () => {})
+    const sent = adapter.send('hello')
+    // Stop while the slow initialize is still pending; its answer is an
+    // internal error that arrives only after the stop.
+    await waitFor(() => received(logPath, 'initialize').length === 1, 'initialize sent')
+    const turnEnded = await adapter.cancel()
+    assert.equal(turnEnded, true)
+    await assert.rejects(sent, (error) => {
+      assert.match(error.message, /was not sent/)
+      assert.equal(error.userStopped, true, 'the stop owns the outcome, not the rejection')
+      return true
+    })
+    assert.equal(received(logPath, 'session/prompt').length, 0, 'no prompt was dispatched')
+    assert.equal(errorMessages(record).length, 0, 'no error was recorded for the stopped send')
+
+    // The retry surfaces the real handshake failure itself.
+    await assert.rejects(adapter.send('hello again'), /rejected the ACP v2 handshake: internal error/)
+    await shutdown(adapter, logPath)
+  })
+})
+
 test('v1 cancellation resolves when the prompt response reports cancelled', async () => {
   await withTempLog(async (logPath, cwd) => {
     const record = makeRecord(cwd)

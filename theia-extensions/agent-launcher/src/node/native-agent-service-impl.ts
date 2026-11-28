@@ -108,6 +108,19 @@ export class NativeAgentServiceImpl implements NativeAgentServer {
   protected readonly historyRoot = path.join(os.homedir(), '.rockit', 'native-chat-history')
   protected readonly sessionsRoot = path.join(this.historyRoot, 'sessions')
   protected readonly promptHistoryPath = path.join(this.historyRoot, 'prompt-history.json')
+  /**
+   * The single writer per stored chat id: stored id → live session id of the
+   * one open record allowed to persist that chat. The backend is a
+   * singleton, so two widgets (or windows) resuming one persisted chat both
+   * reach this map; the first open reserves the slot synchronously — before
+   * any async launch validation — and every later open of the same stored
+   * chat is a clearly read-only follower with its own live identity. The
+   * slot is released when the writer closes, when its chat is deleted or
+   * cleared, on backend shutdown, and when a start that reserved it fails,
+   * so it never leaks and a reopen after the writer closes always gets the
+   * recent full transcript from disk.
+   */
+  protected readonly storedChatWriters = new Map<string, string>()
 
   setClient(client: NativeAgentClient | undefined): void {
     this.client = client
@@ -242,6 +255,7 @@ export class NativeAgentServiceImpl implements NativeAgentServer {
       } catch {}
     }
     this.sessions.clear()
+    this.storedChatWriters.clear()
   }
 
   async startSession(input: StartNativeAgentSessionInput): Promise<NativeAgentSession> {
@@ -258,8 +272,54 @@ export class NativeAgentServiceImpl implements NativeAgentServer {
     // Every open gets its own live identity, resumed or not: two widgets
     // (or windows) opened on the same stored chat keep independent live
     // records, so one can never replace or close the other's backend
-    // session. Persistence stays keyed by the stored identity.
+    // session. Persistence stays keyed by the stored identity, and only
+    // the reserved single writer below ever persists.
     const liveId = id('session')
+    const storedId = stored?.id ?? liveId
+    const reservedWriter = this.storedChatWriters.get(storedId)
+    if (reservedWriter !== undefined && reservedWriter !== liveId) {
+      // Another live open already owns this stored chat's writer slot (the
+      // reservation is synchronous and happens before any async launch
+      // validation, so a concurrent start can never slip past it): this
+      // open is a clearly read-only follower with its own live identity.
+      // The transcript is re-read now — as late as possible — because the
+      // writer may have persisted updates since this call began, so the
+      // follower never opens on a stale snapshot.
+      const fresh = this.readStoredSession(storedId) ?? stored!
+      const session: NativeAgentSession = {
+        id: liveId,
+        storedChatId: storedId,
+        provider: fresh.provider,
+        cwd: fresh.cwd,
+        status: 'ready',
+        createdAt: fresh.createdAt,
+        updatedAt: nowIso(),
+        messages: fresh.messages ?? [],
+        lastError: fresh.lastError,
+        readOnly: true,
+      }
+      const reason =
+        'This chat is already open in another RocKIT window and stays read-only here. ' +
+        'Close it there and reopen this chat to continue it in this window.'
+      const record: SessionRecord = {
+        session,
+        title: fresh.title,
+        providerSessionId: fresh.providerSessionId,
+        mcpServer: input.mcpServer,
+        storedId,
+        readOnlyReason: reason,
+      }
+      appendMessage(session, 'system', reason)
+      this.sessions.set(liveId, record)
+      this.notify(record)
+      return session
+    }
+    // This open is the writer candidate: reserve the slot synchronously —
+    // before the async launch validation below — so two concurrent opens
+    // of the same stored chat can never both leave here as writers (each
+    // persisting its own snapshot over the other's updates).
+    this.storedChatWriters.set(storedId, liveId)
+    let holdsWriterSlot = true
     const session: NativeAgentSession = stored
       ? {
           id: liveId,
@@ -286,28 +346,66 @@ export class NativeAgentServiceImpl implements NativeAgentServer {
       title: stored?.title,
       providerSessionId: stored?.providerSessionId,
       mcpServer: input.mcpServer,
-      storedId: stored?.id ?? liveId,
+      storedId,
     }
-    if (stored) {
-      // A reopened chat stays readable even when its provider entry point
-      // is no longer installed: the transcript is history RocKIT already
-      // owns, so it opens read-only (sending explains what is missing)
-      // instead of refusing to show it. New chats keep the installed-only
-      // gate below. The read-only session is never presented as
-      // send-capable and no adapter is created or started for it.
-      try {
-        record.adapter = await this.createAdapter(input.provider, record)
-      } catch (error) {
-        const message = error instanceof Error ? error.message : String(error)
+    try {
+      if (input.historyOnly) {
+        // An offline history widget never resolved the RO-Crate MCP
+        // connection, and no send-capable session may exist without it:
+        // the chat opens read-only even when the provider is installed,
+        // and no adapter (no launch, no probe) is created for it at all.
+        // The normal launcher open prepares MCP and starts send-capable
+        // chats; this record only ever reads the stored transcript.
+        const descriptor = getAcpProviderDescriptor(input.provider)
+        const reason =
+          'This chat stays read-only: it was opened without the RO-Crate MCP connection being ' +
+          'prepared (for example, from saved history while its provider was unavailable). ' +
+          `Open a new ${descriptor.label} chat from the RocKIT menu (Edit with ${descriptor.label} ` +
+          '→ In RocKIT) to continue chatting with the RO-Crate tools.'
         session.readOnly = true
-        appendMessage(
-          session,
-          'system',
-          `${message}\n\nThe saved chat stays readable; install the entry point and reopen the chat to continue it.`,
-        )
+        record.readOnlyReason = reason
+        appendMessage(session, 'system', reason)
+        this.releaseWriterSlot(storedId, liveId)
+        holdsWriterSlot = false
+      } else if (stored) {
+        // A reopened chat stays readable even when its provider entry point
+        // is no longer installed: the transcript is history RocKIT already
+        // owns, so it opens read-only (sending explains what is missing)
+        // instead of refusing to show it. New chats keep the installed-only
+        // gate below. The read-only session is never presented as
+        // send-capable and no adapter is created or started for it.
+        try {
+          record.adapter = await this.createAdapter(input.provider, record)
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error)
+          session.readOnly = true
+          appendMessage(
+            session,
+            'system',
+            `${message}\n\nThe saved chat stays readable; install the entry point and reopen the chat to continue it.`,
+          )
+          // A reopen that can never write must not hold the writer slot:
+          // once the entry point is installed again, a later reopen
+          // becomes the writer.
+          this.releaseWriterSlot(storedId, liveId)
+          holdsWriterSlot = false
+        }
+      } else {
+        record.adapter = await this.createAdapter(input.provider, record)
       }
-    } else {
-      record.adapter = await this.createAdapter(input.provider, record)
+      if (
+        holdsWriterSlot &&
+        this.storedChatWriters.get(storedId) !== liveId
+      ) {
+        // The stored chat was deleted or cleared while this open was still
+        // starting: the reservation was taken away, so this open must not
+        // become a writer over a deleted chat.
+        record.adapter?.dispose()
+        throw new Error(`Chat ${storedId} was deleted while it was opening.`)
+      }
+    } catch (error) {
+      this.releaseWriterSlot(storedId, liveId)
+      throw error
     }
     this.sessions.set(session.id, record)
     if (!stored) {
@@ -319,6 +417,17 @@ export class NativeAgentServiceImpl implements NativeAgentServer {
     }
     this.publish(record)
     return session
+  }
+
+  /**
+   * Releases the single-writer reservation for a stored chat, but only when
+   * the given live session still owns it: closing or removing a read-only
+   * follower must never release another open's writer slot.
+   */
+  protected releaseWriterSlot(storedId: string | undefined, liveId: string): void {
+    if (storedId !== undefined && this.storedChatWriters.get(storedId) === liveId) {
+      this.storedChatWriters.delete(storedId)
+    }
   }
 
   async getSession(sessionId: string): Promise<NativeAgentSession | undefined> {
@@ -342,8 +451,12 @@ export class NativeAgentServiceImpl implements NativeAgentServer {
       if (liveId === sessionId || record.storedId === sessionId) {
         record.adapter?.dispose()
         this.sessions.delete(liveId)
+        this.releaseWriterSlot(record.storedId ?? liveId, liveId)
       }
     }
+    // The stored chat itself is gone, so its writer name is free again even
+    // when the writer was still starting (no live record to dispose above).
+    this.storedChatWriters.delete(sessionId)
     const index = this.readSessionIndex().filter((entry) => entry.id !== sessionId)
     this.writeSessionIndex(index)
     try {
@@ -362,10 +475,16 @@ export class NativeAgentServiceImpl implements NativeAgentServer {
       if (deletingIds.has(record.storedId ?? liveId)) {
         record.adapter?.dispose()
         this.sessions.delete(liveId)
+        this.releaseWriterSlot(record.storedId ?? liveId, liveId)
         try {
           fs.rmSync(this.sessionPath(record.storedId ?? liveId), { force: true })
         } catch {}
       }
+    }
+    for (const storedId of deletingIds) {
+      // Cleared stored chats free their writer names outright, covering a
+      // writer that was still starting when the clear arrived.
+      this.storedChatWriters.delete(storedId)
     }
     this.writeSessionIndex(index.filter((entry) => !deletingIds.has(entry.id)))
     return deletingIds.size
@@ -433,14 +552,18 @@ export class NativeAgentServiceImpl implements NativeAgentServer {
     }
     if (!record.adapter) {
       // A read-only reopened chat (its provider entry point is not installed
-      // anymore): the transcript stays readable, and sending explains what
-      // is missing instead of failing silently. The attempt is visible in
-      // the live chat only — it is guarded before persistence, so the
-      // stored history keeps the real conversation and never accumulates
-      // send attempts that no agent ever saw.
+      // anymore, another open owns the chat's single writer slot, or the
+      // chat was opened without the RO-Crate MCP connection being prepared):
+      // the transcript stays readable, and sending explains what is missing
+      // instead of failing silently. The attempt is visible in the live
+      // chat only — it is guarded before persistence, so the stored history
+      // keeps the real conversation and never accumulates send attempts
+      // that no agent ever saw.
       const descriptor = getAcpProviderDescriptor(record.session.provider)
       appendMessage(record.session, 'user', input.text)
-      const message = `${descriptor.label} is not available for embedded chat. ${descriptor.installHint}`
+      const message =
+        record.readOnlyReason ??
+        `${descriptor.label} is not available for embedded chat. ${descriptor.installHint}`
       appendMessage(record.session, 'error', message)
       record.session.lastError = message
       record.session.status = 'error'
@@ -589,6 +712,13 @@ export class NativeAgentServiceImpl implements NativeAgentServer {
     const record = this.sessions.get(sessionId)
     record?.adapter?.dispose()
     this.sessions.delete(sessionId)
+    // Closing the writer releases the stored chat's single-writer slot, so
+    // a later reopen becomes the writer and reads the recent full
+    // transcript from disk. Closing a read-only follower releases nothing
+    // (the identity check keeps another open's slot intact).
+    if (record) {
+      this.releaseWriterSlot(record.storedId ?? record.session.id, sessionId)
+    }
   }
 
   protected ensureHistoryDirs(): void {

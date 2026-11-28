@@ -553,8 +553,14 @@ export class AgentLauncherContribution implements MenuContribution, CommandContr
             await this.openNativeChatForUri(targetUri, provider)
           }
         },
-        isEnabled: () => this.canOpenNativeChat(provider),
-        isVisible: () => this.canOpenNativeChat(provider),
+        // The explicit URI a command or menu item was invoked with reaches
+        // visibility and enabling through the exact same target resolution
+        // execution uses, so a stored chat in one crate of a multi-root
+        // workspace stays reachable (visible, enabled) when the command
+        // names that crate — the current selection never overrides the
+        // explicit target for gating.
+        isEnabled: (uri?: URI) => this.canOpenNativeChat(provider, uri),
+        isVisible: (uri?: URI) => this.canOpenNativeChat(provider, uri),
       },
     )
   }
@@ -633,7 +639,7 @@ export class AgentLauncherContribution implements MenuContribution, CommandContr
     )
   }
 
-  protected canOpenNativeChat(agentId: NativeAgentProvider): boolean {
+  protected canOpenNativeChat(agentId: NativeAgentProvider, explicitUri?: URI): boolean {
     if (this.workspaceService.tryGetRoots().length === 0) {
       return false
     }
@@ -646,20 +652,26 @@ export class AgentLauncherContribution implements MenuContribution, CommandContr
     if (this.acpAvailability.get(agentId) === true) {
       return true
     }
+    // The stored-chat scope uses the same target resolution execution uses
+    // (the explicit URI when the command carries one, otherwise the
+    // selection's workspace root), so gating and opening never disagree
+    // about which crate's history is reachable.
     return isStoredChatScopeReachable(
       this.storedChatCwds,
       agentId,
-      this.currentWorkspaceCwd(),
+      this.currentWorkspaceCwd(explicitUri),
     )
   }
 
-  /** Filesystem path of the chat target: the selected or explicit workspace root. */
-  protected currentWorkspaceCwd(): string | undefined {
+  /**
+   * Filesystem path of the chat target: the selected or explicit workspace root.
+   */
+  protected currentWorkspaceCwd(explicitUri?: URI): string | undefined {
     // Gating and execution resolve the same root: the workspace root of the
     // current selection (or the explicit URI the command was invoked with,
     // falling back to the first root). A multi-root workspace therefore
     // never gates one crate's stored history while opening another's.
-    const target = this.resolveAgentTargetUri()
+    const target = this.resolveAgentTargetUri(explicitUri)
     return target ? FileUri.fsPath(target) : undefined
   }
 
@@ -705,9 +717,9 @@ export class AgentLauncherContribution implements MenuContribution, CommandContr
     }
     let mcpServer: { name: string; command: string; args: string[]; env: Record<string, string> } | undefined
     if (plan.wantsMcpServer) {
-      // Every embedded chat, Claude included, receives the RO-Crate MCP
-      // server through ACP session setup; the user-level MCP configuration
-      // stays a terminal-launch concern.
+      // Every send-capable embedded chat, Claude included, receives the
+      // RO-Crate MCP server through ACP session setup; the user-level MCP
+      // configuration stays a terminal-launch concern.
       try {
         const mcpLaunch = await this.resolveRocrateMcpLaunchConfig()
         mcpServer = {
@@ -722,24 +734,13 @@ export class AgentLauncherContribution implements MenuContribution, CommandContr
         )
         return
       }
-    } else if (plan.kind === 'stored-history') {
-      // Best effort only: a resolvable MCP launch rides along so a chat
-      // that is reopened later (for example after the provider was
-      // reinstalled and the user continues from the widget's history
-      // picker) still carries it; an unresolvable one never blocks the
-      // read-only reopen.
-      try {
-        const mcpLaunch = await this.resolveRocrateMcpLaunchConfig()
-        mcpServer = {
-          name: 'rocrate',
-          command: mcpLaunch.command,
-          args: mcpLaunch.args,
-          env: mcpLaunch.env,
-        }
-      } catch {
-        mcpServer = undefined
-      }
     }
+    // A read-only history reopen deliberately resolves nothing else: no MCP
+    // discovery is begun or awaited (the stored transcript is history
+    // RocKIT already owns), and no agent instruction files are written into
+    // the crate. The widget opens history-only, so it never becomes a
+    // send-capable session missing the RO-Crate proxy; the normal launcher
+    // open above is what prepares MCP.
     if (plan.wantsAgentFiles && this.shouldCopyAgentInstructions()) {
       await this.agentInstructionService.ensureAgentFiles(directoryUri, agentId)
     }

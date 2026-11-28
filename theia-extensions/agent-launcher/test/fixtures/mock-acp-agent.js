@@ -25,6 +25,9 @@
 //   slow-init          v2 peer that answers initialize after 600ms (tests
 //                      stopping while setup is pending)
 //   slow-init-v1       v1-only peer with the same 600ms initialize delay
+//   slow-init-reject   v2 peer that answers initialize with -32603 after
+//                      600ms (a stop lands first; the late rejection must
+//                      finish the stopped send as stopped, not as an error)
 //   hang-init          v2 peer that never answers initialize
 //   ignore-cancel      v2 peer that holds the turn and ignores session/cancel
 //   request-permission v2 peer that asks session/request_permission (with
@@ -107,6 +110,9 @@
 //   v1-mcp             v1 peer advertising mcpCapabilities.http:true (the
 //                      MCP-forwarding pi-acp build shape)
 //   v2-no-mcp          v2 peer whose session capabilities omit mcp
+//   v2-http-mcp        v2 peer advertising session.mcp.http only (no stdio):
+//                      a build that mounts HTTP servers but cannot receive
+//                      RocKIT's stdio RO-Crate proxy — must fail closed
 //
 // Prompt text containing "hold" keeps the turn running until session/cancel.
 
@@ -175,6 +181,8 @@ const IS_V1_PEER = V1_MODES.has(mode)
 const SLOW_INIT_MODES = new Set(['slow-init', 'slow-init-v1'])
 /** How long a slow-init peer delays its initialize answer. */
 const SLOW_INIT_DELAY_MS = 600
+/** Modes whose delayed initialize answer is the -32603 rejection. */
+const SLOW_INIT_REJECT_MODES = new Set(['slow-init-reject'])
 /** How long an auth-methods-slow peer delays initialize / auth answers. */
 const SLOW_AUTH_INIT_DELAY_MS = 300
 const SLOW_AUTH_LOGIN_DELAY_MS = 400
@@ -217,6 +225,11 @@ function initializeResult() {
   const session = { mcp: { stdio: {} }, resume: {} }
   if (mode === 'v2-no-mcp') {
     delete session.mcp
+  }
+  if (mode === 'v2-http-mcp') {
+    // An HTTP-only build: it mounts HTTP MCP servers, so it advertises the
+    // transport, but it cannot receive RocKIT's stdio RO-Crate proxy.
+    session.mcp = { http: {} }
   }
   if (mode !== 'v2-no-sysprompt') {
     session.systemPrompt = {}
@@ -702,6 +715,16 @@ function handleMessage(message) {
       }
       if (SLOW_INIT_MODES.has(mode)) {
         setTimeout(() => reply(message.id, initializeResult()), SLOW_INIT_DELAY_MS)
+        return
+      }
+      if (SLOW_INIT_REJECT_MODES.has(mode)) {
+        // The delayed answer is an internal error, not a version rejection:
+        // a stop that landed during the wait must own the outcome, and a
+        // later send must see the real handshake failure.
+        setTimeout(
+          () => replyError(message.id, -32603, 'internal error while initializing'),
+          SLOW_INIT_DELAY_MS,
+        )
         return
       }
       if (mode === 'auth-methods-slow') {
