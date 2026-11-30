@@ -24,6 +24,7 @@ import { AppStateService } from 'app-state/lib/browser/state/app-state-service'
 import { RoCrateEditorWidget } from 'ro-crate-editor/lib/browser/ro-crate-editor-widget'
 import {
   NATIVE_AGENT_PROVIDER_LABELS,
+  isAcpProtocolFrame,
   looksLikeNativeAuthFailure,
   NativeAgentProvider,
   NativeChatSessionIndex,
@@ -34,9 +35,15 @@ import {
   NativeAgentSession,
 } from '../common/native-agent-protocol'
 import {
+  activeStreamingAssistantId,
   buildNativeAgentTimeline,
   dataverseReplacementMayApply,
   NativeAgentTimelineItem,
+  nativeAgentWorkingState,
+  NativeAgentWorkingState,
+  OptimisticUserMessage,
+  unmatchedOptimisticUserMessages,
+  visibleNativeAgentMessages,
   widgetAcceptsSessionCompletion,
 } from './native-chat-view-model'
 import './native-agent-chat.css'
@@ -75,6 +82,7 @@ type NativeAgentChatViewProps = {
   provider: NativeAgentProvider
   cwd: string
   session: NativeAgentSession | undefined
+  optimisticMessages: OptimisticUserMessage[]
   entityIds: string[]
   activityExpanded: boolean
   onActivityExpandedChange: (expanded: boolean) => void
@@ -245,7 +253,15 @@ class NativeAgentChatView extends React.Component<
     const { draft, sending } = this.state
     const workspaceLabel = this.getWorkspaceLabel(cwd)
     const providerLabel = NATIVE_AGENT_PROVIDER_LABELS[provider]
-    const timeline = session ? this.buildTimeline(session.messages) : []
+    const timeline = session
+      ? this.buildTimeline(visibleNativeAgentMessages(session, this.props.optimisticMessages))
+      : []
+    const working = nativeAgentWorkingState(session, this.props.optimisticMessages, sending)
+    const streamingAssistantId = activeStreamingAssistantId(session, this.props.optimisticMessages)
+    const lastUserIndex = timeline.map((item) => item.type === 'message' && item.message.role === 'user').lastIndexOf(true)
+    const currentAssistantTurn = timeline.slice(lastUserIndex + 1).find((item) => item.type === 'assistant-turn')
+    const workingTurnId = working.show && currentAssistantTurn?.type === 'assistant-turn'
+      ? currentAssistantTurn.id : undefined
     return (
       <div className="native-agent-chat-shell">
         <div className="native-agent-chat-header">
@@ -283,7 +299,7 @@ class NativeAgentChatView extends React.Component<
                 'rockit/agentChat/copyTranscript',
                 'Copy full chat transcript',
               )}
-              disabled={!session?.messages.length}
+              disabled={!timeline.length}
               onClick={this.handleCopyChat}
             >
               {nls.localize('rockit/agentChat/copy', 'Copy')}
@@ -300,7 +316,11 @@ class NativeAgentChatView extends React.Component<
           onWheel={this.handleMessagesWheel}
         >
           {timeline.length ? (
-            timeline.map((item) => this.renderTimelineItem(item))
+            timeline.map((item) => this.renderTimelineItem(
+              item,
+              streamingAssistantId,
+              item.type === 'assistant-turn' && item.id === workingTurnId ? working : undefined,
+            ))
           ) : (
             <div className="native-agent-chat-empty">
               {nls.localize(
@@ -309,6 +329,12 @@ class NativeAgentChatView extends React.Component<
               )}
             </div>
           )}
+          {working.show && !workingTurnId ? (
+            <div className="native-agent-message role-assistant native-agent-pending-response" role="status">
+              <div className="native-agent-message-role">{this.localizeMessageRole('assistant')}</div>
+              {this.renderWorkingState(this.workingLabel(working))}
+            </div>
+          ) : undefined}
         </div>
         {this.renderPermissionCard(session?.pendingPermission, session?.id)}
         {this.renderSignInCard(session)}
@@ -486,14 +512,18 @@ class NativeAgentChatView extends React.Component<
     return buildNativeAgentTimeline(messages)
   }
 
-  protected renderTimelineItem(item: NativeAgentTimelineItem): React.ReactNode {
+  protected renderTimelineItem(
+    item: NativeAgentTimelineItem,
+    streamingAssistantId?: string,
+    working?: NativeAgentWorkingState,
+  ): React.ReactNode {
     if (item.type === 'notice') {
       return this.renderNotice(item.message)
     }
     if (item.type === 'message') {
-      return this.renderMessage(item.message)
+      return this.renderMessage(item.message, streamingAssistantId)
     }
-    const streaming = item.assistants.some((message) => message.streaming)
+    const streaming = item.assistants.some((message) => message.id === streamingAssistantId)
     return (
       <div
         key={item.id}
@@ -502,23 +532,29 @@ class NativeAgentChatView extends React.Component<
         <div className="native-agent-message-role">
           {this.localizeMessageRole('assistant')}
         </div>
-        {item.assistants.length
-          ? item.assistants.map((message) => (
-              <div key={message.id} className="native-agent-assistant-part">
-                {this.renderMessageBody(message)}
-              </div>
-            ))
-          : this.renderWorkingState()}
+        {item.assistants
+          .filter((message) => message.text || message.details?.length)
+          .map((message) => (
+            <div key={message.id} className="native-agent-assistant-part">
+              {this.renderMessageBody(message)}
+            </div>
+          ))}
+        {streaming || working?.show ? (
+          <div className="native-agent-assistant-working" role="status">
+            {this.renderWorkingState(streaming ? undefined : this.workingLabel(working!))}
+          </div>
+        ) : undefined}
         {this.renderActivityTrail(item.activities)}
       </div>
     )
   }
 
-  protected renderMessage(message: NativeAgentMessage): React.ReactNode {
+  protected renderMessage(message: NativeAgentMessage, streamingAssistantId?: string): React.ReactNode {
+    const streaming = message.role === 'assistant' && message.id === streamingAssistantId
     return (
       <div
         key={message.id}
-        className={`native-agent-message role-${message.role}${message.streaming ? ' is-streaming' : ''}`}
+        className={`native-agent-message role-${message.role}${streaming ? ' is-streaming' : ''}`}
       >
         <div className="native-agent-message-role">
           {this.localizeMessageRole(message.role)}
@@ -553,23 +589,22 @@ class NativeAgentChatView extends React.Component<
   }
 
   protected renderMessageBody(message: NativeAgentMessage): React.ReactNode {
-    if (!message.text && message.streaming) {
-      return this.renderWorkingState()
+    if (!message.text && !message.details?.length) {
+      return undefined
     }
 
     return (
       <div className="native-agent-message-content">
         {this.renderMarkdown(message)}
         {this.renderDetails(message)}
-        {message.streaming ? <div className="native-agent-progress" /> : undefined}
       </div>
     )
   }
 
-  protected renderWorkingState(): React.ReactNode {
+  protected renderWorkingState(label?: string): React.ReactNode {
     return (
       <div className="native-agent-working">
-        <span>{nls.localize('rockit/agentChat/working', 'Working')}</span>
+        <span>{label ?? nls.localize('rockit/agentChat/working', 'Working')}</span>
         <span className="native-agent-dots" aria-hidden="true">
           <span />
           <span />
@@ -578,6 +613,16 @@ class NativeAgentChatView extends React.Component<
         <div className="native-agent-progress" />
       </div>
     )
+  }
+
+  protected workingLabel(working: NativeAgentWorkingState): string | undefined {
+    if (!working.action) {
+      return undefined
+    }
+    const name = this.formatToolName(working.action.name)
+    return working.action.status === 'running'
+      ? nls.localize('rockit/agentChat/currentAction', 'Current action: {0}', name)
+      : undefined
   }
 
   protected renderActivityTrail(
@@ -593,7 +638,6 @@ class NativeAgentChatView extends React.Component<
     const errors = displayActivities.filter(
       (activity) => activity.message.role === 'error' || activity.status === 'fail',
     ).length
-    const latest = displayActivities[displayActivities.length - 1]
     return (
       <details
         className="native-agent-activity-trail"
@@ -603,9 +647,6 @@ class NativeAgentChatView extends React.Component<
         <summary>
           <span className="native-agent-activity-summary-main">
             <span>{nls.localize('rockit/agentChat/activity', 'Agent activity')}</span>
-            <span className="native-agent-activity-latest">
-              {latest.label}
-            </span>
           </span>
           <span className="native-agent-activity-count">
             {displayActivities.length}
@@ -644,6 +685,11 @@ class NativeAgentChatView extends React.Component<
     let latestToolRow: NativeAgentActivityDisplay | undefined
 
     for (const activity of activities) {
+      if (activity.text.endsWith(' output') && activity.details?.some((detail) =>
+        detail.title.toLowerCase() === 'stderr' && isAcpProtocolFrame(detail.text.trim()),
+      )) {
+        continue
+      }
       const raw = activity.text.trim()
       const toolMatch = raw.match(/^Tool:\s*(.+)$/)
       if (toolMatch) {
@@ -866,6 +912,7 @@ class NativeAgentChatView extends React.Component<
   protected formatToolName(rawName: string): string {
     const normalized = rawName
       .trim()
+      .replace(/^mcp\.[^.]+\./i, '')
       .replace(/^mcp__/, '')
       .replace(/^mcp_/, '')
       .replace(/^rocrate__/, '')
@@ -1368,14 +1415,7 @@ class NativeAgentChatView extends React.Component<
       )
     }
     if (provider !== 'codex') {
-      return (
-        <svg viewBox="0 0 16 16" className="native-agent-provider-icon-svg" aria-hidden="true">
-          <path
-            d="M7.25 1h1.5v2.05c1.98.18 3.5 1.74 3.5 3.7V9h1.25a.75.75 0 010 1.5H12.2A4.5 4.5 0 013.8 10.5H2.5a.75.75 0 010-1.5H3.75V6.75c0-1.96 1.52-3.52 3.5-3.7V1zM5.25 7.25a.9.9 0 100 1.8.9.9 0 000-1.8zm5.5 0a.9.9 0 100 1.8.9.9 0 000-1.8zM8 11.9a2.8 2.8 0 01-2.6-1.7h5.2A2.8 2.8 0 018 11.9z"
-            fill="currentColor"
-          />
-        </svg>
-      )
+      return <span className="native-agent-provider-icon-glyph" />
     }
     return (
       <svg viewBox="0 0 16 16" className="native-agent-provider-icon-svg">
@@ -1458,6 +1498,7 @@ export class NativeAgentChatWidget extends ReactWidget {
   protected dataverseReplacementPrompt: Promise<void> | undefined
   protected backendCloseRequested = false
   protected promptHistory: string[] = []
+  protected optimisticMessages: OptimisticUserMessage[] = []
   protected sessionRefreshTimer: number | undefined
   protected sessionRefreshUntil = 0
   /**
@@ -1490,6 +1531,10 @@ export class NativeAgentChatWidget extends ReactWidget {
       this.nativeAgentService.onDidChangeSession((event) => {
         if (event.sessionId === this.session?.id) {
           this.session = event.session
+          this.optimisticMessages = unmatchedOptimisticUserMessages(
+            event.session,
+            this.optimisticMessages,
+          )
           this.updateTitle()
           this.update()
           if (event.session.status === 'running') {
@@ -1599,6 +1644,7 @@ export class NativeAgentChatWidget extends ReactWidget {
         provider={this.provider}
         cwd={this.cwd}
         session={this.session}
+        optimisticMessages={this.optimisticMessages}
         entityIds={this.getEntityIds()}
         activityExpanded={this.appStateService.nativeAgentActivityExpanded}
         onActivityExpandedChange={this.handleActivityExpandedChange}
@@ -1931,7 +1977,7 @@ export class NativeAgentChatWidget extends ReactWidget {
     }
     lines.push('')
 
-    for (const message of session.messages) {
+    for (const message of visibleNativeAgentMessages(session, this.optimisticMessages)) {
       if (message.role === 'system') {
         continue
       }
@@ -2455,6 +2501,18 @@ export class NativeAgentChatWidget extends ReactWidget {
     }
     const sessionId = this.session.id
     const attempt = ++this.sendAttemptId
+    this.optimisticMessages.push({
+      sessionId,
+      message: {
+        id: `optimistic-${sessionId}-${attempt}`,
+        role: 'user',
+        text,
+        createdAt: new Date().toISOString(),
+      },
+      insertAt: this.session.messages.length,
+      knownMessageIds: this.session.messages.map((message) => message.id),
+    })
+    this.update()
     // The composer's send wait races a real Stop for this attempt: the user
     // stopping a send that is still settling (for example a stop during a
     // slow setup, whose backend send stays pending until the setup answers)
@@ -2480,6 +2538,10 @@ export class NativeAgentChatWidget extends ReactWidget {
         // reached that chat through the session event stream, and the
         // currently open chat must not be replaced by the stale snapshot.
         this.session = session
+        this.optimisticMessages = unmatchedOptimisticUserMessages(
+          session,
+          this.optimisticMessages,
+        )
       }
     } catch (error) {
       if (this.completionIsCurrent(sessionId)) {

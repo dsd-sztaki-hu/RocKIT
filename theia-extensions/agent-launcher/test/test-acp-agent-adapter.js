@@ -111,8 +111,16 @@ function errorMessages(record) {
 test('v2 peer: start, stream, complete, and close through a real subprocess', async () => {
   await withTempLog(async (logPath, cwd) => {
     let published = 0
+    const turnSnapshots = []
     const record = makeRecord(cwd, { mcpServer: MCP_SERVER })
-    const adapter = new AcpAgentAdapter(mockLaunch('v2', logPath), record, () => published++)
+    const adapter = new AcpAgentAdapter(mockLaunch('v2', logPath), record, () => {
+      published++
+      turnSnapshots.push({
+        status: record.session.status,
+        assistantStreaming: record.session.messages.find((message) => message.role === 'assistant')?.streaming,
+        hasTool: record.session.messages.some((message) => message.role === 'activity'),
+      })
+    })
 
     await adapter.send('hello')
     // v2 answers the prompt on insertion; completion arrives asynchronously
@@ -124,6 +132,9 @@ test('v2 peer: start, stream, complete, and close through a real subprocess', as
     const assistant = record.session.messages.find((message) => message.role === 'assistant')
     assert.equal(assistant.text, 'Hello, world')
     assert.equal(assistant.streaming, false)
+    assert.ok(turnSnapshots.some((snapshot) => snapshot.status === 'running' &&
+      snapshot.hasTool && snapshot.assistantStreaming === false),
+    'the assistant progress ends when the tool call begins')
     assert.equal(
       record.session.messages.filter((message) => message.role === 'activity').length,
       1,
@@ -131,6 +142,14 @@ test('v2 peer: start, stream, complete, and close through a real subprocess', as
     )
     assert.equal(errorMessages(record).length, 0)
     assert.ok(published > 0)
+    const activityCount = record.session.messages.filter((message) => message.role === 'activity').length
+    adapter.rpc.emit('stderr', JSON.stringify({
+      jsonrpc: '2.0',
+      method: 'session/update',
+      params: { sessionId: record.providerSessionId, update: { sessionUpdate: 'agent_message_chunk' } },
+    }))
+    assert.equal(record.session.messages.filter((message) => message.role === 'activity').length, activityCount,
+      'echoed ACP frames are not shown as agent activity')
 
     const initialize = received(logPath, 'initialize')[0]
     assert.equal(initialize.params.protocolVersion, 2)

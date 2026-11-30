@@ -1145,6 +1145,29 @@ test('stdout split mid-multibyte-character is decoded incrementally, not corrupt
   rpc.dispose()
 })
 
+test('a protocol handler failure reports the error without echoing the frame as stderr', async () => {
+  const frame = JSON.stringify({ jsonrpc: '2.0', method: 'session/update', params: {} })
+  const rpc = new JsonRpcChildProcess(
+    process.execPath,
+    ['-e', `process.stdout.write(${JSON.stringify(`${frame}\n`)})`],
+    os.tmpdir(),
+    process.env,
+  )
+  const stderr = []
+  rpc.on('stderr', (line) => stderr.push(line))
+  rpc.on('message', () => { throw new Error('handler failed') })
+  try {
+    const error = await new Promise((resolve, reject) => {
+      rpc.on('error', resolve)
+      setTimeout(() => reject(new Error('timed out waiting for the handler error')), 5000).unref()
+    })
+    assert.match(error.message, /handler failed/)
+    assert.deepEqual(stderr, [])
+  } finally {
+    rpc.dispose()
+  }
+})
+
 test('an agent reporting an untrusted workspace surfaces the launch trust hint', async () => {
   await withTempLog(async (logPath, cwd) => {
     const record = makeRecord(cwd)

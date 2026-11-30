@@ -974,10 +974,19 @@ export class JsonRpcChildProcess extends EventEmitter {
         this.emit('stderr', trimmed)
         continue
       }
+      let message: JsonRpcMessage
       try {
-        this.handleMessage(JSON.parse(trimmed) as JsonRpcMessage)
-      } catch (error) {
+        message = JSON.parse(trimmed) as JsonRpcMessage
+      } catch {
         this.emit('stderr', trimmed)
+        continue
+      }
+      try {
+        this.handleMessage(message)
+      } catch (error) {
+        // A handler failure must surface as an error, not masquerade as
+        // unparsed protocol text in the chat activity list.
+        this.emit('error', error instanceof Error ? error : new Error(String(error)))
       }
     }
   }

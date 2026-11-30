@@ -98,6 +98,17 @@ export interface NativeAgentMessageDetail {
   language?: string
 }
 
+/** ACP wire messages echoed in diagnostics are not user-facing activity. */
+export function isAcpProtocolFrame(line: string): boolean {
+  try {
+    const frame = JSON.parse(line)
+    return frame?.jsonrpc === '2.0' &&
+      (typeof frame.method === 'string' || frame.id !== undefined)
+  } catch {
+    return false
+  }
+}
+
 export interface NativeAgentSession {
   id: string
   provider: NativeAgentProvider

@@ -1,5 +1,20 @@
 # Third-Party Notices
 
+## Embedded agent provider icons
+
+The Gemini CLI, OpenCode, Qwen Code, and Pi Coding Agent icons embedded in
+`theia-extensions/agent-launcher/src/electron-browser/native-agent-chat.css`
+come from the [ACP agent registry](https://github.com/agentclientprotocol/registry)
+(`gemini`, `opencode`, `qwen-code`, and `pi-acp` respectively). The registry is
+licensed under Apache-2.0; its [license](https://github.com/agentclientprotocol/registry/blob/main/LICENSE)
+and the providers' marks remain subject to their respective owners' rights.
+
+The DeepSeek icon in the same stylesheet comes from DeepSeek's
+[official brand assets](https://github.com/deepseek-ai/awesome-deepseek-integration/blob/main/docs/_logo%20svg/ICON.svg)
+and is used to identify the DeepSeek Harness integration. Its
+[usage guidelines](https://github.com/deepseek-ai/awesome-deepseek-integration/blob/main/docs/_logo%20svg/guidelines.md)
+apply.
+
 ## README Platform Icons
 
 The Windows, Apple, and Linux platform icons in `readme-assets/icon-windows.svg`,

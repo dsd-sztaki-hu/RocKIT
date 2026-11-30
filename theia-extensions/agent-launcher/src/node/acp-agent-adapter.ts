@@ -9,7 +9,7 @@ import type {
   NativeAgentMcpServer,
   NativeAgentPermissionOption,
 } from '../common/native-agent-protocol'
-import { looksLikeNativeAuthFailure } from '../common/native-agent-protocol'
+import { isAcpProtocolFrame, looksLikeNativeAuthFailure } from '../common/native-agent-protocol'
 import { JsonRpcChildProcess, JsonRpcMessage, JsonRpcResponseError } from './json-rpc-child-process'
 import {
   Adapter,
@@ -1087,9 +1087,13 @@ export class AcpAgentAdapter implements Adapter {
       }
     })
     rpc.on('stderr', (line: string) => {
-      if (line.trim()) {
-        appendActivity(this.record.session, `${this.launchConfig.label} output`, 'stderr', line.trim())
-        this.reportWorkspaceTrustRefusal(line.trim())
+      for (const entry of line.split(/\r?\n/)) {
+        const output = entry.trim()
+        if (!output || isAcpProtocolFrame(output)) {
+          continue
+        }
+        appendActivity(this.record.session, `${this.launchConfig.label} output`, 'stderr', output)
+        this.reportWorkspaceTrustRefusal(output)
         this.publish()
       }
     })
@@ -1610,6 +1614,9 @@ export class AcpAgentAdapter implements Adapter {
       if (!messageId) return
       let assistant = this.assistantMessages.get(messageId)
       if (!assistant) {
+        for (const previous of this.assistantMessages.values()) {
+          previous.streaming = false
+        }
         assistant = appendMessage(this.record.session, 'assistant', '', true)
         this.assistantMessages.set(messageId, assistant)
       }
@@ -1638,6 +1645,9 @@ export class AcpAgentAdapter implements Adapter {
       const title = String(state.title ?? state.name ?? 'tool')
       let activity = this.toolMessages.get(toolCallId)
       if (!activity) {
+        for (const assistant of this.assistantMessages.values()) {
+          assistant.streaming = false
+        }
         activity = appendActivity(this.record.session, `Tool: ${title}`, 'Tool call', details)
         this.toolMessages.set(toolCallId, activity)
       } else {

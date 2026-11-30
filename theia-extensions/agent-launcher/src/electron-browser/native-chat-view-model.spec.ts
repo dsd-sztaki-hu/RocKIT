@@ -5,11 +5,16 @@
 // ******************************************************************************************
 
 import { expect } from 'chai'
-import type { NativeAgentMessage } from '../common/native-agent-protocol'
+import { isAcpProtocolFrame, NativeAgentMessage, NativeAgentSession } from '../common/native-agent-protocol'
 import {
+  activeStreamingAssistantId,
   buildNativeAgentTimeline,
   dataverseReplacementMayApply,
+  nativeAgentWorkingState,
+  OptimisticUserMessage,
   sessionCompletionIsCurrent,
+  unmatchedOptimisticUserMessages,
+  visibleNativeAgentMessages,
   widgetAcceptsSessionCompletion,
 } from './native-chat-view-model'
 
@@ -23,7 +28,128 @@ function message(
   }
 }
 
+describe('optimistic user messages', () => {
+  const session = (messages: NativeAgentMessage[], id = 'session-1') =>
+    ({ id, messages, updatedAt: '2026-01-01T00:00:00.000Z' } as NativeAgentSession)
+  const pending = (text: string, knownMessageIds: string[] = []): OptimisticUserMessage => ({
+    sessionId: 'session-1',
+    message: message({ id: `optimistic-${text}`, role: 'user', text }),
+    insertAt: knownMessageIds.length,
+    knownMessageIds,
+  })
+
+  it('shows the submitted prompt before provider startup activity or failure', () => {
+    const attempt = pending('hello')
+    expect(visibleNativeAgentMessages(session([]), [attempt]).map((entry) => entry.text))
+      .to.deep.equal(['hello'])
+    const failed = session([
+      message({ id: 'activity-1', role: 'activity', text: 'Starting Gemini CLI' }),
+      message({ id: 'error-1', role: 'error', text: 'Entry point failed to start' }),
+    ])
+    expect(visibleNativeAgentMessages(failed, [attempt]).map((entry) => entry.text))
+      .to.deep.equal(['hello', 'Starting Gemini CLI', 'Entry point failed to start'])
+    expect(unmatchedOptimisticUserMessages(failed, [attempt])).to.deep.equal([attempt])
+  })
+
+  it('replaces the optimistic prompt when the backend admits the sent turn', () => {
+    const attempt = pending('hello')
+    const admitted = session([message({ id: 'user-1', role: 'user', text: 'hello' })])
+    expect(unmatchedOptimisticUserMessages(admitted, [attempt])).to.deep.equal([])
+    expect(visibleNativeAgentMessages(admitted, [attempt]).map((entry) => entry.id))
+      .to.deep.equal(['user-1'])
+  })
+
+  it('keeps a failed first attempt visible after a same-text retry succeeds', () => {
+    const first = pending('hello')
+    const second = pending('hello')
+    second.message.id = 'optimistic-retry'
+    const admitted = session([message({ id: 'user-2', role: 'user', text: 'hello' })])
+    expect(unmatchedOptimisticUserMessages(admitted, [first, second]))
+      .to.deep.equal([first])
+    expect(visibleNativeAgentMessages(admitted, [first, second]).map((entry) => entry.id))
+      .to.deep.equal([first.message.id, 'user-2'])
+    expect(visibleNativeAgentMessages(session([], 'another-session'), [first])).to.deep.equal([])
+  })
+
+  it('shows Working while a submitted turn has no streaming response', () => {
+    const running = session([])
+    running.status = 'running'
+    expect(nativeAgentWorkingState(running, [pending('hello')], false)).to.deep.equal({ show: true })
+    running.status = 'ready'
+    expect(nativeAgentWorkingState(running, [pending('hello')], false)).to.deep.equal({ show: false })
+    expect(nativeAgentWorkingState(running, [pending('hello')], true)).to.deep.equal({ show: true })
+  })
+
+  it('shows the latest reported tool action while waiting, but not a previous turn\'s tool', () => {
+    const user = message({ id: 'user-1', role: 'user', text: 'hello' })
+    const tool = message({ id: 'tool-1', role: 'activity', text: 'Tool: git status' })
+    const running = session([user, tool])
+    running.status = 'running'
+    expect(nativeAgentWorkingState(running, [], false))
+      .to.deep.equal({ show: true, action: { name: 'git status', status: 'running' } })
+    expect(nativeAgentWorkingState(running, [pending('next', ['user-1', 'tool-1'])], false))
+      .to.deep.equal({ show: true })
+  })
+
+  it('uses the streaming assistant row instead of showing a second Working indicator', () => {
+    const running = session([
+      message({ id: 'user-1', role: 'user', text: 'hello' }),
+      message({ id: 'assistant-1', role: 'assistant', text: '', streaming: true }),
+    ])
+    running.status = 'running'
+    expect(nativeAgentWorkingState(running, [], false)).to.deep.equal({ show: false })
+    expect(activeStreamingAssistantId(running, [])).to.equal('assistant-1')
+  })
+
+  it('animates only the latest output, then shows the latest tool while it runs', () => {
+    const running = session([
+      message({ id: 'user-1', role: 'user', text: 'hello' }),
+      message({ id: 'assistant-1', role: 'assistant', streaming: true }),
+      message({ id: 'assistant-2', role: 'assistant', streaming: true }),
+    ])
+    running.status = 'running'
+    expect(activeStreamingAssistantId(running, [])).to.equal('assistant-2')
+    expect(nativeAgentWorkingState(running, [], false)).to.deep.equal({ show: false })
+
+    running.messages.push(message({ id: 'tool-1', role: 'activity', text: 'Tool: git status' }))
+    expect(activeStreamingAssistantId(running, [])).to.equal(undefined)
+    expect(nativeAgentWorkingState(running, [], false))
+      .to.deep.equal({ show: true, action: { name: 'git status', status: 'running' } })
+
+    running.messages.push(message({ id: 'assistant-3', role: 'assistant', streaming: true }))
+    expect(activeStreamingAssistantId(running, [])).to.equal('assistant-3')
+    running.status = 'ready'
+    expect(activeStreamingAssistantId(running, [])).to.equal(undefined)
+  })
+
+  it('labels completed tools as completed while the agent continues working', () => {
+    const tool = message({
+      id: 'tool-1',
+      role: 'activity',
+      text: 'Tool: mcp.rocrate.apply_changes',
+      details: [{ title: 'Tool call', language: 'json', text: JSON.stringify({ status: 'pending' }) }],
+    })
+    const running = session([message({ id: 'user-1', role: 'user' }), tool])
+    running.status = 'running'
+    expect(nativeAgentWorkingState(running, [], false).action?.status).to.equal('running')
+    tool.details![0].text = JSON.stringify({ status: 'completed' })
+    expect(nativeAgentWorkingState(running, [], false)).to.deep.equal({
+      show: true,
+      action: { name: 'mcp.rocrate.apply_changes', status: 'done' },
+    })
+  })
+
+})
+
 describe('native chat timeline', () => {
+  it('recognizes echoed ACP frames without hiding ordinary diagnostics', () => {
+    expect(isAcpProtocolFrame(JSON.stringify({
+      jsonrpc: '2.0', method: 'session/update', params: { update: { sessionUpdate: 'agent_message_chunk' } },
+    }))).to.equal(true)
+    expect(isAcpProtocolFrame('The process could not start')).to.equal(false)
+    expect(isAcpProtocolFrame('{"error":"missing credentials"}')).to.equal(false)
+  })
+
   it('keeps unmarked system messages out of the timeline', () => {
     const timeline = buildNativeAgentTimeline([
       message({ id: 'sys-1', role: 'system', text: 'Native Codex chat started for /tmp/crate.' }),
