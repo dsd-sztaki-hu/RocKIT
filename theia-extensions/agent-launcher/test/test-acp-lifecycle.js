@@ -122,8 +122,10 @@ async function withTempLog(run) {
   try {
     return await run(logPath, cwd)
   } finally {
-    fs.rmSync(dir, { recursive: true, force: true })
-    fs.rmSync(cwd, { recursive: true, force: true })
+    // Child shutdown can release Windows directory handles after the exit
+    // event; retry only the disposable fixture directories.
+    await fs.promises.rm(dir, { recursive: true, force: true, maxRetries: 30, retryDelay: 100 })
+    await fs.promises.rm(cwd, { recursive: true, force: true, maxRetries: 30, retryDelay: 100 })
   }
 }
 
@@ -189,13 +191,29 @@ test('peer with systemPrompt keeps using session setup, not prompt blocks', asyn
 
 test('silent peer: initialize is bounded and does not retry v1', async () => {
   await withTempLog(async (logPath, cwd) => {
-    AcpAgentAdapter.initializeTimeoutMs = 300
+    // The bound must comfortably exceed a peer's process boot. The timer
+    // starts when `initialize` is written (right after spawn), and the
+    // timeout's disposal hard-kills the tree immediately on Windows
+    // (taskkill, no grace period): a peer that has not booted within the
+    // bound never logs the initialize it received, so the launch counts
+    // below would see an empty log — a false "no launch" instead of the
+    // single launch this test asserts.
+    const initializeBoundMs = 2000
+    AcpAgentAdapter.initializeTimeoutMs = initializeBoundMs
     try {
       const record = makeRecord(cwd)
       const adapter = new AcpAgentAdapter(mockLaunch('hang-init', logPath), record, () => {})
       await assert.rejects(
         adapter.send('hello'),
-        /did not answer initialize within 300ms/,
+        new RegExp(`did not answer initialize within ${initializeBoundMs}ms`),
+      )
+      // The rejection races the peer's first log append by mere
+      // milliseconds on Windows (the kill lands after the rejection
+      // surfaces); the counts are only meaningful once the peer recorded
+      // the initialize it received.
+      await waitFor(
+        () => received(logPath, 'initialize').length >= 1,
+        'the silent peer to record its initialize',
       )
       const pids = [...new Set(readLog(logPath).map((entry) => entry.pid))]
       assert.equal(pids.length, 1, 'a silent peer is not relaunched for a v1 attempt')
@@ -1354,7 +1372,10 @@ async function waitForReadyDaemon(logPath) {
   return daemon
 }
 
-test('normal close kills a daemonized helper that left the process group', async () => {
+// The live daemon identity checks below inspect /proc/<pid>/cmdline and
+// start times. On Windows they report every helper as absent; running them
+// there would produce false passes (and a few false failures).
+test('normal close kills a daemonized helper that left the process group', { skip: process.platform !== 'linux' }, async () => {
   await withTempLog(async (logPath, cwd) => {
     const record = makeRecord(cwd)
     const adapter = new AcpAgentAdapter(mockLaunch('daemonize', logPath), record, () => {})
@@ -1380,7 +1401,7 @@ test('normal close kills a daemonized helper that left the process group', async
   })
 })
 
-test('a provider that exits on session/close leaves no detached helper behind', async () => {
+test('a provider that exits on session/close leaves no detached helper behind', { skip: process.platform !== 'linux' }, async () => {
   await withTempLog(async (logPath, cwd) => {
     const record = makeRecord(cwd)
     const adapter = new AcpAgentAdapter(
@@ -1413,7 +1434,7 @@ test('a provider that exits on session/close leaves no detached helper behind', 
   })
 })
 
-test('a daemon that traps SIGTERM is killed by the bounded follow-up', async () => {
+test('a daemon that traps SIGTERM is killed by the bounded follow-up', { skip: process.platform !== 'linux' }, async () => {
   await withTempLog(async (logPath, cwd) => {
     const record = makeRecord(cwd)
     const adapter = new AcpAgentAdapter(mockLaunch('daemonize', logPath), record, () => {})
@@ -1440,7 +1461,7 @@ test('a daemon that traps SIGTERM is killed by the bounded follow-up', async () 
   })
 })
 
-test('the synchronous shutdown kill reaches daemonized helpers', async () => {
+test('the synchronous shutdown kill reaches daemonized helpers', { skip: process.platform !== 'linux' }, async () => {
   await withTempLog(async (logPath, cwd) => {
     const record = makeRecord(cwd)
     const adapter = new AcpAgentAdapter(mockLaunch('daemonize', logPath), record, () => {})
@@ -1464,7 +1485,7 @@ test('the synchronous shutdown kill reaches daemonized helpers', async () => {
   })
 })
 
-test('a helper daemonized during a turn is not stranded when the root crashes', async () => {
+test('a helper daemonized during a turn is not stranded when the root crashes', { skip: process.platform !== 'linux' }, async () => {
   await withTempLog(async (logPath, cwd) => {
     const record = makeRecord(cwd)
     const adapter = new AcpAgentAdapter(mockLaunch('daemonize-crash', logPath), record, () => {})
@@ -1510,7 +1531,7 @@ test('a helper daemonized during a turn is not stranded when the root crashes', 
   })
 })
 
-test('closing a chat and quitting immediately still kills the daemonized helper', async () => {
+test('closing a chat and quitting immediately still kills the daemonized helper', { skip: process.platform !== 'linux' }, async () => {
   await withTempLog(async (logPath, cwd) => {
     const record = makeRecord(cwd)
     const adapter = new AcpAgentAdapter(mockLaunch('daemonize', logPath), record, () => {})
@@ -1547,7 +1568,7 @@ test('closing a chat and quitting immediately still kills the daemonized helper'
   })
 })
 
-test('a root that traps SIGTERM is killed by the real exit hook after close-and-quit', async () => {
+test('a root that traps SIGTERM is killed by the real exit hook after close-and-quit', { skip: process.platform !== 'linux' }, async () => {
   await withTempLog(async (logPath, cwd) => {
     // A standalone "backend" process drives a real mock agent whose ROOT
     // and detached helper BOTH trap SIGTERM, closes the chat, and exits
@@ -1585,7 +1606,7 @@ test('a root that traps SIGTERM is killed by the real exit hook after close-and-
   })
 })
 
-test('a closed root is retained until its exit event releases it', async () => {
+test('a closed root is retained until its exit event releases it', { skip: process.platform !== 'linux' }, async () => {
   await withTempLog(async (logPath, cwd) => {
     const before = retainedOwnedProcessCount()
     const rpc = new JsonRpcChildProcess(
@@ -1651,7 +1672,7 @@ test('an already-exited root is never retained or signaled by pid again', async 
   })
 })
 
-test('retained helper identities do not accumulate across self-exiting closes', async () => {
+test('retained helper identities do not accumulate across self-exiting closes', { skip: process.platform !== 'linux' }, async () => {
   await withTempLog(async (logPath, cwd) => {
     // Repeated self-exiting protocol closes (the root exits on
     // session/close, the helper is killed by its pre-close captured
@@ -1697,7 +1718,7 @@ test('retained helper identities do not accumulate across self-exiting closes', 
   })
 })
 
-test('a live retained helper identity is never pruned', async () => {
+test('a live retained helper identity is never pruned', { skip: process.platform !== 'linux' }, async () => {
   await withTempLog(async (logPath, cwd) => {
     // Identity safety of the prune: a helper that still lives after the
     // close (it traps SIGTERM) keeps its retained identity until the

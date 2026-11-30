@@ -145,9 +145,9 @@ test('refresh picks up installations and removals', () => {
   installed.add(path.join(binDir, 'opencode'))
   statuses = detectAcpProviderStatuses(context)
   assert.equal(statuses.find((status) => status.provider === 'opencode').available, true)
-  assert.match(
-    statuses.find((status) => status.provider === 'opencode').detail,
-    new RegExp(path.join(binDir, 'opencode').replace(/\//g, '\\/')),
+  assert.ok(
+    statuses.find((status) => status.provider === 'opencode').detail
+      .includes(path.join(binDir, 'opencode')),
   )
 
   // Remove.
@@ -403,10 +403,11 @@ test('PATH discovery of the ZCode CLI follows the platform rule', () => {
       platform: 'darwin',
       env: { PATH: '/opt/tools:/usr/bin' },
       exists: (candidate) =>
-        candidate === '/opt/tools/zcode' || candidate === '/opt/tools/zcode-acp-server',
+        candidate === path.join('/opt/tools', 'zcode') ||
+        candidate === path.join('/opt/tools', 'zcode-acp-server'),
     }),
   )
-  assert.equal(mac.env.ZCODE_BIN, '/opt/tools/zcode')
+  assert.equal(mac.env.ZCODE_BIN, path.join('/opt/tools', 'zcode'))
 
   // Windows: only a directly spawnable executable resolves from PATH. The
   // published bridge launches the pinned non-JS ZCODE_BIN itself with no
@@ -676,7 +677,7 @@ test('a resolved Pi launch points the adapter at the exact resolved pi companion
   )
   assert.equal(detected.source, 'path')
   assert.equal(detected.env.PI_ACP_PI_COMMAND, piBin, 'PI_ACP_PI_COMMAND names the resolved pi')
-  assert.match(detected.env.PATH, new RegExp(`^${dir.replace(/\//g, '\\/')}:`), 'exact dir prepended')
+  assert.ok(detected.env.PATH.startsWith(`${path.dirname(piBin)}:`), 'exact dir prepended')
 
   // Configured launch: same deterministic companion environment.
   const adapterPath = '/opt/builds/pi-acp/dist/index.js'
@@ -689,7 +690,7 @@ test('a resolved Pi launch points the adapter at the exact resolved pi companion
   )
   assert.equal(configured.source, 'configured')
   assert.equal(configured.env.PI_ACP_PI_COMMAND, piBin)
-  assert.match(configured.env.PATH, new RegExp(`^${dir.replace(/\//g, '\\/')}:`))
+  assert.ok(configured.env.PATH.startsWith(`${path.dirname(piBin)}:`))
 
   // Windows: the delimiter follows the platform, and the exact resolved
   // directory is still prepended (the companion sits in a common bin dir).
@@ -738,20 +739,21 @@ test('quoted PATH entries are parsed, not treated as one literal entry', () => {
 test('the live existence check only accepts actual files', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rockit-detect-file-'))
   try {
-    const executable = path.join(dir, 'opencode')
-    fs.writeFileSync(executable, '#!/bin/sh\nexit 0\n', { mode: 0o755 })
+    const name = process.platform === 'win32' ? 'opencode.cmd' : 'opencode'
+    const executable = path.join(dir, name)
+    fs.writeFileSync(executable, process.platform === 'win32' ? '@echo off\r\n' : '#!/bin/sh\nexit 0\n', { mode: 0o755 })
     // A directory carrying the executable's name must not be chosen.
     const impostorDir = path.join(dir, 'bin')
-    fs.mkdirSync(path.join(impostorDir, 'opencode'), { recursive: true })
+    fs.mkdirSync(path.join(impostorDir, name), { recursive: true })
 
     const context = liveDetectionContext()
     assert.equal(context.exists(executable), true, 'a real executable file passes')
-    assert.equal(context.exists(path.join(impostorDir, 'opencode')), false, 'a directory never passes')
+    assert.equal(context.exists(path.join(impostorDir, name)), false, 'a directory never passes')
     assert.equal(context.exists(path.join(dir, 'missing')), false, 'a missing path never passes')
 
     const launch = detectAcpProviderLaunch(
       'opencode',
-      Object.assign(context, { env: { PATH: `${impostorDir}:${dir}` } }),
+      Object.assign(context, { env: { PATH: `${impostorDir}${path.delimiter}${dir}` } }),
     )
     assert.equal(launch.command, executable, 'the actual file wins over the same-named directory')
   } finally {
@@ -820,12 +822,12 @@ test('a production-shaped DeepSeek checkout directory resolves and keeps its str
     // scan shows the real upstream blocker instead of an install hint.
     fs.mkdirSync(path.join(checkout, 'src'), { recursive: true })
     fs.writeFileSync(path.join(checkout, 'package.json'), '{}\n')
-    const pnpm = path.join(binDir, 'pnpm')
-    fs.writeFileSync(pnpm, '#!/bin/sh\nexit 0\n', { mode: 0o755 })
+    const pnpm = path.join(binDir, process.platform === 'win32' ? 'pnpm.cmd' : 'pnpm')
+    fs.writeFileSync(pnpm, process.platform === 'win32' ? '@echo off\r\n' : '#!/bin/sh\nexit 0\n', { mode: 0o755 })
 
     const context = liveDetectionContext()
     context.env = {
-      PATH: `${binDir}:/usr/bin:/bin`,
+      PATH: `${binDir}${path.delimiter}${process.env.PATH ?? ''}`,
       [DEEPSEEK_CHECKOUT_ENV_VAR]: checkout,
     }
     const launch = detectAcpProviderLaunch('deepseek', context)
@@ -844,7 +846,7 @@ test('a production-shaped DeepSeek checkout directory resolves and keeps its str
     // A plain file at the checkout path is not a source checkout.
     const fileContext = liveDetectionContext()
     fileContext.env = {
-      PATH: `${binDir}:/usr/bin:/bin`,
+      PATH: `${binDir}${path.delimiter}${process.env.PATH ?? ''}`,
       [DEEPSEEK_CHECKOUT_ENV_VAR]: pnpm,
     }
     assert.equal(detectAcpProviderLaunch('deepseek', fileContext), undefined)

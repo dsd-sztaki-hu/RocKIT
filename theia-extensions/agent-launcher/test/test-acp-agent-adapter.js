@@ -99,8 +99,10 @@ async function withTempLog(run) {
   try {
     return await run(logPath, cwd)
   } finally {
-    fs.rmSync(dir, { recursive: true, force: true })
-    fs.rmSync(cwd, { recursive: true, force: true })
+    // Windows can retain a process working-directory handle briefly after
+    // its PID is gone; let Node retry that transient teardown race.
+    await fs.promises.rm(dir, { recursive: true, force: true, maxRetries: 30, retryDelay: 100 })
+    await fs.promises.rm(cwd, { recursive: true, force: true, maxRetries: 30, retryDelay: 100 })
   }
 }
 

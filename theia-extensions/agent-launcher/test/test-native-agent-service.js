@@ -8,6 +8,21 @@ const { AcpAgentAdapter } = require('../lib/node/acp-agent-adapter')
 
 const MOCK_AGENT = path.join(__dirname, 'fixtures', 'mock-acp-agent.js')
 
+function fixtureExecutable(dir, name, mode, logPath) {
+  const file = path.join(dir, process.platform === 'win32' ? `${name}.cmd` : name)
+  const command = mode
+    ? process.platform === 'win32'
+      ? `@echo off\r\n"${process.execPath}" "${MOCK_AGENT}" ${mode} "${logPath}"\r\n`
+      : `#!/bin/sh\nexec "${process.execPath}" "${MOCK_AGENT}" ${mode} "${logPath}"\n`
+    : process.platform === 'win32' ? '@echo off\r\nexit /b 0\r\n' : '#!/bin/sh\nexit 0\n'
+  fs.writeFileSync(file, command, { mode: 0o755 })
+  return file
+}
+
+function prependFixturePath(dir, previousPath) {
+  return `${dir}${path.delimiter}${previousPath ?? ''}`
+}
+
 function mockLaunch(mode, logPath) {
   return {
     command: process.execPath,
@@ -308,10 +323,10 @@ test('starting a chat with an installed but blocked provider fails with the bloc
   // by the launch path too.
   const binDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rockit-pi-stock-'))
   for (const name of ['pi-acp', 'pi']) {
-    fs.writeFileSync(path.join(binDir, name), '#!/bin/sh\nexit 0\n', { mode: 0o755 })
+    fixtureExecutable(binDir, name)
   }
   const previousPath = process.env.PATH
-  process.env.PATH = `${binDir}:${previousPath}`
+  process.env.PATH = prependFixturePath(binDir, previousPath)
   try {
     await withService(async (service) => {
       await assert.rejects(
@@ -335,12 +350,11 @@ test('ZCode with only the bridge installed names the missing headless CLI', asyn
   // start and the availability scan names the missing runtime — the gate
   // that keeps a half-installed ZCode from failing at the first prompt.
   const binDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rockit-zcode-acp-'))
-  const zcodeAcp = path.join(binDir, 'zcode-acp-server')
-  fs.writeFileSync(zcodeAcp, '#!/bin/sh\nexit 0\n', { mode: 0o755 })
+  fixtureExecutable(binDir, 'zcode-acp-server')
   const previousPath = process.env.PATH
   const previousZcodeBin = process.env.ZCODE_BIN
   delete process.env.ZCODE_BIN
-  process.env.PATH = `${binDir}:${previousPath}`
+  process.env.PATH = prependFixturePath(binDir, previousPath)
   try {
     await withService(async (service) => {
       await assert.rejects(
@@ -368,32 +382,22 @@ test('a configured Pi adapter is gated by the negotiated initialize probe, hones
   const binDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rockit-pi-acp-'))
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rockit-pi-acp-log-'))
   const logPath = path.join(dir, 'mock-agent-log.jsonl')
-  const piBin = path.join(binDir, 'pi')
-  fs.writeFileSync(piBin, '#!/bin/sh\nexit 0\n', { mode: 0o755 })
+  fixtureExecutable(binDir, 'pi')
   // The configured adapter entry points are wrappers around the real mock
   // agent: one shaped like the stock pi-acp (accepts MCP servers but
   // advertises http:false — never wires them), one like the verified
   // MCP-forwarding build (http:true).
-  const writeAdapterWrapper = (name, mode) => {
-    const wrapper = path.join(binDir, name)
-    fs.writeFileSync(
-      wrapper,
-      `#!/bin/sh\nexec "${process.execPath}" "${MOCK_AGENT}" ${mode} "${logPath}"\n`,
-      { mode: 0o755 },
-    )
-    return wrapper
-  }
+  const writeAdapterWrapper = (name, mode) => fixtureExecutable(binDir, name, mode, logPath)
   const stockLike = writeAdapterWrapper('pi-acp-stock-like', 'v1-no-mcp')
   const forwarding = writeAdapterWrapper('pi-acp-forwarding', 'v1-mcp')
   const previousPath = process.env.PATH
   const previousAdapter = process.env.ROCKIT_ACP_PI_ADAPTER
-  process.env.PATH = `${binDir}:${previousPath}`
+  process.env.PATH = prependFixturePath(binDir, previousPath)
   try {
     await withService(async (service) => {
       // Without the opt-in, a stock PATH-detected pi-acp stays blocked by
       // the same rule the availability scan reports.
-      const stockAcp = path.join(binDir, 'pi-acp')
-      fs.writeFileSync(stockAcp, '#!/bin/sh\nexit 0\n', { mode: 0o755 })
+      const stockAcp = fixtureExecutable(binDir, 'pi-acp')
       await assert.rejects(
         service.startSession({ provider: 'pi', cwd: '/tmp/crate' }),
         /Pi Coding Agent is not enabled for embedded chat: .*does not wire them to the Pi agent/,
@@ -448,20 +452,11 @@ test('an unavailable configured Pi probe makes the refresh path re-verify and th
   const binDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rockit-pi-acp-cache-'))
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rockit-pi-acp-cache-log-'))
   const logPath = path.join(dir, 'mock-agent-log.jsonl')
-  const piBin = path.join(binDir, 'pi')
-  fs.writeFileSync(piBin, '#!/bin/sh\nexit 0\n', { mode: 0o755 })
-  const wrapper = (name, mode) => {
-    const file = path.join(binDir, name)
-    fs.writeFileSync(
-      file,
-      `#!/bin/sh\nexec "${process.execPath}" "${MOCK_AGENT}" ${mode} "${logPath}"\n`,
-      { mode: 0o755 },
-    )
-    return file
-  }
+  fixtureExecutable(binDir, 'pi')
+  const wrapper = (name, mode) => fixtureExecutable(binDir, name, mode, logPath)
   const previousPath = process.env.PATH
   const previousAdapter = process.env.ROCKIT_ACP_PI_ADAPTER
-  process.env.PATH = `${binDir}:${previousPath}`
+  process.env.PATH = prependFixturePath(binDir, previousPath)
   try {
     await withService(async (service) => {
       process.env.ROCKIT_ACP_PI_ADAPTER = wrapper('pi-forwarding', 'v1-mcp')
@@ -492,10 +487,9 @@ test('an unavailable configured Pi probe makes the refresh path re-verify and th
 
 test('claude launches through the shared ACP client once its adapter is detected', async () => {
   const binDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rockit-claude-acp-'))
-  const claudeAcp = path.join(binDir, 'claude-agent-acp')
-  fs.writeFileSync(claudeAcp, '#!/bin/sh\nexit 0\n', { mode: 0o755 })
+  const claudeAcp = fixtureExecutable(binDir, 'claude-agent-acp')
   const previousPath = process.env.PATH
-  process.env.PATH = `${binDir}:${previousPath}`
+  process.env.PATH = prependFixturePath(binDir, previousPath)
   try {
     await withService(async (service) => {
       const session = await service.startSession({ provider: 'claude', cwd: '/tmp/crate' })
@@ -564,10 +558,9 @@ test('claude launches through the shared ACP client once its adapter is detected
 
 test('starting a chat with a locally detected provider uses the detected entry point', async () => {
   const binDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rockit-acp-detect-'))
-  const opencode = path.join(binDir, 'opencode')
-  fs.writeFileSync(opencode, '#!/bin/sh\nexit 0\n', { mode: 0o755 })
+  const opencode = fixtureExecutable(binDir, 'opencode')
   const previousPath = process.env.PATH
-  process.env.PATH = `${binDir}:${previousPath}`
+  process.env.PATH = prependFixturePath(binDir, previousPath)
   try {
     await withService(async (service) => {
       const session = await service.startSession({ provider: 'opencode', cwd: '/tmp/crate' })
@@ -1140,8 +1133,8 @@ test('a prompt stopped during setup is not replayed as restored context on the r
       }
     })
   } finally {
-    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
-    fs.rmSync(crateDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+    await fs.promises.rm(dir, { recursive: true, force: true, maxRetries: 30, retryDelay: 100 })
+    await fs.promises.rm(crateDir, { recursive: true, force: true, maxRetries: 30, retryDelay: 100 })
   }
 })
 
@@ -1256,8 +1249,8 @@ test('an immediate second send while the first is still settling persists and re
       }
     })
   } finally {
-    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
-    fs.rmSync(crateDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+    await fs.promises.rm(dir, { recursive: true, force: true, maxRetries: 30, retryDelay: 100 })
+    await fs.promises.rm(crateDir, { recursive: true, force: true, maxRetries: 30, retryDelay: 100 })
   }
 })
 
@@ -1316,8 +1309,8 @@ test('a prompt rejected by failed session setup is never persisted as a sent tur
       }
     })
   } finally {
-    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
-    fs.rmSync(crateDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+    await fs.promises.rm(dir, { recursive: true, force: true, maxRetries: 30, retryDelay: 100 })
+    await fs.promises.rm(crateDir, { recursive: true, force: true, maxRetries: 30, retryDelay: 100 })
   }
 })
 
@@ -1399,8 +1392,8 @@ test('setup activity appended before dispatch never displaces the restored trans
       }
     })
   } finally {
-    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
-    fs.rmSync(crateDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+    await fs.promises.rm(dir, { recursive: true, force: true, maxRetries: 30, retryDelay: 100 })
+    await fs.promises.rm(crateDir, { recursive: true, force: true, maxRetries: 30, retryDelay: 100 })
   }
 })
 
@@ -1448,8 +1441,8 @@ test('authenticate is refused while a send is settling and while a cancellation 
       }
     })
   } finally {
-    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
-    fs.rmSync(crateDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+    await fs.promises.rm(dir, { recursive: true, force: true, maxRetries: 30, retryDelay: 100 })
+    await fs.promises.rm(crateDir, { recursive: true, force: true, maxRetries: 30, retryDelay: 100 })
   }
 })
 
@@ -1701,10 +1694,9 @@ test('a brand-new chat also reserves its stored id, so a later resume cannot dou
 
 test('an offline history widget reopen stays read-only even when the provider is installed', async () => {
   const binDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rockit-claude-installed-'))
-  const claudeAcp = path.join(binDir, 'claude-agent-acp')
-  fs.writeFileSync(claudeAcp, '#!/bin/sh\nexit 0\n', { mode: 0o755 })
+  fixtureExecutable(binDir, 'claude-agent-acp')
   const previousPath = process.env.PATH
-  process.env.PATH = `${binDir}:${previousPath}`
+  process.env.PATH = prependFixturePath(binDir, previousPath)
   try {
     await withService(async (service) => {
       const stored = {
@@ -1779,10 +1771,9 @@ test('an offline history widget reopen stays read-only even when the provider is
 
 test('an explicit resume of a missing chat rejects instead of opening a blank chat', async () => {
   const binDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rockit-claude-installed-'))
-  const claudeAcp = path.join(binDir, 'claude-agent-acp')
-  fs.writeFileSync(claudeAcp, '#!/bin/sh\nexit 0\n', { mode: 0o755 })
+  fixtureExecutable(binDir, 'claude-agent-acp')
   const previousPath = process.env.PATH
-  process.env.PATH = `${binDir}:${previousPath}`
+  process.env.PATH = prependFixturePath(binDir, previousPath)
   try {
     await withService(async (service) => {
       // The stored chat exists first, then is deleted: both shapes (an id
@@ -1900,8 +1891,8 @@ test('a stop followed by a late initialize rejection finishes intentionally stop
       }
     })
   } finally {
-    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
-    fs.rmSync(crateDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+    await fs.promises.rm(dir, { recursive: true, force: true, maxRetries: 30, retryDelay: 100 })
+    await fs.promises.rm(crateDir, { recursive: true, force: true, maxRetries: 30, retryDelay: 100 })
   }
 })
 
@@ -1953,8 +1944,8 @@ test('a stop-then-retry interleaving never lets the stale stopped send clobber t
       }
     })
   } finally {
-    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
-    fs.rmSync(crateDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+    await fs.promises.rm(dir, { recursive: true, force: true, maxRetries: 30, retryDelay: 100 })
+    await fs.promises.rm(crateDir, { recursive: true, force: true, maxRetries: 30, retryDelay: 100 })
   }
 })
 
