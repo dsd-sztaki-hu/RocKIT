@@ -60,6 +60,9 @@ export class SchemaValidatorContribution
     async onStart(): Promise<void> {
         await this.appStateService.ready;
         this.previousValidationErrorCount = this.appStateService.validationErrors?.length ?? 0;
+        if (this.previousValidationErrorCount > 0) {
+            void super.openView({ activate: false, reveal: true });
+        }
         this.appStateService.onDidChangeSelector(s => s.validationErrors)((errors) => {
             const nextCount = errors?.length ?? 0;
             const shouldReveal = this.previousValidationErrorCount === 0 && nextCount > 0;

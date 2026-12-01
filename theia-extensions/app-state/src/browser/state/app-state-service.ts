@@ -9,6 +9,7 @@ import type { Event } from '@theia/core/lib/common'
 import { inject, injectable, postConstruct } from 'inversify'
 import { type AppState, defaultAppState } from './app-state'
 import { SimpleStateStore, type StateChange } from './state-store'
+import type { RoCrateStructuralError } from '../../common/ro-crate-structural-errors'
 
 const STORAGE_KEY = 'theia-app-state-extension:app-state'
 const LARGE_CRATE_SNAPSHOT_ENTITY_LIMIT = 5_000
@@ -19,6 +20,7 @@ export function cloneDefaultAppState(): AppState {
         ...defaultAppState,
         // copy array to avoid mutation sharing
         notifications: [...defaultAppState.notifications],
+        roCrateStructuralErrors: [...defaultAppState.roCrateStructuralErrors],
     }
 }
 
@@ -68,6 +70,8 @@ export class AppStateService {
                         profileList,
                         completeProfile,
                         validationErrors,
+                        profileValidationErrors,
+                        roCrateStructuralErrors,
                         ...restStored
                     } = stored as AppState
 
@@ -149,6 +153,8 @@ export class AppStateService {
             selectedEntityId,
             schemaSelectorContext,
             validationErrors,
+            profileValidationErrors,
+            roCrateStructuralErrors,
             ...persistable
         } = state
         return persistable
@@ -369,6 +375,43 @@ export class AppStateService {
         this.updateState({ isROCrateInvalid: value })
     }
 
+    get roCrateStructuralErrors(): AppState['roCrateStructuralErrors'] {
+        return this.getState().roCrateStructuralErrors
+    }
+    set roCrateStructuralErrors(value: AppState['roCrateStructuralErrors']) {
+        this.updateState((previous) => ({
+            roCrateStructuralErrors: value,
+            validationErrors: this.combineValidationErrors(value, previous.profileValidationErrors),
+        }))
+    }
+
+    /** A newly loaded crate must not inherit profile errors from the previous crate. */
+    resetValidationForLoadedCrate(structuralErrors: RoCrateStructuralError[]): void {
+        this.updateState({
+            roCrateStructuralErrors: structuralErrors,
+            profileValidationErrors: [],
+            validationErrors: this.combineValidationErrors(structuralErrors, []),
+        })
+    }
+
+    private combineValidationErrors(
+        structural: RoCrateStructuralError[],
+        profile: AppState['profileValidationErrors'],
+    ): AppState['validationErrors'] {
+        const structuralEntries: NonNullable<AppState['validationErrors']> = structural.map((issue) => ({
+            path: issue.code === 'missing-context' ? '$.@context' : '$.@graph',
+            entityId: '',
+            entityType: 'RO-Crate structure',
+            fieldName: issue.code === 'missing-context' ? '@context' : '@graph',
+            fieldLabel: issue.code === 'missing-descriptor' ? 'Metadata descriptor' :
+                issue.code === 'missing-context' ? '@context' : '@graph',
+            error: issue.message,
+            error_hu: '',
+            errorCode: `RO_CRATE_${issue.code.replace(/-/g, '_').toUpperCase()}`,
+        }))
+        return [...structuralEntries, ...(profile ?? [])]
+    }
+
     get dirty(): AppState['dirty'] {
         return this.getState().dirty
     }
@@ -446,7 +489,10 @@ export class AppStateService {
         return this.getState().validationErrors
     }
     set validationErrors(value: AppState['validationErrors']) {
-        this.updateState({ validationErrors: value })
+        this.updateState((previous) => ({
+            profileValidationErrors: value,
+            validationErrors: this.combineValidationErrors(previous.roCrateStructuralErrors, value),
+        }))
     }
 
     get fileExplorerFiltersVisible(): AppState['fileExplorerFiltersVisible'] {
@@ -469,4 +515,12 @@ export class AppStateService {
     set nativeAgentActivityExpanded(value: AppState['nativeAgentActivityExpanded']) {
         this.updateState({ nativeAgentActivityExpanded: value })
     }
+
+    get profileValidationErrors(): AppState['profileValidationErrors'] {
+        return this.getState().profileValidationErrors;
+    }
+    set profileValidationErrors(value: AppState['profileValidationErrors']) {
+        this.validationErrors = value;
+    }
+
 }

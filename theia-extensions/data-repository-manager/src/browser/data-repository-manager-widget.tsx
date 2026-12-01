@@ -562,6 +562,10 @@ export class DataRepositoryManagerWidget extends BaseWidget implements StatefulW
   public async handleExportToRemote(
     repositorySelection?: DataRepositorySelection,
   ): Promise<void> {
+    if (this.appStateService.roCrateStructuralErrors.length > 0) {
+      this.messageService.warn('Repair RO-Crate structural errors before exporting.')
+      return
+    }
     if (this.hasUnsavedRoCrateChanges()) {
       this.messageService.warn(
         nls.localize(

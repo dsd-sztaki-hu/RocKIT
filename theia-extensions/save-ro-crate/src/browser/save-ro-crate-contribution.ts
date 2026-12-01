@@ -62,6 +62,7 @@ export class SaveRoCrateContribution implements CommandContribution, MenuContrib
   registerCommands(registry: CommandRegistry): void {
     registry.registerCommand(SaveRoCrateCommand, {
       execute: () => this.doSave(),
+      isEnabled: () => this.appStateService.roCrateStructuralErrors.length === 0,
     })
 
     registry.unregisterCommand(CommonCommands.SAVE.id)
@@ -110,6 +111,10 @@ export class SaveRoCrateContribution implements CommandContribution, MenuContrib
   }
 
   private async doSave(): Promise<void> {
+    if (this.appStateService.roCrateStructuralErrors.length > 0) {
+      this.messageService.warn('Repair RO-Crate structural errors before saving.')
+      return
+    }
     if (this.isRoCrateEditorFocused()) {
       await this.saveCurrentEditor()
       return

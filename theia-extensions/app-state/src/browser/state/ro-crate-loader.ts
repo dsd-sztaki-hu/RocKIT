@@ -8,6 +8,7 @@ import type {
     FrontendApplication,
     FrontendApplicationContribution,
 } from '@theia/core/lib/browser'
+import { OpenerService, open } from '@theia/core/lib/browser/opener-service'
 import type { Disposable } from '@theia/core'
 import { PreferenceScope } from '@theia/core'
 import { CommandService, MessageService, PreferenceService } from '@theia/core/lib/common'
@@ -37,6 +38,11 @@ import {
     ROCrateExternalChangeAction,
     type ROCrateExternalChangeActionValue,
 } from '../../common/app-state-preferences'
+import { detectRoCrateStructuralErrors } from '../../common/ro-crate-structural-errors'
+import type { RoCrateStructuralError } from '../../common/ro-crate-structural-errors'
+import { planRoCrateStructuralRepair } from '../../common/ro-crate-repair-plan'
+import { buildRoCrateRecoveryDialogModel } from '../../common/ro-crate-recovery-dialog-model'
+import { applyRoCrateRepairPlan } from '../../common/apply-ro-crate-repair'
 import {
     collectRoCrateChangedProperties,
     maintainRoCrateApprovalFile,
@@ -51,6 +57,7 @@ import { RoCrateHistoryService } from './ro-crate-history-service'
 import { ROCrateDialog } from './ro-crate-dialog'
 import { RoCrateIdConversionDialog } from './ro-crate-id-conversion-dialog'
 import { RoCrateMissingNamesDialog } from './ro-crate-missing-names-dialog'
+import { RoCrateStructuralRecoveryDialog } from './ro-crate-structural-recovery-dialog'
 
 // import { loadInitialCrateAndProfile } from './initial-state-loader'
 
@@ -96,6 +103,9 @@ export class RoCrateLoaderContribution implements FrontendApplicationContributio
     @inject(MessageService)
     protected readonly messageService: MessageService
 
+    @inject(OpenerService)
+    protected readonly openerService: OpenerService
+
     @inject(AppStatePreferences)
     protected readonly appStatePreferences: AppStatePreferences
 
@@ -120,6 +130,9 @@ export class RoCrateLoaderContribution implements FrontendApplicationContributio
     protected readonly convertedProfileContentCache = new Map<string, any>()
     protected frontendStarted = false
     protected missingNamesPromptInFlight?: string
+    protected lastStructuralNoticeKey?: string
+    protected structuralRecoveryPromptInFlight?: string
+    protected dismissedStructuralRecoveryKey?: string
 
     /**
      * Critical: lets us distinguish between:
@@ -232,6 +245,12 @@ export class RoCrateLoaderContribution implements FrontendApplicationContributio
             const crate = await this.loadRoCrateWithNormalization(roCrateUri)
             const approval = await this.loadRoCrateApprovalForMetadata(roCrateUri)
             const changed = this.applyRevertedState(crate, approval)
+            if (this.appStateService.isROCrateInvalid) {
+                await this.refreshProfileList(undefined)
+                await this.refreshCompleteProfile(undefined)
+                void this.promptForStructuralRecovery(roCrateUri)
+                return changed
+            }
             await this.refreshProfileList(crate)
             await this.refreshCompleteProfile(crate)
             return changed
@@ -284,6 +303,12 @@ export class RoCrateLoaderContribution implements FrontendApplicationContributio
                         const crate = await this.loadRoCrateWithNormalization(roCrateUri)
                         const approval = await this.loadRoCrateApprovalForMetadata(roCrateUri)
                         this.updateState(crate, false, approval)
+                        if (this.appStateService.isROCrateInvalid) {
+                            await this.refreshProfileList(undefined)
+                            await this.refreshCompleteProfile(undefined)
+                            void this.promptForStructuralRecovery(roCrateUri)
+                            return
+                        }
                         await this.refreshProfileList(crate)
                         await this.refreshCompleteProfile(crate)
                     } catch (parseError) {
@@ -371,12 +396,140 @@ export class RoCrateLoaderContribution implements FrontendApplicationContributio
         metadataUri: URI,
     ): Promise<Record<string, any>> {
         const crate = await this.readRoCrateJson(metadataUri)
+        if (detectRoCrateStructuralErrors(crate).length > 0) {
+            return crate
+        }
         const crateWithNormalizedIds = await this.ensureRelativeIdsIfNeeded(metadataUri, crate)
         return this.ensureEntityNames(metadataUri, crateWithNormalizedIds)
     }
 
     private async readRoCrateJson(metadataUri: URI): Promise<Record<string, any>> {
         return JSON.parse(await readUtf8TextFile(this.fileService, metadataUri))
+    }
+
+    private structuralPromptKey(metadataUri: URI, text: string): string {
+        let hash = 2166136261
+        for (let index = 0; index < text.length; index += 1) {
+            hash = Math.imul(hash ^ text.charCodeAt(index), 16777619)
+        }
+        return `${metadataUri.toString()}:${text.length}:${hash >>> 0}`
+    }
+
+    private async promptForStructuralRecovery(metadataUri: URI): Promise<void> {
+        const uriKey = metadataUri.toString()
+        if (this.structuralRecoveryPromptInFlight === uriKey) return
+        this.structuralRecoveryPromptInFlight = uriKey
+        try {
+            const originalText = await readUtf8TextFile(this.fileService, metadataUri)
+            const key = this.structuralPromptKey(metadataUri, originalText)
+            if (this.dismissedStructuralRecoveryKey === key) return
+            const original = JSON.parse(originalText) as Record<string, unknown>
+            const plans = planRoCrateStructuralRepair(original)
+            if (plans.length === 0) return
+
+            const choice = await new RoCrateStructuralRecoveryDialog(plans).open()
+            this.dismissedStructuralRecoveryKey = key
+            const currentRoot = this.workspaceService.tryGetRoots()?.[0]?.resource
+            if (!currentRoot || currentRoot.resolve('ro-crate-metadata.json').toString() !== uriKey) return
+
+            if (choice === 'open-json') {
+                await open(this.openerService, metadataUri)
+            } else if (choice === 'apply-repair') {
+                if (!buildRoCrateRecoveryDialogModel(plans).canApply) return
+                await this.applyStructuralRepair(metadataUri, originalText, original, plans)
+            } else if (choice === 'regenerate') {
+                const regeneration = new ROCrateDialog(
+                    this.workspaceService,
+                    this.fileService,
+                    this.roCrateHtmlGenerator,
+                    this.commandService,
+                    this.messageService,
+                    true,
+                    {
+                        structuralError: true,
+                        beforeGenerate: async () => {
+                            if (this.workspaceService.tryGetRoots()?.[0]?.resource.toString() !== currentRoot.toString()) {
+                                throw new Error('The workspace changed after the recovery preview.')
+                            }
+                            await this.assertMetadataUnchanged(metadataUri, originalText)
+                            await this.backUpMetadata(metadataUri)
+                            await this.assertMetadataUnchanged(metadataUri, originalText)
+                        },
+                        beforeWrite: async () => {
+                            if (this.workspaceService.tryGetRoots()?.[0]?.resource.toString() !== currentRoot.toString()) {
+                                throw new Error('The workspace changed during RO-Crate regeneration.')
+                            }
+                            await this.assertMetadataUnchanged(metadataUri, originalText)
+                        },
+                    },
+                )
+                await regeneration.open()
+                if (this.workspaceService.tryGetRoots()?.[0]?.resource.toString() === currentRoot.toString()) {
+                    await this.syncRoCrateFromWorkspace()
+                }
+            }
+        } catch (error) {
+            console.error('RO-Crate structural recovery failed:', error)
+            this.messageService.error(nls.localize(
+                'rockit/appState/structuralRecovery/failed',
+                'Could not complete RO-Crate recovery. Check the metadata file and its backup before trying again.',
+            ))
+        } finally {
+            if (this.structuralRecoveryPromptInFlight === uriKey) {
+                this.structuralRecoveryPromptInFlight = undefined
+            }
+        }
+    }
+
+    private async assertMetadataUnchanged(metadataUri: URI, originalText: string): Promise<void> {
+        if (await readUtf8TextFile(this.fileService, metadataUri) !== originalText) {
+            throw new Error('ro-crate-metadata.json changed after the recovery preview; reload it before repairing.')
+        }
+    }
+
+    private async backUpMetadata(metadataUri: URI): Promise<URI> {
+        const backupDirectory = metadataUri.parent.resolve('.rockit/backups')
+        await this.fileService.createFolder(backupDirectory)
+        const timestamp = new Date().toISOString().replace(/[:.]/g, '-')
+        for (let suffix = 0; suffix < 100; suffix += 1) {
+            const name = `ro-crate-metadata-${timestamp}${suffix ? `-${suffix}` : ''}.json`
+            const backupUri = backupDirectory.resolve(name)
+            if (await this.fileService.exists(backupUri)) continue
+            await this.fileService.copy(metadataUri, backupUri, { overwrite: false })
+            return backupUri
+        }
+        throw new Error('Could not reserve a unique RO-Crate metadata backup name.')
+    }
+
+    private async applyStructuralRepair(
+        metadataUri: URI,
+        originalText: string,
+        original: Record<string, unknown>,
+        plans: ReturnType<typeof planRoCrateStructuralRepair>,
+    ): Promise<void> {
+        const repaired = applyRoCrateRepairPlan(original, plans)
+        await this.assertMetadataUnchanged(metadataUri, originalText)
+        const backupUri = await this.backUpMetadata(metadataUri)
+        await this.assertMetadataUnchanged(metadataUri, originalText)
+
+        this.appStateService.beginRoCrateSave()
+        try {
+            await writeUtf8TextFile(this.fileService, metadataUri, JSON.stringify(repaired, null, 2))
+            try {
+                const html = this.roCrateHtmlGenerator.generate(repaired)
+                await writeUtf8TextFile(this.fileService, metadataUri.parent.resolve(RO_CRATE_PREVIEW_FILE), html)
+            } catch (error) {
+                console.warn('Failed to update RO-Crate preview after structural repair:', error)
+            }
+        } finally {
+            this.appStateService.endRoCrateSave()
+        }
+        this.messageService.info(nls.localize(
+            'rockit/appState/structuralRecovery/backupCreated',
+            'Original RO-Crate metadata saved to {0}.',
+            backupUri.path.toString(),
+        ))
+        await this.syncRoCrateFromWorkspace()
     }
 
     private async ensureEntityNames(
@@ -682,7 +835,11 @@ export class RoCrateLoaderContribution implements FrontendApplicationContributio
         this.lastObservedConformsToKey = this.buildConformsToKey(content)
         this.appStateService.roCrate = content
         this.appStateService.roCrateApproval = content ? roCrateApproval : undefined
-        this.appStateService.isROCrateInvalid = isInvalid
+        const structuralErrors = content ? detectRoCrateStructuralErrors(content) : []
+        if (structuralErrors.length === 0) this.dismissedStructuralRecoveryKey = undefined
+        this.appStateService.resetValidationForLoadedCrate(structuralErrors)
+        this.appStateService.isROCrateInvalid = isInvalid || structuralErrors.length > 0
+        this.notifyStructuralErrors(structuralErrors)
         this.appStateService.setRoCrateSnapshot(content)
         this.appStateService.dirty = false
         this.lastKnownMetadataJson = this.normalizeCrate(content)
@@ -709,11 +866,33 @@ export class RoCrateLoaderContribution implements FrontendApplicationContributio
             trackHistory: true,
             mergeWithPrevious: true,
         })
-        this.appStateService.isROCrateInvalid = false
+        const structuralErrors = detectRoCrateStructuralErrors(content)
+        this.appStateService.resetValidationForLoadedCrate(structuralErrors)
+        this.appStateService.isROCrateInvalid = structuralErrors.length > 0
+        this.notifyStructuralErrors(structuralErrors)
         this.appStateService.setRoCrateSnapshot(content)
         this.appStateService.dirty = false
         this.lastKnownMetadataJson = this.normalizeCrate(content)
         return changed
+    }
+
+    private notifyStructuralErrors(errors: RoCrateStructuralError[]): void {
+        if (errors.length === 0) {
+            this.lastStructuralNoticeKey = undefined
+            return
+        }
+        const root = this.workspaceService.tryGetRoots()?.[0]?.resource.toString() ?? ''
+        const key = `${root}:${errors.map((error) => error.code).join(',')}`
+        if (key === this.lastStructuralNoticeKey) {
+            return
+        }
+        this.lastStructuralNoticeKey = key
+        void this.messageService.error(
+            nls.localize(
+                'rockit/appState/structuralErrors/notice',
+                'RO-Crate metadata has structural errors. Review Validation Errors and repair ro-crate-metadata.json before editing.',
+            ),
+        )
     }
 
     protected ensureMetadataWatch(rootUri: URI): void {
@@ -965,11 +1144,17 @@ export class RoCrateLoaderContribution implements FrontendApplicationContributio
     protected async reloadExternalCrate(metadataUri: URI): Promise<void> {
         try {
             const crate = await this.loadRoCrateWithNormalization(metadataUri)
-            const approval = await this.maintainApprovalForExternalCrateChange(
-                metadataUri,
-                crate,
-            )
+            // Structural damage is a load error, not an AI change awaiting approval.
+            const approval = detectRoCrateStructuralErrors(crate).length > 0
+                ? await this.loadRoCrateApprovalForMetadata(metadataUri)
+                : await this.maintainApprovalForExternalCrateChange(metadataUri, crate)
             this.updateState(crate, false, approval)
+            if (this.appStateService.isROCrateInvalid) {
+                await this.refreshProfileList(undefined)
+                await this.refreshCompleteProfile(undefined)
+                void this.promptForStructuralRecovery(metadataUri)
+                return
+            }
             await this.refreshProfileList(crate)
             await this.refreshCompleteProfile(crate)
         } catch (error) {

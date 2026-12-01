@@ -47,6 +47,26 @@ class InMemoryStorageService implements StorageService {
 }
 
 describe('AppStateService', () => {
+  it('keeps structural errors visible when profile validation is updated', () => {
+    const service = new AppStateService()
+    service.resetValidationForLoadedCrate([{ code: 'missing-context', message: 'Missing @context' }])
+    expect(service.validationErrors?.map((error) => error.errorCode)).toEqual(['RO_CRATE_MISSING_CONTEXT'])
+
+    const profileError = {
+      path: '$.@graph[./].name', entityId: './', entityType: 'Dataset',
+      fieldName: 'name', fieldLabel: 'Name', error: 'Required', error_hu: '', errorCode: 'REQUIRED',
+    }
+    service.validationErrors = [profileError]
+    expect(service.validationErrors?.map((error) => error.errorCode)).toEqual([
+      'RO_CRATE_MISSING_CONTEXT', 'REQUIRED',
+    ])
+
+    service.validationErrors = []
+    expect(service.validationErrors?.map((error) => error.errorCode)).toEqual(['RO_CRATE_MISSING_CONTEXT'])
+    service.resetValidationForLoadedCrate([])
+    expect(service.validationErrors).toEqual([])
+  })
+
   it('can update and read state', async () => {
     const container = new Container()
     container.bind(StorageService).to(InMemoryStorageService).inSingletonScope()

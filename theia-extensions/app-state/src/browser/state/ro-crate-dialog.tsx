@@ -27,6 +27,12 @@ import type * as React from 'react'
 import { Message } from '@lumino/messaging'
 import { nls } from '@theia/core/lib/common/nls'
 
+export interface RoCrateGenerationOptions {
+  structuralError?: boolean
+  beforeGenerate?: () => Promise<void>
+  beforeWrite?: () => Promise<void>
+}
+
 @injectable()
 export class ROCrateDialog extends ReactDialog<string> {
   protected closeRoCrateButton?: HTMLButtonElement
@@ -40,9 +46,12 @@ export class ROCrateDialog extends ReactDialog<string> {
     protected readonly commandService: CommandService,
     protected readonly messageService: MessageService,
     protected readonly jsonExists: boolean = true,
+    protected readonly generationOptions: RoCrateGenerationOptions = {},
   ) {
     super({
-      title: jsonExists
+      title: generationOptions.structuralError
+        ? nls.localize('rockit/appState/recovery/structuralTitle', 'Incomplete RO-Crate metadata')
+        : jsonExists
         ? nls.localize('rockit/appState/recovery/invalidTitle', 'Invalid ro-crate-metadata.json')
         : nls.localize('rockit/appState/recovery/missingTitle', 'ro-crate-metadata.json Not Found'),
     })
@@ -78,14 +87,21 @@ export class ROCrateDialog extends ReactDialog<string> {
             style={{ color: '#d9534f', fontSize: '24px' }}
           ></i>
           <span style={{ fontWeight: 'bold', fontSize: '14px' }}>
-            {this.jsonExists
+            {this.generationOptions.structuralError
+              ? nls.localize('rockit/appState/recovery/structuralHeading', 'Structural metadata error')
+              : this.jsonExists
               ? nls.localize('rockit/appState/recovery/parsingError', 'Critical Parsing Error')
               : nls.localize('rockit/appState/recovery/fileNotFound', 'File Not Found')}
           </span>
         </div>
 
         <p>
-          {this.jsonExists ? (
+          {this.generationOptions.structuralError ? (
+            <>{nls.localize(
+              'rockit/appState/recovery/structuralDescription',
+              'The metadata is missing required RO-Crate structure.',
+            )}</>
+          ) : this.jsonExists ? (
             <>
               {nls.localize(
                 'rockit/appState/recovery/invalidDescription',
@@ -163,6 +179,7 @@ export class ROCrateDialog extends ReactDialog<string> {
     }
 
     const rootUri = roots[0].resource
+    await this.generationOptions.beforeGenerate?.()
     await this.deleteStaleApprovalFiles(rootUri)
 
     const result = await createDefaultRoCrateWorkspace(
@@ -191,6 +208,7 @@ export class ROCrateDialog extends ReactDialog<string> {
       )
     }
 
+    await this.generationOptions.beforeWrite?.()
     await writeUtf8TextFile(this.fileService, metadataUri, JSON.stringify(roCrate, null, 2))
     await this.deleteStaleApprovalFiles(rootUri)
 

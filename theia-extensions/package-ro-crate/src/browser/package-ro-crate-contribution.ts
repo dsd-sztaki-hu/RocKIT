@@ -85,7 +85,12 @@ export class PackageRoCrateCommandContribution implements CommandContribution {
 
   registerCommands(registry: CommandRegistry): void {
     registry.registerCommand(PackageRoCrateCommand, {
+      isEnabled: () => this.appStateService.roCrateStructuralErrors.length === 0,
       execute: async () => {
+        if (this.appStateService.roCrateStructuralErrors.length > 0) {
+          this.messageService.warn('Repair RO-Crate structural errors before packaging.')
+          return
+        }
         const dialog = new PackageRoCrateDialog({
           hasUnsavedChanges: () => this.hasUnsavedRoCrateChanges(),
           saveChanges: () => this.saveRoCrateBeforePackaging(),

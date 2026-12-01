@@ -27,6 +27,7 @@ import * as React from 'react'
 import { Message } from '@lumino/messaging'
 import type { Disposable } from '@theia/core'
 import { AppStateService } from 'app-state/lib/browser/state/app-state-service'
+import { detectRoCrateStructuralErrors } from 'app-state/lib/common/ro-crate-structural-errors'
 import { RoCrateHistoryService } from 'app-state/lib/browser/state/ro-crate-history-service'
 import { RoCrateMissingNamesDialog } from 'app-state/lib/browser/state/ro-crate-missing-names-dialog'
 import { LoadMaskService } from 'rockit-loadmask/lib/browser/loadmask-service'
@@ -108,6 +109,7 @@ export class RoCrateEditorWidget extends ReactWidget implements Navigatable {
   protected crateSubscription?: Disposable
   protected dirtySubscription?: Disposable
   protected approvalSubscription?: Disposable
+  protected structuralErrorsSubscription?: Disposable
   protected completeProfileSubscription?: Disposable
   protected profileListSubscription?: Disposable
   protected eirceiaSubscription?: Disposable
@@ -543,6 +545,12 @@ export class RoCrateEditorWidget extends ReactWidget implements Navigatable {
           this.update()
       })
 
+      this.structuralErrorsSubscription = this.appStateService.onDidChangeSelector(
+          (s) => s.roCrateStructuralErrors,
+      )(() => {
+          this.update()
+      })
+
     this.completeProfileSubscription = this.appStateService.onDidChangeSelector(
       (s) => s.completeProfile,
     )((profile) => {
@@ -689,6 +697,10 @@ export class RoCrateEditorWidget extends ReactWidget implements Navigatable {
     saveData: any,
     label = nls.localize('rockit/roCrateEditor/editHistory', 'Edit RO-Crate'),
   ) => {
+    if (this.appStateService.roCrateStructuralErrors?.length > 0) {
+      this.messageService.warn('Repair RO-Crate structural errors before editing.')
+      return
+    }
     let crate = saveData && (saveData as any).crate ? (saveData as any).crate : saveData
     const missingNames = findMissingRoCrateEntityNames(crate)
     if (missingNames.length > 0) {
@@ -803,6 +815,19 @@ export class RoCrateEditorWidget extends ReactWidget implements Navigatable {
         for (const message of [...new Set(messages)]) {
             this.messageService.warn(message, { timeout: 10000 })
         }
+    }
+
+    protected handleRecrateError = (errorData: any): void => {
+      const initMessages = errorData?.errors?.init?.messages
+      if (!Array.isArray(initMessages) || initMessages.length === 0) {
+        return
+      }
+      const crate = this.localCrate ?? this.appStateService.roCrate
+      const structuralErrors = detectRoCrateStructuralErrors(crate)
+      if (structuralErrors.length > 0) {
+        this.appStateService.roCrateStructuralErrors = structuralErrors
+        this.appStateService.isROCrateInvalid = true
+      }
     }
 
     protected getRoCrateApprovalHistoryLabel(decision: unknown): string {
@@ -1079,7 +1104,16 @@ export class RoCrateEditorWidget extends ReactWidget implements Navigatable {
     render(): React.ReactNode {
         let result: React.ReactNode
 
-        if (!this.localCrate) {
+        if (this.appStateService.roCrateStructuralErrors.length > 0) {
+            result = (
+                <div style={{ padding: 24, color: 'var(--theia-descriptionForeground)' }}>
+                    {nls.localize(
+                        'rockit/roCrateEditor/structuralRepairRequired',
+                        'Repair RO-Crate structural errors before editing metadata.',
+                    )}
+                </div>
+            )
+        } else if (!this.localCrate) {
             result = (
                 <div
                     style={{
@@ -1147,6 +1181,7 @@ export class RoCrateEditorWidget extends ReactWidget implements Navigatable {
                         onSaveRoCrateApproval={this.handleSaveRoCrateApproval}
                         onNavigation={this.handleNavigation}
                         onWarning={this.handleRecrateWarning}
+                        onError={this.handleRecrateError}
                         onOpenSchemaManager={this.handleOpenSchemaManager}
                         onRemoveProfile={this.handleRemoveProfile}
                         onDropEntityToHasPart={this.handleDropEntityToHasPart}
@@ -1188,6 +1223,7 @@ export class RoCrateEditorWidget extends ReactWidget implements Navigatable {
   }
 
   async save(options?: SaveOptions): Promise<void> {
+    if (this.appStateService.roCrateStructuralErrors?.length > 0) return
     try {
       await this.persistRoCrateToDisk()
     } catch (error) {
@@ -2108,6 +2144,7 @@ export class RoCrateEditorWidget extends ReactWidget implements Navigatable {
     this.crateSubscription?.dispose()
     this.dirtySubscription?.dispose()
     this.approvalSubscription?.dispose()
+    this.structuralErrorsSubscription?.dispose()
     this.completeProfileSubscription?.dispose()
     this.profileListSubscription?.dispose()
     this.eirceiaSubscription?.dispose()
