@@ -248,6 +248,23 @@ function openCodeBinDirs(context: AcpDetectionContext): string[] {
   ]
 }
 
+/** The desktop installer ships a CLI shim inside its bundled runtime. */
+function deepSeekBinDirs(context: AcpDetectionContext): string[] {
+  if (context.platform !== 'win32') {
+    return npmGlobalBinDirs(context)
+  }
+  const localAppData = context.env.LOCALAPPDATA ??
+    (context.homeDir ? path.join(context.homeDir, 'AppData', 'Local') : undefined)
+  const desktopRoots = [
+    ...(localAppData ? [path.join(localAppData, 'Programs', 'DeepSeek Harness')] : []),
+    path.join(context.env.ProgramFiles ?? 'C:\\Program Files', 'DeepSeek Harness'),
+  ]
+  return [
+    ...npmGlobalBinDirs(context),
+    ...desktopRoots.map((root) => path.join(root, 'resources', 'runtime', 'cli', 'bin')),
+  ]
+}
+
 /** Resolves the DeepSeek Harness launch from the configured checkout. */
 function resolveDeepSeekConfigured(
   context: AcpDetectionContext,
@@ -260,8 +277,8 @@ function resolveDeepSeekConfigured(
   // `exists` predicate rejects directories by design (an executable must be
   // an actual file), so the directory predicate decides here. Contexts
   // without one (file-shaped test doubles) keep the legacy file check. A
-  // resolved checkout with pnpm stays disabled through the acceptance
-  // blocker below — the real upstream gap is shown, not an install hint.
+  // A configured source checkout takes precedence over an installed dsh;
+  // the crate cwd is sent separately during session setup.
   if (!(context.isDirectory?.(checkout) ?? context.exists(checkout))) {
     return undefined
   }
@@ -281,8 +298,8 @@ function resolveDeepSeekConfigured(
     processCwd: checkout,
     label: 'DeepSeek Harness ACP entry point',
     source: 'configured',
-    loginInstructions: 'Sign in to the DeepSeek Harness checkout as described in its README.',
-    installHint: `Set ${DEEPSEEK_CHECKOUT_ENV_VAR} to a DeepSeek Harness source checkout with dependencies installed.`,
+    loginInstructions: 'Set DEEPSEEK_API_KEY or configure the provider route in the DSH ACP profile.',
+    installHint: `Install @deepseek-ai/dsh or set ${DEEPSEEK_CHECKOUT_ENV_VAR} to a built DeepSeek Harness source checkout.`,
   }
 }
 
@@ -619,26 +636,20 @@ export const ACP_PROVIDER_DESCRIPTORS: readonly AcpProviderDescriptor[] = [
   {
     id: 'deepseek',
     label: NATIVE_AGENT_PROVIDER_LABELS.deepseek,
-    executables: [],
-    args: [],
+    executables: ['dsh'],
+    args: ['--profile', 'acp'],
+    extraBinDirs: deepSeekBinDirs,
     resolveConfigured: resolveDeepSeekConfigured,
     loginInstructions:
-      'Configure the DeepSeek API key in the harness checkout as described in its README (DEEPSEEK_API_KEY, or the provider route your profile composes).',
-    installHint: `Set ${DEEPSEEK_CHECKOUT_ENV_VAR} to a DeepSeek Harness source checkout with dependencies installed and built (launch: pnpm dsh --profile acp).`,
-    // #27724 checkpoint 4: the ACP server (verified against the published
-    // @deepseek-ai/dsh 0.2.2-rc.5 release) negotiates v1, sets up sessions
-    // with the RO-Crate MCP server, cancels running turns, and completes a
-    // real read_crate round trip — but its automation-only surface reports
-    // committed messages, not incremental agent_message_chunk updates, so
-    // the plan's streaming acceptance check cannot pass. Round 2 confirmed
-    // the same in 0.2.3-alpha.2 (updates.ts still derives every ACP update
-    // from committed session events) and linked the upstream discussion
-    // where other ACP hosts report the same gap; upstream has not shipped
-    // an incremental mode. RocKIT never synthesizes streaming from the
-    // committed messages.
-    acceptanceReady: false,
-    blocker:
-      'its ACP server reports whole committed messages instead of incremental streaming updates, so the live streaming acceptance check cannot pass (probed against @deepseek-ai/dsh 0.2.2-rc.5 and 0.2.3-alpha.2; upstream tracks the gap in https://github.com/deepseek-ai/deepseek-harness/discussions/9928; see docs/acp-provider-probes-27724.md)',
+      'Set DEEPSEEK_API_KEY (or configure the provider route used by your DSH ACP profile).',
+    installHint: `Install the DeepSeek Harness desktop app or run npm install -g @deepseek-ai/dsh, or set ${DEEPSEEK_CHECKOUT_ENV_VAR} to a built source checkout (launch: pnpm dsh --profile acp).`,
+    // The published 0.2.2-rc.5 ACP server passed session setup, prompts,
+    // cancellation, RO-Crate MCP, and process cleanup in the live probe.
+    // It emits whole committed assistant messages rather than incremental
+    // text deltas. Embedded chat supports that ACP behavior, while making
+    // the resulting output delay visible to the user.
+    availabilityNote:
+      'DSH currently sends completed assistant messages over ACP; text may appear only after each message finishes.',
   },
   {
     id: 'zcode',
@@ -707,9 +718,9 @@ export const ACP_PROVIDER_DESCRIPTORS: readonly AcpProviderDescriptor[] = [
     loginInstructions:
       'Configure a Pi model provider with credentials (for example an API key in ~/.pi/agent/models.json or the environment); see the Pi coding agent documentation.',
     installHint:
-      'Install the Pi ACP adapter and the Pi coding agent: npm install -g pi-acp @earendil-works/pi-coding-agent, or set ROCKIT_ACP_PI_ADAPTER to the entry point of an installed MCP-forwarding pi-acp build.',
+      'Install the Pi coding agent and an MCP-forwarding pi-acp build, or set ROCKIT_ACP_PI_ADAPTER to the entry point of that build. The stock npm pi-acp does not forward ACP session MCP servers.',
     availabilityNote:
-      'availability is verified during detection: a bounded initialize probe (no model calls, prompts, or sessions) confirms the configured build advertises MCP server support on the wire, and the launch re-checks the same advertisement before the chat starts; the stock pi-acp does not forward them and is refused.',
+      'availability is verified during detection: a bounded initialize probe (no model calls, prompts, or sessions) confirms the detected build advertises MCP server support on the wire, and the launch re-checks before chat starts; the stock pi-acp is refused.',
     // #27724 checkpoint 4: the stock npm pi-acp 0.0.35 accepts the ACP
     // mcpServers and never wires them to the model — the RO-Crate MCP
     // round trip cannot pass (the adapter README documents the same
@@ -717,14 +728,13 @@ export const ACP_PROVIDER_DESCRIPTORS: readonly AcpProviderDescriptor[] = [
     // upstream PR #164 (toonvd/pi-acp commit da62bb7) that mounts the
     // session/new MCP servers on the pi process through a bundled
     // extension bridge: 7/7 live checks against stock pi 1.7.0 (see
-    // docs/acp-provider-probes-27724.md). Only an explicitly configured
-    // installation of such a build is accepted, and the backend requires
-    // its wire advertisement (mcpCapabilities.http) before any prompt;
-    // PATH-detected stock pi-acp stays disabled.
+    // docs/acp-provider-probes-27724.md). Both PATH-detected and configured
+    // builds require the wire advertisement (mcpCapabilities.http) before
+    // any prompt; PATH-detected stock pi-acp stays disabled.
     acceptanceReady: false,
     configuredLaunchAccepted: true,
     blocker:
-      'the stock pi-acp accepts MCP servers in ACP session setup but does not wire them to the Pi agent, so the RO-Crate MCP tool round trip cannot pass; an MCP-forwarding build can be enabled by pointing ROCKIT_ACP_PI_ADAPTER at its entry point (verified: the pi-acp PR #164 port; see docs/acp-provider-probes-27724.md)',
+      'the stock pi-acp accepts MCP servers in ACP session setup but does not wire them to the Pi agent, so the RO-Crate MCP tool round trip cannot pass; an MCP-forwarding build can be installed on PATH or named with ROCKIT_ACP_PI_ADAPTER (verified: the pi-acp PR #164 port; see docs/acp-provider-probes-27724.md)',
   },
 ]
 
@@ -923,6 +933,10 @@ export function detectAcpProviderLaunch(
     provider,
     command,
     args: [...descriptor.args],
+    // A PATH-detected Pi adapter needs the same wire verification as an
+    // explicitly configured one. The stock adapter accepts MCP settings but
+    // does not forward them; the backend probes this flag before showing it.
+    ...(provider === 'pi' ? { requireSessionMcpServers: true } : {}),
     ...(Object.keys(env).length ? { env } : {}),
     ...(descriptor.workspaceTrustHint
       ? { workspaceTrustHint: descriptor.workspaceTrustHint }

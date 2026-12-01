@@ -129,37 +129,37 @@ export class NativeAgentServiceImpl implements NativeAgentServer {
 
   async listAcpProviders(): Promise<NativeAgentProviderStatus[]> {
     const statuses = await detectAcpProviderStatuses(this.detectionContext())
-    return this.applyConfiguredLaunchProbe(statuses, false)
+    return this.applyPiLaunchProbe(statuses, false)
   }
 
   async refreshAcpProviders(): Promise<NativeAgentProviderStatus[]> {
     // Detection is a pure scan of the local machine; a fresh run is the
     // refresh, so installing or removing an agent changes availability.
-    // Launches whose wire MCP advertisement gates embedded chat (the
-    // explicitly configured Pi adapter) are re-probed for real: a stock
+    // Pi launches whose wire MCP advertisement gates embedded chat are
+    // re-probed for real: a stock
     // build that only fails at the first prompt is never reported
     // available in the first place.
     const statuses = await detectAcpProviderStatuses(this.detectionContext())
-    return this.applyConfiguredLaunchProbe(statuses, true)
+    return this.applyPiLaunchProbe(statuses, true)
   }
 
   /**
-   * Stores the probe result for the configured Pi entry point, so a later
+   * Stores the probe result for the detected Pi entry point, so a later
    * availability listing of the exact same command and arguments is served
    * without a fresh spawn (the refresh path always re-probes first).
    */
-  protected rememberConfiguredLaunchProbe(
+  protected rememberPiLaunchProbe(
     launch: { command: string; args: readonly string[] },
     result: AcpLaunchProbeResult,
   ): AcpLaunchProbeResult {
-    this.configuredLaunchProbeCache = { ...launch, result }
+    this.piLaunchProbeCache = { ...launch, result }
     return result
   }
 
-  protected configuredLaunchProbeMatches(
+  protected piLaunchProbeMatches(
     launch: { command: string; args: readonly string[] },
   ): AcpLaunchProbeResult | undefined {
-    const cached = this.configuredLaunchProbeCache
+    const cached = this.piLaunchProbeCache
     if (
       cached &&
       cached.command === launch.command &&
@@ -172,24 +172,24 @@ export class NativeAgentServiceImpl implements NativeAgentServer {
   }
 
   /**
-   * Genuine detection gating for explicitly configured launches whose wire
-   * MCP advertisement decides embedded chat (Pi, #27724): the configured
+   * Genuine detection gating for Pi launches whose wire MCP advertisement
+   * decides embedded chat (#27724): the detected
    * entry point is probed with a bounded negotiated initialize — no model
    * calls, prompts, sessions, or writes — and the availability report tells
    * the truth about the build. A stock build that accepts the ACP
    * `mcpServers` but never wires them to the agent is reported unavailable
    * here, instead of displayed as available and failing the first prompt.
    */
-  protected async applyConfiguredLaunchProbe(
+  protected async applyPiLaunchProbe(
     statuses: NativeAgentProviderStatus[],
     force: boolean,
   ): Promise<NativeAgentProviderStatus[]> {
     const launch = this.detectProviderLaunch('pi')
-    if (!launch || launch.source !== 'configured' || !launch.requireSessionMcpServers) {
+    if (!launch || !launch.requireSessionMcpServers) {
       return statuses
     }
-    const cached = force ? undefined : this.configuredLaunchProbeMatches(launch)
-    const result = cached ?? this.rememberConfiguredLaunchProbe(launch, await probeAcpLaunchMcpSupport(launch))
+    const cached = force ? undefined : this.piLaunchProbeMatches(launch)
+    const result = cached ?? this.rememberPiLaunchProbe(launch, await probeAcpLaunchMcpSupport(launch))
     const descriptor = getAcpProviderDescriptor('pi')
     if (result.supported) {
       return statuses.map((status) =>
@@ -198,7 +198,7 @@ export class NativeAgentServiceImpl implements NativeAgentServer {
               ...status,
               available: true,
               detail:
-                `Detected configured entry point: ${launch.command}` +
+                `Detected ${launch.source === 'configured' ? 'configured ' : ''}entry point: ${launch.command}` +
                 `${launch.args.length ? ` ${launch.args.join(' ')}` : ''}. ` +
                 `Verified during detection: a bounded initialize probe negotiated ACP v${result.wireVersion} ` +
                 'and the build advertises MCP server support on the wire (the stock pi-acp does not).',
@@ -214,7 +214,7 @@ export class NativeAgentServiceImpl implements NativeAgentServer {
             detail:
               `Entry point detected (${launch.command}` +
               `${launch.args.length ? ` ${launch.args.join(' ')}` : ''}), but embedded chat is ` +
-              `disabled: ${descriptor.blocker ?? 'the configured build failed its wire validation.'} ` +
+              `disabled: ${descriptor.blocker ?? 'the detected build failed its wire validation.'} ` +
               `Detection probe: ${result.reason}.`,
           }
         : status,
@@ -225,8 +225,8 @@ export class NativeAgentServiceImpl implements NativeAgentServer {
     return liveDetectionContext()
   }
 
-  /** Cached probe of the configured Pi entry point (see {@link applyConfiguredLaunchProbe}). */
-  protected configuredLaunchProbeCache:
+  /** Cached probe of the Pi entry point (see {@link applyPiLaunchProbe}). */
+  protected piLaunchProbeCache:
     | { command: string; args: readonly string[]; result: AcpLaunchProbeResult }
     | undefined
 
@@ -1041,10 +1041,9 @@ export class NativeAgentServiceImpl implements NativeAgentServer {
    * installed at launch time. A provider that has not passed its live
    * acceptance checks is refused here too: the UI gate and the backend
    * enforce the same rule, so a blocked provider has no enabled embedded
-   * chat entry even when its entry point is installed. An explicitly
-   * configured entry point that the provider accepts (Pi's MCP-forwarding
-   * adapter opt-in) passes the same rule with the launch in hand, and a
-   * launch whose wire MCP advertisement gates embedded chat is re-checked
+   * chat entry even when its entry point is installed. Pi's detected ACP
+   * entry point passes only when its wire MCP advertisement verifies, whether
+   * it came from PATH or an explicit configuration. The launch is re-checked
    * here against the exact resolved command: an executable that changed
    * since detection (or a stock build pointed at after a refresh) is
    * refused before any chat exists, keeping the connect-time capability
@@ -1059,7 +1058,7 @@ export class NativeAgentServiceImpl implements NativeAgentServer {
       )
     }
     const blocker = getAcpAcceptanceBlocker(provider, launch)
-    if (blocker) {
+    if (blocker && !(provider === 'pi' && launch.requireSessionMcpServers)) {
       const descriptor = getAcpProviderDescriptor(provider)
       throw new Error(
         `${descriptor.label} is not enabled for embedded chat: ${blocker}`,
@@ -1074,7 +1073,7 @@ export class NativeAgentServiceImpl implements NativeAgentServer {
       if (!result.supported) {
         const descriptor = getAcpProviderDescriptor(provider)
         throw new Error(
-          `${descriptor.label} is not enabled for embedded chat: the configured entry point did not verify as an MCP-forwarding build (${result.reason}). ` +
+          `${descriptor.label} is not enabled for embedded chat: the detected entry point did not verify as an MCP-forwarding build (${result.reason}). ` +
             (descriptor.blocker ?? ''),
         )
       }

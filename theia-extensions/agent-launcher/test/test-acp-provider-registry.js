@@ -163,16 +163,17 @@ test('bundled Codex is always available', () => {
   assert.equal(codex.detail, 'Bundled with RocKIT')
 })
 
-test('DeepSeek Harness resolves only from the configured checkout', () => {
+test('DeepSeek Harness resolves a configured checkout or an installed dsh', () => {
   const checkout = '/home/tester/deepseek-harness'
   const pnpmDir = '/opt/pnpm'
   const env = { PATH: `/usr/bin:${pnpmDir}` }
 
-  // Unconfigured: unavailable with the env var hint.
+  // Unconfigured and uninstalled: show both installation options.
   let statuses = detectAcpProviderStatuses(makeContext({ env }))
   let deepseek = statuses.find((status) => status.provider === 'deepseek')
   assert.equal(deepseek.available, false)
   assert.match(deepseek.detail, new RegExp(DEEPSEEK_CHECKOUT_ENV_VAR))
+  assert.match(deepseek.detail, /npm install -g @deepseek-ai\/dsh/)
 
   // Configured but missing checkout: still unavailable.
   statuses = detectAcpProviderStatuses(
@@ -194,6 +195,11 @@ test('DeepSeek Harness resolves only from the configured checkout', () => {
   assert.deepEqual(launch.args, ['dsh', '--profile', 'acp'])
   assert.equal(launch.processCwd, checkout)
   assert.equal(launch.source, 'configured')
+  assert.equal(detectAcpProviderStatuses(makeContext({
+    env: { ...env, [DEEPSEEK_CHECKOUT_ENV_VAR]: checkout },
+    exists: (candidate) =>
+      candidate === checkout || candidate === path.join(pnpmDir, 'pnpm'),
+  })).find((status) => status.provider === 'deepseek').available, true)
 
   // pnpm missing: unavailable.
   const noPnpm = detectAcpProviderLaunch(
@@ -204,6 +210,52 @@ test('DeepSeek Harness resolves only from the configured checkout', () => {
     }),
   )
   assert.equal(noPnpm, undefined)
+
+  // The published npm package exposes dsh directly; it needs no checkout
+  // or pnpm and uses the crate as its process working directory.
+  const installed = detectAcpProviderLaunch('deepseek', makeContext({
+    env,
+    exists: (candidate) => candidate === path.join(pnpmDir, 'dsh'),
+  }))
+  assert.equal(installed.command, path.join(pnpmDir, 'dsh'))
+  assert.deepEqual(installed.args, ['--profile', 'acp'])
+  assert.equal(installed.processCwd, undefined)
+  assert.equal(installed.source, 'path')
+  const installedStatus = detectAcpProviderStatuses(makeContext({
+    env,
+    exists: (candidate) => candidate === path.join(pnpmDir, 'dsh'),
+  })).find((status) => status.provider === 'deepseek')
+  assert.equal(installedStatus.available, true)
+  assert.match(installedStatus.detail, /completed assistant messages/)
+
+  const both = detectAcpProviderLaunch('deepseek', makeContext({
+    env: { ...env, [DEEPSEEK_CHECKOUT_ENV_VAR]: checkout },
+    exists: (candidate) =>
+      candidate === checkout ||
+      candidate === path.join(pnpmDir, 'pnpm') ||
+      candidate === path.join(pnpmDir, 'dsh'),
+  }))
+  assert.equal(both.source, 'configured')
+  assert.equal(both.processCwd, checkout)
+})
+
+test('DeepSeek desktop install resolves its bundled Windows CLI shim', () => {
+  const localAppData = 'C:\\Users\\Test User\\AppData\\Local'
+  const desktopShim = path.join(
+    localAppData, 'Programs', 'DeepSeek Harness', 'resources', 'runtime', 'cli', 'bin', 'dsh.cmd',
+  )
+  const context = makeContext({
+    platform: 'win32',
+    env: { PATH: 'C:\\Windows\\System32', LOCALAPPDATA: localAppData },
+    exists: (candidate) => candidate === desktopShim,
+  })
+  const launch = detectAcpProviderLaunch('deepseek', context)
+  assert.equal(launch.command, desktopShim)
+  assert.deepEqual(launch.args, ['--profile', 'acp'])
+  assert.equal(launch.source, 'path')
+  assert.equal(detectAcpProviderStatuses(context).find(
+    (status) => status.provider === 'deepseek',
+  ).available, true)
 })
 
 test('launch arguments stay separate from executable paths', () => {
@@ -270,8 +322,8 @@ test('an installed but acceptance-blocked provider stays unavailable with its bl
   assert.match(pi.detail, /Entry point detected/)
   assert.match(pi.detail, /embedded chat is disabled: .*does not wire them to the Pi agent/)
 
-  // A configured DeepSeek checkout is blocked the same way: the launch
-  // resolves, but the streaming acceptance gap keeps it disabled.
+  // DSH's committed-message output is disclosed, while its supported ACP
+  // chat path is available.
   const deepseekContext = makeContext({
     env: {
       PATH: `/usr/bin:${dir}`,
@@ -283,8 +335,8 @@ test('an installed but acceptance-blocked provider stays unavailable with its bl
   const deepseek = detectAcpProviderStatuses(deepseekContext).find(
     (status) => status.provider === 'deepseek',
   )
-  assert.equal(deepseek.available, false)
-  assert.match(deepseek.detail, /incremental streaming/)
+  assert.equal(deepseek.available, true)
+  assert.match(deepseek.detail, /completed assistant messages/)
 })
 
 test('ZCode needs the bridge and the headless CLI resolved together', () => {
@@ -643,18 +695,18 @@ test('Pi resolves from the explicitly configured MCP-forwarding adapter', () => 
   )
 })
 
-test('the stock PATH-detected Pi adapter stays blocked without the configured opt-in', () => {
+test('a PATH-detected Pi adapter stays blocked in the pure scan until its wire probe', () => {
   const dir = '/opt/agents'
   const context = makeContext({
     env: { PATH: `/usr/bin:${dir}` },
     exists: (candidate) =>
       candidate === path.join(dir, 'pi-acp') || candidate === path.join(dir, 'pi'),
   })
-  // No ROCKIT_ACP_PI_ADAPTER: the PATH-detected stock adapter keeps its
-  // blocker even though the launch itself resolves.
+  // The pure scan cannot know if this build forwards MCP. The service probes
+  // the resolved launch before making it available.
   const launch = detectAcpProviderLaunch('pi', context)
   assert.equal(launch.source, 'path')
-  assert.equal(launch.requireSessionMcpServers, undefined)
+  assert.equal(launch.requireSessionMcpServers, true)
   const statuses = detectAcpProviderStatuses(context)
   const pi = statuses.find((status) => status.provider === 'pi')
   assert.equal(pi.available, false)
@@ -812,14 +864,14 @@ test('an explicit Windows ZCODE_BIN shim is rejected like any misconfiguration',
   }
 })
 
-test('a production-shaped DeepSeek checkout directory resolves and keeps its streaming blocker', () => {
+test('a production-shaped DeepSeek checkout directory resolves as available', () => {
   const checkout = fs.mkdtempSync(path.join(os.tmpdir(), 'rockit-deepseek-checkout-'))
   const binDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rockit-deepseek-bin-'))
   try {
     // A source checkout is a directory: the is-file `exists` predicate
     // rejects it by design, so the directory predicate decides. With the
     // checkout and pnpm in place the launch resolves and the availability
-    // scan shows the real upstream blocker instead of an install hint.
+    // scan discloses the committed-message output behavior.
     fs.mkdirSync(path.join(checkout, 'src'), { recursive: true })
     fs.writeFileSync(path.join(checkout, 'package.json'), '{}\n')
     const pnpm = path.join(binDir, process.platform === 'win32' ? 'pnpm.cmd' : 'pnpm')
@@ -828,6 +880,7 @@ test('a production-shaped DeepSeek checkout directory resolves and keeps its str
     const context = liveDetectionContext()
     context.env = {
       PATH: `${binDir}${path.delimiter}${process.env.PATH ?? ''}`,
+      LOCALAPPDATA: checkout,
       [DEEPSEEK_CHECKOUT_ENV_VAR]: checkout,
     }
     const launch = detectAcpProviderLaunch('deepseek', context)
@@ -839,14 +892,15 @@ test('a production-shaped DeepSeek checkout directory resolves and keeps its str
     const deepseek = detectAcpProviderStatuses(context).find(
       (status) => status.provider === 'deepseek',
     )
-    assert.equal(deepseek.available, false, 'still disabled: the upstream gap stands')
-    assert.match(deepseek.detail, /Entry point detected/)
-    assert.match(deepseek.detail, /incremental streaming/)
+    assert.equal(deepseek.available, true)
+    assert.match(deepseek.detail, /configured entry point/)
+    assert.match(deepseek.detail, /completed assistant messages/)
 
     // A plain file at the checkout path is not a source checkout.
     const fileContext = liveDetectionContext()
     fileContext.env = {
       PATH: `${binDir}${path.delimiter}${process.env.PATH ?? ''}`,
+      LOCALAPPDATA: checkout,
       [DEEPSEEK_CHECKOUT_ENV_VAR]: pnpm,
     }
     assert.equal(detectAcpProviderLaunch('deepseek', fileContext), undefined)

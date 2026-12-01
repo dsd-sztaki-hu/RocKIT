@@ -326,12 +326,14 @@ test('starting a chat with an installed but blocked provider fails with the bloc
     fixtureExecutable(binDir, name)
   }
   const previousPath = process.env.PATH
+  const previousAdapter = process.env.ROCKIT_ACP_PI_ADAPTER
+  delete process.env.ROCKIT_ACP_PI_ADAPTER
   process.env.PATH = prependFixturePath(binDir, previousPath)
   try {
     await withService(async (service) => {
       await assert.rejects(
         service.startSession({ provider: 'pi', cwd: '/tmp/crate' }),
-        /Pi Coding Agent is not enabled for embedded chat: .*does not wire them to the Pi agent/,
+        /Pi Coding Agent is not enabled for embedded chat: .*did not verify as an MCP-forwarding build/,
       )
       const statuses = await service.listAcpProviders()
       const pi = statuses.find((status) => status.provider === 'pi')
@@ -340,7 +342,39 @@ test('starting a chat with an installed but blocked provider fails with the bloc
     })
   } finally {
     process.env.PATH = previousPath
+    if (previousAdapter === undefined) delete process.env.ROCKIT_ACP_PI_ADAPTER
+    else process.env.ROCKIT_ACP_PI_ADAPTER = previousAdapter
     fs.rmSync(binDir, { recursive: true, force: true })
+  }
+})
+
+test('a PATH-detected MCP-forwarding Pi adapter becomes available after a wire probe', async () => {
+  const binDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rockit-pi-path-'))
+  const logPath = path.join(binDir, 'acp.jsonl')
+  fixtureExecutable(binDir, 'pi')
+  const forwarding = fixtureExecutable(binDir, 'pi-acp', 'v1-mcp', logPath)
+  const previousPath = process.env.PATH
+  const previousAdapter = process.env.ROCKIT_ACP_PI_ADAPTER
+  delete process.env.ROCKIT_ACP_PI_ADAPTER
+  process.env.PATH = prependFixturePath(binDir, previousPath)
+  try {
+    await withService(async (service) => {
+      const statuses = await service.refreshAcpProviders()
+      const pi = statuses.find((status) => status.provider === 'pi')
+      assert.equal(pi.available, true)
+      assert.match(pi.detail, /Detected entry point/)
+      assert.match(pi.detail, /negotiated ACP v1/)
+      const session = await service.startSession({ provider: 'pi', cwd: process.cwd() })
+      const adapter = service.sessions.get(session.id).adapter
+      assert.equal(adapter.launchConfig.command, forwarding)
+      assert.equal(adapter.launchConfig.requireSessionMcpServers, true)
+      await service.closeSession(session.id)
+    })
+  } finally {
+    process.env.PATH = previousPath
+    if (previousAdapter === undefined) delete process.env.ROCKIT_ACP_PI_ADAPTER
+    else process.env.ROCKIT_ACP_PI_ADAPTER = previousAdapter
+    fs.rmSync(binDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
   }
 })
 
@@ -392,6 +426,7 @@ test('a configured Pi adapter is gated by the negotiated initialize probe, hones
   const forwarding = writeAdapterWrapper('pi-acp-forwarding', 'v1-mcp')
   const previousPath = process.env.PATH
   const previousAdapter = process.env.ROCKIT_ACP_PI_ADAPTER
+  delete process.env.ROCKIT_ACP_PI_ADAPTER
   process.env.PATH = prependFixturePath(binDir, previousPath)
   try {
     await withService(async (service) => {
@@ -400,7 +435,7 @@ test('a configured Pi adapter is gated by the negotiated initialize probe, hones
       const stockAcp = fixtureExecutable(binDir, 'pi-acp')
       await assert.rejects(
         service.startSession({ provider: 'pi', cwd: '/tmp/crate' }),
-        /Pi Coding Agent is not enabled for embedded chat: .*does not wire them to the Pi agent/,
+        /Pi Coding Agent is not enabled for embedded chat: .*did not verify as an MCP-forwarding build/,
       )
       fs.rmSync(stockAcp)
 
@@ -586,6 +621,33 @@ test('starting a chat with a locally detected provider uses the detected entry p
   } finally {
     process.env.PATH = previousPath
     fs.rmSync(binDir, { recursive: true, force: true })
+  }
+})
+
+test('DeepSeek Harness starts and sends through the shared ACP client', async () => {
+  const binDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rockit-dsh-acp-'))
+  const logPath = path.join(binDir, 'acp.jsonl')
+  const dsh = fixtureExecutable(binDir, 'dsh', 'v1', logPath)
+  const previousPath = process.env.PATH
+  process.env.PATH = prependFixturePath(binDir, previousPath)
+  try {
+    await withService(async (service) => {
+      const crateCwd = process.cwd()
+      const session = await service.startSession({ provider: 'deepseek', cwd: crateCwd })
+      const adapter = service.sessions.get(session.id).adapter
+      assert.equal(adapter.launchConfig.command, dsh)
+      assert.deepEqual(adapter.launchConfig.args, ['--profile', 'acp'])
+      assert.equal((await service.listAcpProviders()).find(
+        (status) => status.provider === 'deepseek',
+      ).available, true)
+      await service.sendMessage({ sessionId: session.id, text: 'hello DSH' })
+      assert.equal(received(logPath, 'session/prompt').length, 1)
+      assert.equal(received(logPath, 'session/new')[0].params.cwd, crateCwd)
+      await service.closeSession(session.id)
+    })
+  } finally {
+    process.env.PATH = previousPath
+    fs.rmSync(binDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
   }
 })
 

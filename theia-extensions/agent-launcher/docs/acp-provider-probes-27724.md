@@ -1340,3 +1340,47 @@ include login tokens or API keys. Windows should include a path with spaces
 and a supported `.cmd` entry point such as OpenCode; ZCode's `ZCODE_BIN`
 must instead name a directly spawnable CLI, not a `.cmd` shim. macOS should
 record whether the package and provider are arm64 or x64.
+
+## DeepSeek embedded chat enablement · 2026-12-01
+
+DeepSeek Harness is available in RocKIT when its ACP entry point is
+installed. RocKIT detects `dsh` from PATH (including the npm global bin) or
+the Windows desktop app's bundled `resources/runtime/cli/bin/dsh.cmd`, and
+launches it with `--profile acp` through the shared ACP client. The existing
+`ROCKIT_ACP_DEEPSEEK_CHECKOUT` source-checkout option takes precedence; it
+runs `pnpm dsh --profile acp` from the checkout while the ACP session uses
+the crate directory. Install the desktop app, run
+`npm install -g @deepseek-ai/dsh`, or provide a built source checkout.
+Configure `DEEPSEEK_API_KEY` or the provider route in the DSH ACP profile.
+
+The earlier live probe of published 0.2.2-rc.5 established session setup,
+turns, cancellation, RO-Crate MCP, and process cleanup. Its streaming check
+still fails: DSH sends completed assistant messages over ACP, so text can
+appear only after a message finishes. RocKIT discloses this in the provider
+availability detail and renders the committed messages as received; it does
+not fabricate incremental output. The new Windows fixture test covers
+detected `dsh` launch, ACP session setup, prompt dispatch, and close through
+the shared client. On Windows with DeepSeek Harness desktop 0.2.2-rc.5,
+the actual bundled `dsh.cmd` was detected, negotiated ACP v1, created a
+session in a spaced temporary crate directory with empty MCP configuration,
+and completed `session/close` without signing in. A hosted authenticated
+turn and live RO-Crate MCP round trip remain unverified on this machine.
+
+## Windows Pi detection follow-up · 2026-12-01
+
+The MCP-forwarding Pi adapter built from the pinned `da62bb7` revision was
+installed as `pi-acp.cmd` on PATH alongside Pi 1.7.0. Its ACP v1 initialize
+advertised MCP forwarding, and a Pi ACP prompt completed against a configured
+GLM 5.3 provider. The running RocKIT backend had started before the
+`ROCKIT_ACP_PI_ADAPTER` user environment variable was added, so its menu
+still hid Pi: the previous availability rule accepted only an explicitly
+configured adapter, even when the PATH entry was the verified build.
+
+RocKIT now probes every detected Pi ACP entry point during availability
+refresh, regardless of whether it came from PATH or
+`ROCKIT_ACP_PI_ADAPTER`. An MCP-forwarding build becomes available only
+after the bounded initialize probe confirms its wire capability; the stock
+adapter remains unavailable. The launch rechecks the exact command before
+opening chat. Registry and service tests cover both the accepted PATH build
+and a rejected stock-shaped PATH build. The real Windows RO-Crate MCP tool
+round trip still needs an app-level check after the running backend reloads.
