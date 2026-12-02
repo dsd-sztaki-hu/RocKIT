@@ -12,6 +12,7 @@ const {
   liveDetectionContext,
   missingCompanionRuntimeDetail,
   parsePathEntries,
+  resolveBundledClaudeAcpEntrypoint,
 } = require('../lib/node/acp-provider-registry')
 const {
   NATIVE_AGENT_PROVIDER_IDS,
@@ -114,6 +115,41 @@ test('missing or uninstalled entry points are unavailable with an install hint',
   const claude = statuses.find((status) => status.provider === 'claude')
   assert.equal(claude.available, false)
   assert.match(claude.detail, /claude-agent-acp/)
+})
+
+test('bundled Claude ACP works without a global adapter or system Node', () => {
+  const entryPoint = '/app/app.asar.unpacked/node_modules/@agentclientprotocol/claude-agent-acp/dist/index.js'
+  const context = makeContext({
+    bundledClaudeAcpEntrypoint: entryPoint,
+    runtimeExecutable: '/app/rockit',
+    electronRuntime: true,
+    exists: (candidate) => candidate === entryPoint,
+  })
+  const launch = detectAcpProviderLaunch('claude', context)
+  assert.equal(launch.source, 'bundled')
+  assert.equal(launch.command, '/app/rockit')
+  assert.deepEqual(launch.args, [entryPoint])
+  assert.equal(launch.env.ELECTRON_RUN_AS_NODE, '1')
+  const status = detectAcpProviderStatuses(context).find((item) => item.provider === 'claude')
+  assert.equal(status.available, true)
+  assert.match(status.detail, /bundled entry point/)
+})
+
+test('packaged Claude ACP launches from app.asar.unpacked', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'rockit-claude-asar-'))
+  const relative = path.join('node_modules', '@agentclientprotocol', 'claude-agent-acp')
+  const packagePath = path.join(root, 'app.asar', relative, 'package.json')
+  const virtualEntry = path.join(root, 'app.asar', relative, 'dist', 'index.js')
+  const physicalEntry = path.join(root, 'app.asar.unpacked', relative, 'dist', 'index.js')
+  try {
+    fs.mkdirSync(path.dirname(virtualEntry), { recursive: true })
+    fs.mkdirSync(path.dirname(physicalEntry), { recursive: true })
+    fs.writeFileSync(virtualEntry, '')
+    fs.writeFileSync(physicalEntry, '')
+    assert.equal(resolveBundledClaudeAcpEntrypoint(packagePath), physicalEntry)
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true })
+  }
 })
 
 test('agent settings folders never make a provider available', () => {

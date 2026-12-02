@@ -16,10 +16,12 @@ setup, streaming, tool activity, turn completion, cancellation, permission
 requests, and teardown into the chat model. Provider differences are reduced
 to launch configuration: bundled Codex is configured in
 [`src/node/native-agent-service-impl.ts`](src/node/native-agent-service-impl.ts)
-and every other provider is discovered through the local registry in
+and the bundled Claude adapter plus other locally installed providers are discovered through
+the registry in
 [`src/node/acp-provider-registry.ts`](src/node/acp-provider-registry.ts)
 (only a detected, usable entry point makes a provider available; nothing is
-installed or fetched at launch time).
+installed or fetched at launch time). Claude's embedded chat uses the adapter
+shipped with RocKIT, while its terminal command still uses the user's Claude CLI.
 RocKIT supplies the RO-Crate MCP proxy to each ACP session, so embedded chat
 does not need to write the user's agent MCP configuration. The terminal
 launch still uses the user's installed agent CLIs and their user-level MCP
@@ -41,6 +43,15 @@ providers is recorded in
 yarn build
 yarn test
 ```
+
+## Packaging Claude chat
+
+The Electron build unpacks the Claude ACP adapter and its platform-specific
+Claude executable. On macOS, use `yarn workspace electron-app dist:mac:arm64`
+or `dist:mac:x64`; on Linux, use `yarn workspace electron-app dist:linux` on
+the target architecture. These commands check that the matching native Claude
+executable is present before packaging. Each user signs in to their own Claude
+account after installing RocKIT.
 
 ## Authorship
 

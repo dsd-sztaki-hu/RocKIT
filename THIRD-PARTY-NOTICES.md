@@ -81,7 +81,8 @@ runtime binaries, or executable helper files in RocKIT Electron builds.
 | `@vscode/ripgrep` | 1.17.1 | Search backend binary used by Theia/VS Code search features | MIT | `node_modules/@vscode/ripgrep/LICENSE` |
 | `node-pty` | 1.1.0-beta27 | Pseudoterminal support for integrated terminals and agent processes | MIT | `node_modules/node-pty/LICENSE`; bundled `winpty` files also carry `node_modules/node-pty/deps/winpty/LICENSE` |
 | `keytar` | 7.9.0 | Native bindings for operating-system credential storage | MIT | `node_modules/keytar/LICENSE.md` |
-| `@anthropic-ai/claude-agent-sdk` | resolved from `^0.2.111` | Optional Claude agent SDK integration used by RocKIT agent launcher | See package license | `node_modules/@anthropic-ai/claude-agent-sdk/LICENSE.md` and `README.md` |
+| `@agentclientprotocol/claude-agent-acp` | 0.114.0 | Bundled Claude ACP adapter for embedded chat | Apache-2.0 | `node_modules/@agentclientprotocol/claude-agent-acp/LICENSE` |
+| `@anthropic-ai/claude-agent-sdk` | version resolved by the Claude ACP adapter | Bundled Claude runtime used by the ACP adapter | See package license | `node_modules/@anthropic-ai/claude-agent-sdk/LICENSE.md` and `README.md` |
 | `@anthropic-ai/claude-agent-sdk-*` platform package | matching installed SDK version | Platform-specific Claude executable packaged with the SDK when installed for the target platform | See package license | `node_modules/@anthropic-ai/claude-agent-sdk-*/LICENSE.md` |
 | `@agentclientprotocol/codex-acp` | 2.12.1 | ACP adapter for RocKIT's embedded Codex chat | Apache-2.0 | `node_modules/@agentclientprotocol/codex-acp/LICENSE` |
 | `@openai/codex` and platform package | 0.172.0 | Codex runtime used by the ACP adapter | Apache-2.0 | `node_modules/@openai/codex/package.json` and platform package metadata |

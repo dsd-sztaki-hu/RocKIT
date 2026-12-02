@@ -205,6 +205,7 @@ async function main() {
     try {
       await ensureRuntimeFamily(family, target)
     } catch (err) {
+      if (family.name === '@anthropic-ai/claude-agent-sdk') throw err
       log(`warning: ${family.name}: ${err.message}`)
     }
   }

@@ -538,17 +538,13 @@ test('an unavailable configured Pi probe makes the refresh path re-verify and th
   }
 })
 
-test('claude launches through the shared ACP client once its adapter is detected', async () => {
-  const binDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rockit-claude-acp-'))
-  const claudeAcp = fixtureExecutable(binDir, 'claude-agent-acp')
-  const previousPath = process.env.PATH
-  process.env.PATH = prependFixturePath(binDir, previousPath)
-  try {
-    await withService(async (service) => {
+test('claude launches its bundled adapter through the shared ACP client', async () => {
+  await withService(async (service) => {
       const session = await service.startSession({ provider: 'claude', cwd: '/tmp/crate' })
       const adapter = service.sessions.get(session.id).adapter
-      assert.equal(adapter.launchConfig.command, claudeAcp)
-      assert.deepEqual(adapter.launchConfig.args, [])
+      assert.equal(adapter.launchConfig.command, process.execPath)
+      assert.match(adapter.launchConfig.args[0], /claude-agent-acp[\\/]dist[\\/]index\.js$/)
+      assert.equal(adapter.launchConfig.source, 'bundled')
       assert.match(adapter.launchConfig.loginInstructions, /claude login/)
 
       // SDK-era history: readable transcripts, never a provider session id.
@@ -602,11 +598,7 @@ test('claude launches through the shared ACP client once its adapter is detected
         true,
         'the transcript fallback is armed for the next prompt',
       )
-    })
-  } finally {
-    process.env.PATH = previousPath
-    fs.rmSync(binDir, { recursive: true, force: true })
-  }
+  })
 })
 
 test('starting a chat with a locally detected provider uses the detected entry point', async () => {

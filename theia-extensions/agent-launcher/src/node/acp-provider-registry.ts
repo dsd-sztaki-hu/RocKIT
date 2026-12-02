@@ -31,6 +31,11 @@ export interface AcpDetectionContext {
   platform: NodeJS.Platform
   env: Readonly<Record<string, string | undefined>>
   homeDir?: string
+  /** Claude ACP shipped with RocKIT, when its package is present. */
+  bundledClaudeAcpEntrypoint?: string
+  /** Node in development, Electron running as Node in packaged builds. */
+  runtimeExecutable?: string
+  electronRuntime?: boolean
   /** Returns true when the given absolute path exists (and is executable). */
   exists(absolutePath: string): boolean
   /**
@@ -576,7 +581,7 @@ export const ACP_PROVIDER_DESCRIPTORS: readonly AcpProviderDescriptor[] = [
   {
     id: 'claude',
     label: NATIVE_AGENT_PROVIDER_LABELS.claude,
-    // The installed ACP adapter, not the Claude CLI and not ~/.claude.
+    // Prefer RocKIT's bundled adapter; a local installation remains a fallback.
     // The current published release lives in the @agentclientprotocol
     // scope; the unscoped `claude-agent-acp` package stopped at 0.100.3.
     // That old release still answers the `session/cancel` notification
@@ -937,6 +942,19 @@ export function detectAcpProviderLaunch(
       ? { ...configured, env: { ...configured.env, ...companionEnv } }
       : configured
   }
+  if (provider === 'claude' && context.bundledClaudeAcpEntrypoint &&
+      context.runtimeExecutable) {
+    return {
+      provider,
+      command: context.runtimeExecutable,
+      args: [context.bundledClaudeAcpEntrypoint],
+      ...(context.electronRuntime ? { env: { ELECTRON_RUN_AS_NODE: '1' } } : {}),
+      label: 'Claude ACP adapter',
+      source: 'bundled',
+      loginInstructions: descriptor.loginInstructions,
+      installHint: descriptor.installHint,
+    }
+  }
   if (!descriptor.executables.length) {
     return undefined
   }
@@ -981,6 +999,9 @@ function entryPointInstalled(
   // configured adapter with a missing runtime companion is reported the
   // same way as a PATH-detected one.
   if (descriptor.resolveConfigured?.(context)) {
+    return true
+  }
+  if (descriptor.id === 'claude' && context.bundledClaudeAcpEntrypoint) {
     return true
   }
   if (!descriptor.executables.length) {
@@ -1085,14 +1106,14 @@ export function detectAcpProviderStatuses(
       label: descriptor.label,
       available: true,
       detail: [
-        `Detected ${launch.source === 'configured' ? 'configured ' : ''}entry point: ${
+        `Detected ${launch.source === 'bundled' ? 'bundled ' : launch.source === 'configured' ? 'configured ' : ''}entry point: ${
           launch.command
         }${launch.args.length ? ` ${launch.args.join(' ')}` : ''}`,
         // Providers with their own workspace-trust mechanism carry their
         // setup hint here: the crate stays untrusted until the user grants
         // it, and the hint says how.
         ...(descriptor.workspaceTrustHint ? [`Folder trust: ${descriptor.workspaceTrustHint}`] : []),
-        ...(descriptor.availabilityNote ? [descriptor.availabilityNote] : []),
+        ...(descriptor.availabilityNote && launch.source !== 'bundled' ? [descriptor.availabilityNote] : []),
       ].join(' '),
     }
   })
@@ -1104,6 +1125,9 @@ export function liveDetectionContext(): AcpDetectionContext {
     platform: process.platform,
     env: process.env,
     homeDir: os.homedir(),
+    bundledClaudeAcpEntrypoint: bundledClaudeAcpEntrypoint(),
+    runtimeExecutable: process.execPath,
+    electronRuntime: Boolean(process.versions.electron),
     exists: (absolutePath: string): boolean => {
       try {
         // An executable must be an actual file: a directory that happens to
@@ -1126,4 +1150,26 @@ export function liveDetectionContext(): AcpDetectionContext {
       }
     },
   }
+}
+
+/** Resolve the packaged script through Electron's ASAR-aware module loader. */
+function bundledClaudeAcpEntrypoint(): string | undefined {
+  try {
+    const packagePath = require.resolve('@agentclientprotocol/claude-agent-acp/package.json')
+    return resolveBundledClaudeAcpEntrypoint(packagePath)
+  } catch {
+    return undefined
+  }
+}
+
+export function resolveBundledClaudeAcpEntrypoint(packagePath: string): string | undefined {
+  const entryPoint = path.join(path.dirname(packagePath), 'dist', 'index.js')
+  const unpacked = entryPoint.replace(/([\\/])app\.asar([\\/])/, '$1app.asar.unpacked$2')
+  // Electron can stat files through app.asar, but Node's ESM resolver may
+  // fail to read dependencies there. Launch the physically unpacked script.
+  return fs.statSync(unpacked, { throwIfNoEntry: false })?.isFile()
+    ? unpacked
+    : fs.statSync(entryPoint, { throwIfNoEntry: false })?.isFile()
+      ? entryPoint
+      : undefined
 }
