@@ -142,6 +142,15 @@ describe('optimistic user messages', () => {
 })
 
 describe('native chat timeline', () => {
+  it('hides setup activity before the first prompt', () => {
+    const timeline = buildNativeAgentTimeline([
+      message({ id: 'startup', role: 'activity', text: 'Tool: Startup' }),
+      message({ id: 'user-1', role: 'user' }),
+      message({ id: 'tool-1', role: 'activity', text: 'Tool: read_crate' }),
+    ])
+    expect(timeline.map((item) => item.type)).to.deep.equal(['message', 'message'])
+    expect((timeline[1] as { message: NativeAgentMessage }).message.id).to.equal('tool-1')
+  })
   it('recognizes echoed ACP frames without hiding ordinary diagnostics', () => {
     expect(isAcpProtocolFrame(JSON.stringify({
       jsonrpc: '2.0', method: 'session/update', params: { update: { sessionUpdate: 'agent_message_chunk' } },

@@ -228,6 +228,7 @@ function notify(method, params) {
 
 const V1_MODES = new Set([
   'v1',
+  'v1-models',
   'v1-no-close',
   'v1-no-resume',
   'v1-no-sysprompt',
@@ -392,6 +393,7 @@ let daemonSpawned = false
 let erroredPrompt = false
 /** The session's permission-mode option state (mode modes). */
 let modeOptions = null
+let legacyModelId = 'sonnet'
 
 /**
  * Builds the ZCode-bridge-shaped mode state (both wire representations)
@@ -419,6 +421,28 @@ function zcodeModeStateFor(current) {
 }
 
 function sessionNewResult() {
+  if (mode === 'v1-models') {
+    return { sessionId, models: {
+      currentModelId: legacyModelId,
+      availableModels: [
+        { modelId: 'sonnet', name: 'Sonnet' },
+        { modelId: 'opus', name: 'Opus' },
+      ],
+    } }
+  }
+  if (mode === 'v2-models') {
+    modeOptions = [{
+      configId: 'language-model', category: 'model', type: 'select',
+      currentValue: 'sonnet',
+      options: [{ groupId: 'models', name: 'Models', options: [
+        { value: 'sonnet', name: 'Sonnet' }, { value: 'opus', name: 'Opus' },
+      ] }],
+    }, {
+      configId: 'effort', category: 'thought_level', type: 'select', currentValue: 'medium',
+      options: [{ value: 'medium', name: 'Medium' }, { value: 'high', name: 'High' }],
+    }]
+    return { sessionId, configOptions: modeOptions }
+  }
   if (ZCODE_MODE_SPEC) {
     // The published ZCode bridge sends BOTH representations in session/new
     // (its own TUI reads the configOptions; v1 editors read the modes
@@ -531,6 +555,15 @@ function sessionNewResult() {
 
 /** Mode state a `session/resume` response returns for the resume tests. */
 function sessionResumeResult() {
+  if (mode === 'v1-models') {
+    return { models: {
+      currentModelId: legacyModelId,
+      availableModels: [
+        { modelId: 'sonnet', name: 'Sonnet' },
+        { modelId: 'opus', name: 'Opus' },
+      ],
+    } }
+  }
   if (ZCODE_MODE_SPEC && ZCODE_MODE_SPEC.resumeInitial !== undefined) {
     // The resume variants report an unconfirmed mode (blank here) instead
     // of the session's original one, so the switch-or-refuse rule runs on
@@ -1037,6 +1070,15 @@ function handleMessage(message) {
       if (mode !== 'v2-auto-mode-ineffective') {
         option.currentValue = message.params.value
       }
+      if (mode === 'v2-models' && option.configId === 'language-model') {
+        const effort = modeOptions.find((entry) => entry.configId === 'effort')
+        if (effort) {
+          effort.options = message.params.value === 'opus'
+            ? [{ value: 'high', name: 'High' }, { value: 'max', name: 'Max' }]
+            : [{ value: 'medium', name: 'Medium' }, { value: 'high', name: 'High' }]
+          effort.currentValue = message.params.value === 'opus' ? 'high' : 'medium'
+        }
+      }
       notify('session/update', {
         sessionId,
         update: { sessionUpdate: 'config_option_update', configOptions: modeOptions },
@@ -1070,6 +1112,19 @@ function handleMessage(message) {
         replyError(message.id, -32601, 'Method not found')
         return
       }
+      reply(message.id, {})
+      return
+    }
+    case 'session/set_model': {
+      if (mode !== 'v1-models' || !['sonnet', 'opus'].includes(message.params?.modelId)) {
+        replyError(message.id, -32602, 'Unknown model')
+        return
+      }
+      legacyModelId = message.params.modelId
+      notify('session/update', {
+        sessionId,
+        update: { sessionUpdate: 'current_model_update', modelId: legacyModelId },
+      })
       reply(message.id, {})
       return
     }

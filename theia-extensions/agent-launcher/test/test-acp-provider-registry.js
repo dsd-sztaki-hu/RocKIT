@@ -30,7 +30,7 @@ function makeContext(overrides = {}) {
   )
 }
 
-test('the registry covers exactly the eight provider IDs', () => {
+test('the registry covers exactly the nine provider IDs', () => {
   assert.deepEqual(
     ACP_PROVIDER_DESCRIPTORS.map((descriptor) => descriptor.id),
     [...NATIVE_AGENT_PROVIDER_IDS],
@@ -71,6 +71,20 @@ test('candidate order prefers the documented entry point name', () => {
   assert.deepEqual(launch.args, ['--acp'])
 })
 
+test('Antigravity resolves its Windows CLI installation and ACP command', () => {
+  const localAppData = 'C:\\Users\\Test User\\AppData\\Local'
+  const agy = path.join(localAppData, 'agy', 'bin', 'agy.cmd')
+  const context = makeContext({
+    platform: 'win32',
+    env: { PATH: 'C:\\Windows\\System32', LOCALAPPDATA: localAppData },
+    exists: (candidate) => candidate === agy,
+  })
+  const launch = detectAcpProviderLaunch('antigravity', context)
+  assert.equal(launch.command, agy)
+  assert.deepEqual(launch.args, ['acp'])
+  assert.deepEqual(launch.autoApprovingModeValues, ['accept-edits', 'auto'])
+})
+
 test('windows shims and spaced installation paths resolve and quote correctly', () => {
   const spacedDir = 'C:\\Program Files\\My Agents'
   const context = makeContext({
@@ -92,7 +106,7 @@ test('windows shims and spaced installation paths resolve and quote correctly', 
 
 test('missing or uninstalled entry points are unavailable with an install hint', () => {
   const context = makeContext()
-  for (const provider of ['claude', 'opencode', 'gemini', 'qwen', 'zcode', 'pi']) {
+  for (const provider of ['claude', 'opencode', 'gemini', 'antigravity', 'qwen', 'zcode', 'pi']) {
     const launch = detectAcpProviderLaunch(provider, context)
     assert.equal(launch, undefined, `${provider} without an installation is not detected`)
   }

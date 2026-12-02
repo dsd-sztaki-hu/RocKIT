@@ -620,8 +620,27 @@ export const ACP_PROVIDER_DESCRIPTORS: readonly AcpProviderDescriptor[] = [
       'Run `gemini` in the crate directory once and choose "Trust folder" (Gemini CLI saves the decision in ~/.gemini/trustedFolders.json), or set GEMINI_CLI_TRUST_WORKSPACE=true in the environment RocKIT inherits, then reopen the chat.',
     extraBinDirs: npmGlobalBinDirs,
     loginInstructions:
-      'Sign in to Gemini CLI with `gemini` in a terminal and finish the OAuth flow, or set GEMINI_API_KEY.',
-    installHint: 'Install Gemini CLI: npm install -g @google/gemini-cli',
+      'For Gemini CLI, set GEMINI_API_KEY or use an enterprise account. Personal Google AI Free/Pro/Ultra accounts should use the Antigravity provider and sign in with `agy`.',
+    installHint: 'Install an ACP-capable Gemini CLI: npm install -g @google/gemini-cli. For personal Google AI subscriptions, install Antigravity CLI instead.',
+  },
+  {
+    id: 'antigravity',
+    label: NATIVE_AGENT_PROVIDER_LABELS.antigravity,
+    executables: ['agy'],
+    args: ['acp'],
+    extraBinDirs: (context) => [
+      ...(context.platform === 'win32' && context.env.LOCALAPPDATA
+        ? [path.join(context.env.LOCALAPPDATA, 'agy', 'bin')]
+        : []),
+      ...(context.platform === 'win32' ? [] : homeJoin(context.homeDir, '.local', 'bin')),
+      ...commonBinDirs(context),
+    ],
+    autoApprovingModeValues: ['accept-edits', 'auto'],
+    manualModeValues: ['default'],
+    safeModeValues: ['plan'],
+    loginInstructions:
+      'Run `agy` in a terminal and sign in with your Google account, or run `agy acp --login`. An API key can be supplied through GEMINI_API_KEY.',
+    installHint: 'Install Antigravity CLI from https://antigravity.google/docs/cli-getting-started, then run `agy` to sign in.',
   },
   {
     id: 'qwen',

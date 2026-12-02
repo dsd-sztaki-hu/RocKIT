@@ -47,6 +47,9 @@ export default new ContainerModule((bind) => {
         renameChatSession: (sessionId, title) => proxy.renameChatSession(sessionId, title),
         listPromptHistory: (input) => proxy.listPromptHistory(input),
         sendMessage: (input) => proxy.sendMessage(input),
+        loadModelOptions: (sessionId) => proxy.loadModelOptions(sessionId),
+        setModel: (sessionId, modelId) => proxy.setModel(sessionId, modelId),
+        setEffort: (sessionId, effortId) => proxy.setEffort(sessionId, effortId),
         respondToPermission: (sessionId, requestId, optionId) =>
           proxy.respondToPermission(sessionId, requestId, optionId),
         authenticate: (sessionId) => proxy.authenticate(sessionId),

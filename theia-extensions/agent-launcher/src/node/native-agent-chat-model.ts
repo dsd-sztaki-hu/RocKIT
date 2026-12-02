@@ -66,6 +66,9 @@ export interface Adapter {
    * browser-driven agent-side methods; credentials never pass RocKIT.
    */
   authenticate?(): Promise<void>
+  loadModelOptions?(): Promise<void>
+  setModel?(modelId: string): Promise<void>
+  setEffort?(effortId: string): Promise<void>
   /**
    * Synchronous teardown for backend shutdown: hard-kills the owned process
    * tree without waiting for protocol close. Optional because not every

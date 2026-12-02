@@ -129,7 +129,7 @@ export class NativeAgentServiceImpl implements NativeAgentServer {
 
   async listAcpProviders(): Promise<NativeAgentProviderStatus[]> {
     const statuses = await detectAcpProviderStatuses(this.detectionContext())
-    return this.applyPiLaunchProbe(statuses, false)
+    return this.applyGeminiLaunchProbe(await this.applyPiLaunchProbe(statuses, false), false)
   }
 
   async refreshAcpProviders(): Promise<NativeAgentProviderStatus[]> {
@@ -140,7 +140,42 @@ export class NativeAgentServiceImpl implements NativeAgentServer {
     // build that only fails at the first prompt is never reported
     // available in the first place.
     const statuses = await detectAcpProviderStatuses(this.detectionContext())
-    return this.applyPiLaunchProbe(statuses, true)
+    return this.applyGeminiLaunchProbe(await this.applyPiLaunchProbe(statuses, true), true)
+  }
+
+  protected geminiLaunchProbeCache:
+    | { command: string; args: readonly string[]; result: AcpLaunchProbeResult }
+    | undefined
+
+  /** An installed Gemini CLI may predate --acp; verify initialize before offering chat. */
+  protected async applyGeminiLaunchProbe(
+    statuses: NativeAgentProviderStatus[],
+    force: boolean,
+  ): Promise<NativeAgentProviderStatus[]> {
+    const launch = this.detectProviderLaunch('gemini')
+    if (!launch) {
+      return statuses
+    }
+    const cached = this.geminiLaunchProbeCache
+    const matches = !force && cached?.command === launch.command &&
+      cached.args.length === launch.args.length &&
+      cached.args.every((arg, index) => arg === launch.args[index])
+    const result = matches ? cached.result : await probeAcpLaunchMcpSupport(launch, {
+      timeoutMs: 30000,
+      requireMcpSupport: false,
+    })
+    this.geminiLaunchProbeCache = { command: launch.command, args: launch.args, result }
+    if (result.supported) {
+      return statuses
+    }
+    return statuses.map((status) => status.provider === 'gemini'
+      ? {
+          ...status,
+          available: false,
+          detail: `Gemini CLI was found but did not complete an ACP initialize handshake: ${result.reason}. ` +
+            'Install an ACP-capable Gemini CLI, or use Antigravity for personal Google AI accounts.',
+        }
+      : status)
   }
 
   /**
@@ -714,6 +749,38 @@ export class NativeAgentServiceImpl implements NativeAgentServer {
     return this.clone(record.session)
   }
 
+  async loadModelOptions(sessionId: string): Promise<NativeAgentSession> {
+    const record = this.requireSession(sessionId)
+    if (record.adapter?.loadModelOptions && record.session.status !== 'running') {
+      await record.adapter.loadModelOptions()
+    }
+    return this.clone(record.session)
+  }
+
+  async setModel(sessionId: string, modelId: string): Promise<NativeAgentSession> {
+    const record = this.requireSession(sessionId)
+    if (!record.adapter?.setModel || record.session.readOnly) {
+      throw new Error('Model selection is unavailable for this chat.')
+    }
+    if (record.session.status === 'running') {
+      throw new Error('Wait for the current response before changing models.')
+    }
+    await record.adapter.setModel(modelId)
+    return this.clone(record.session)
+  }
+
+  async setEffort(sessionId: string, effortId: string): Promise<NativeAgentSession> {
+    const record = this.requireSession(sessionId)
+    if (!record.adapter?.setEffort || record.session.readOnly) {
+      throw new Error('Reasoning level selection is unavailable for this chat.')
+    }
+    if (record.session.status === 'running') {
+      throw new Error('Wait for the current response before changing reasoning levels.')
+    }
+    await record.adapter.setEffort(effortId)
+    return this.clone(record.session)
+  }
+
   async respondToPermission(
     sessionId: string,
     requestId: string,
@@ -1075,6 +1142,18 @@ export class NativeAgentServiceImpl implements NativeAgentServer {
         throw new Error(
           `${descriptor.label} is not enabled for embedded chat: the detected entry point did not verify as an MCP-forwarding build (${result.reason}). ` +
             (descriptor.blocker ?? ''),
+        )
+      }
+    }
+    if (provider === 'gemini') {
+      const result = await probeAcpLaunchMcpSupport(launch, {
+        timeoutMs: 30000,
+        requireMcpSupport: false,
+      })
+      if (!result.supported) {
+        throw new Error(
+          `Gemini CLI did not complete an ACP initialize handshake: ${result.reason}. ` +
+            'Install an ACP-capable Gemini CLI, or use Antigravity for personal Google AI accounts.',
         )
       }
     }

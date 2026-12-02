@@ -168,12 +168,21 @@ export function buildNativeAgentTimeline(
 ): NativeAgentTimelineItem[] {
   const items: NativeAgentTimelineItem[] = []
   let activeAssistantTurn: Extract<NativeAgentTimelineItem, { type: 'assistant-turn' }> | undefined
+  let userTurnSeen = false
 
   for (const message of messages) {
+    if (message.role === 'user') userTurnSeen = true
     if (message.role === 'system') {
       if (message.notice) {
         items.push({ type: 'notice', message })
       }
+      continue
+    }
+    // ACP initialization can emit stderr, approval-mode changes and even a
+    // "Startup" tool event while loading model options. These are setup
+    // diagnostics, not a response to a user prompt; keep them out of the
+    // empty chat while preserving errors and the recorded transcript.
+    if (message.role === 'activity' && !userTurnSeen) {
       continue
     }
     if (message.role === 'assistant') {

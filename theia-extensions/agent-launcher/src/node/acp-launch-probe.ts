@@ -32,6 +32,8 @@ export interface AcpLaunchProbeOptions {
   readonly timeoutMs?: number
   /** Working directory for the probed process. Defaults to the OS temp dir. */
   readonly cwd?: string
+  /** Skip MCP advertisement validation when only ACP compatibility is being checked. */
+  readonly requireMcpSupport?: boolean
 }
 
 export type AcpLaunchProbeResult =
@@ -121,7 +123,7 @@ export async function probeAcpLaunchMcpSupport(
     // connect time: the probe result and the in-session check can never
     // disagree, and a v2 build that only mounts HTTP servers fails both
     // (the RO-Crate MCP proxy is a stdio server).
-    if (!advertisesSessionMcpSupport(initialized, wireVersion)) {
+    if (options.requireMcpSupport !== false && !advertisesSessionMcpSupport(initialized, wireVersion)) {
       return {
         supported: false,
         reason:

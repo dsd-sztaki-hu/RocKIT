@@ -7,6 +7,119 @@ const { AcpAgentAdapter } = require('../lib/node/acp-agent-adapter')
 
 const MOCK_AGENT = path.join(__dirname, 'fixtures', 'mock-acp-agent.js')
 
+test('model choices come from ACP and switching uses the reported config id', async () => {
+  await withTempLog(async (logPath, cwd) => {
+    const record = makeRecord(cwd)
+    const adapter = new AcpAgentAdapter(mockLaunch('v2-models', logPath), record, () => {})
+    try {
+      await adapter.loadModelOptions()
+      assert.deepEqual(record.session.model, {
+        configId: 'language-model', currentValue: 'sonnet',
+        options: [{ value: 'sonnet', name: 'Sonnet' }, { value: 'opus', name: 'Opus' }],
+      })
+      await adapter.setModel('opus')
+      assert.equal(record.session.model.currentValue, 'opus')
+      assert.deepEqual(record.session.effort.options.map((option) => option.name), ['High', 'Max'])
+      const request = received(logPath, 'session/set_config_option')[0]
+      assert.match(request.params.sessionId, /^mock-\d+-spaced$/)
+      assert.equal(request.params.configId, 'language-model')
+      assert.equal(request.params.value, 'opus')
+      assert.equal(request.params.type, 'id')
+      await adapter.setEffort('max')
+      assert.equal(record.session.effort.currentValue, 'max')
+      const effortRequest = received(logPath, 'session/set_config_option')[1]
+      assert.equal(effortRequest.params.configId, 'effort')
+      assert.equal(effortRequest.params.value, 'max')
+      await assert.rejects(adapter.setModel('unknown'), /no longer offered/)
+    } finally {
+      await shutdown(adapter, logPath)
+    }
+  })
+})
+
+test('a provider default with a named model resolves to that model in the picker', () => {
+  const record = makeRecord('/tmp/crate')
+  const adapter = new AcpAgentAdapter(mockLaunch('v2-models', '/tmp/unused'), record, () => {})
+  adapter.updateModelOptions([{
+    configId: 'model', category: 'model', currentValue: 'default',
+    options: [
+      { value: 'default', name: 'Default (recommended)', description: 'Opus' },
+      { value: 'opus', name: 'Opus 5.5' },
+      { value: 'sonnet', name: 'Sonnet 5.5' },
+    ],
+  }])
+  assert.equal(record.session.model.currentValue, 'opus')
+  assert.deepEqual(record.session.model.options.map((option) => option.name), ['Opus 5.5', 'Sonnet 5.5'])
+})
+
+test('a provider default effort shows its recommended concrete level', () => {
+  const record = makeRecord('/tmp/crate')
+  const adapter = new AcpAgentAdapter(mockLaunch('v2-models', '/tmp/unused'), record, () => {})
+  adapter.updateModelOptions([
+    {
+      id: 'model', category: 'model', currentValue: 'opus',
+      options: [{ value: 'opus', name: 'Opus 5.5', _meta: {
+        jetbrains: { air: { reasoningEfforts: { values: ['low', 'medium', 'high'], recommended: 'medium' } } },
+      } }],
+    },
+    {
+      id: 'effort', category: 'thought_level', currentValue: 'default',
+      options: [{ value: 'default', name: 'Default' }, { value: 'low', name: 'Low' },
+        { value: 'medium', name: 'Medium' }, { value: 'high', name: 'High' }],
+    },
+  ])
+  assert.equal(record.session.effort.currentValue, 'medium')
+  assert.deepEqual(record.session.effort.options.map((entry) => entry.name), ['Low', 'Medium', 'High'])
+})
+
+test('Claude default effort uses its supported medium recommendation when metadata is absent', () => {
+  const record = makeRecord('/tmp/crate')
+  record.session.provider = 'claude'
+  const adapter = new AcpAgentAdapter(mockLaunch('v2-models', '/tmp/unused'), record, () => {})
+  adapter.updateModelOptions([{
+    id: 'effort', category: 'thought_level', currentValue: 'default',
+    options: [{ value: 'default', name: 'Default' }, { value: 'low', name: 'Low' },
+      { value: 'medium', name: 'Medium' }, { value: 'high', name: 'High' }],
+  }])
+  assert.equal(record.session.effort.currentValue, 'medium')
+  assert.deepEqual(record.session.effort.options.map((entry) => entry.name), ['Low', 'Medium', 'High'])
+})
+
+test('xhigh reasoning is displayed as Extra High without changing its ACP value', () => {
+  const record = makeRecord('/tmp/crate')
+  const adapter = new AcpAgentAdapter(mockLaunch('v2-models', '/tmp/unused'), record, () => {})
+  adapter.updateModelOptions([{
+    id: 'effort', category: 'thought_level', currentValue: 'xhigh',
+    options: [{ value: 'high', name: 'High' }, { value: 'xhigh', name: 'Xhigh' }],
+  }])
+  assert.equal(record.session.effort.currentValue, 'xhigh')
+  assert.deepEqual(record.session.effort.options, [
+    { value: 'high', name: 'High' }, { value: 'xhigh', name: 'Extra High' },
+  ])
+})
+
+test('model choices from legacy ACP models use session/set_model', async () => {
+  await withTempLog(async (logPath, cwd) => {
+    const record = makeRecord(cwd)
+    const adapter = new AcpAgentAdapter(mockLaunch('v1-models', logPath), record, () => {})
+    try {
+      await adapter.loadModelOptions()
+      assert.deepEqual(record.session.model, {
+        configId: 'model', currentValue: 'sonnet',
+        options: [{ value: 'sonnet', name: 'Sonnet' }, { value: 'opus', name: 'Opus' }],
+        setModelMethod: 'session/set_model',
+      })
+      await adapter.setModel('opus')
+      assert.equal(record.session.model.currentValue, 'opus')
+      const request = received(logPath, 'session/set_model')[0]
+      assert.equal(request.params.modelId, 'opus')
+      assert.equal(received(logPath, 'session/set_config_option').length, 0)
+    } finally {
+      await shutdown(adapter, logPath)
+    }
+  })
+})
+
 function makeRecord(cwd, overrides = {}) {
   const session = {
     id: 'rockit-session',

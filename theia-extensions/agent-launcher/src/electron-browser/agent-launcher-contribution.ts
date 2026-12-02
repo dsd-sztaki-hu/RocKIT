@@ -225,6 +225,10 @@ const AGENT_SPECS: AgentSpec[] = [
     markerPaths: ['.gemini'],
   },
   {
+    id: 'antigravity',
+    executables: ['agy'],
+  },
+  {
     id: 'qwen',
     executables: ['qwen-code', 'qwen'],
     markerPaths: ['.qwen', '.gemini'],
@@ -502,7 +506,7 @@ export class AgentLauncherContribution implements MenuContribution, CommandContr
         },
       )
 
-      if (supportsNativeChat(spec.id)) {
+      if (supportsNativeChat(spec.id) && spec.id !== 'gemini') {
         const nativeAgentId = spec.id
         this.registerNativeChatCommand(commands, nativeAgentId)
       }
@@ -567,6 +571,11 @@ export class AgentLauncherContribution implements MenuContribution, CommandContr
 
   registerMenus(menus: MenuModelRegistry): void {
     for (const [index, spec] of AGENT_SPECS.entries()) {
+      // Google account chats use Antigravity ACP; Gemini CLI remains the
+      // terminal entry under the same user-facing Gemini menu.
+      if (spec.id === 'antigravity') {
+        continue
+      }
       const orderPrefix = `a${String(index).padStart(2, '0')}`
       if (supportsNativeChat(spec.id)) {
         const agentMenuPath = [
@@ -577,7 +586,7 @@ export class AgentLauncherContribution implements MenuContribution, CommandContr
           sortString: orderPrefix,
         })
         menus.registerMenuAction(agentMenuPath, {
-          commandId: agentChatCommandId(spec.id),
+          commandId: agentChatCommandId(spec.id === 'gemini' ? 'antigravity' : spec.id),
           label: nls.localize('rockit/agentLauncher/inRockit', 'In RocKIT'),
           order: 'a',
         })
@@ -622,7 +631,9 @@ export class AgentLauncherContribution implements MenuContribution, CommandContr
   }
 
   protected editWithAgentLabel(agentId: string): string {
-    const providerLabel = supportsNativeChat(agentId)
+    const providerLabel = agentId === 'gemini'
+      ? 'Gemini'
+      : supportsNativeChat(agentId)
       ? NATIVE_AGENT_PROVIDER_LABELS[agentId]
       : undefined
     return nls.localize(
@@ -1103,6 +1114,7 @@ export class AgentLauncherContribution implements MenuContribution, CommandContr
       kilo: { path: `${home}${s}.kilo${s}config.json`, kind: 'json' },
       roo: { path: `${home}${s}.roo${s}config.json`, kind: 'json' },
       gemini: { path: `${home}${s}.gemini${s}settings.json`, kind: 'json' },
+      antigravity: { path: `${home}${s}.gemini${s}config${s}mcp_config.json`, kind: 'json' },
       qwen: { path: `${home}${s}.qwen${s}settings.json`, kind: 'json' },
     }
     const cfg = configs[agentId]
@@ -1882,10 +1894,15 @@ export class AgentLauncherContribution implements MenuContribution, CommandContr
 
   protected async detectAvailableAgents(): Promise<void> {
     for (const spec of AGENT_SPECS) {
+      const additionalDirs = spec.id === 'opencode'
+        ? await this.getOpenCodeBinDirs()
+        : spec.id === 'antigravity'
+          ? await this.getAntigravityBinDirs()
+          : []
       let executable = await this.findExecutableInPath(
         spec.executables,
-        spec.id === 'opencode' ? await this.getOpenCodeBinDirs() : [],
-        spec.id === 'opencode' || (isWindows && spec.id === 'codex'),
+        additionalDirs,
+        spec.id === 'opencode' || spec.id === 'antigravity' || (isWindows && spec.id === 'codex'),
       )
       if (!executable && (await this.hasAgentMarker(spec))) {
         executable = spec.executables[0]
@@ -1968,6 +1985,17 @@ export class AgentLauncherContribution implements MenuContribution, CommandContr
           : joinPlatformPath(npmPrefix, 'bin')
         : undefined,
     ].filter((directory): directory is string => !!directory)
+  }
+
+  protected async getAntigravityBinDirs(): Promise<string[]> {
+    if (!isWindows) {
+      return this.getHomeDirs().map((home) => joinPlatformPath(home, '.local', 'bin'))
+    }
+    const localAppData = await this.getEnvironmentValue('LOCALAPPDATA')
+    return [
+      ...(localAppData ? [joinPlatformPath(localAppData, 'agy', 'bin')] : []),
+      ...this.getHomeDirs().map((home) => joinPlatformPath(home, 'AppData', 'Local', 'agy', 'bin')),
+    ]
   }
 
   protected async getEnvironmentValue(name: string): Promise<string | undefined> {

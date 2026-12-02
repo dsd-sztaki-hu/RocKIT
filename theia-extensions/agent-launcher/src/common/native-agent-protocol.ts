@@ -15,6 +15,7 @@ export type NativeAgentProvider =
   | 'claude'
   | 'opencode'
   | 'gemini'
+  | 'antigravity'
   | 'qwen'
   | 'deepseek'
   | 'zcode'
@@ -26,6 +27,7 @@ export const NATIVE_AGENT_PROVIDER_IDS: readonly NativeAgentProvider[] = [
   'claude',
   'opencode',
   'gemini',
+  'antigravity',
   'qwen',
   'deepseek',
   'zcode',
@@ -38,6 +40,7 @@ export const NATIVE_AGENT_PROVIDER_LABELS: Readonly<Record<NativeAgentProvider, 
   claude: 'Claude',
   opencode: 'OpenCode',
   gemini: 'Gemini CLI',
+  antigravity: 'Antigravity',
   qwen: 'Qwen Code',
   deepseek: 'DeepSeek Harness',
   zcode: 'ZCode',
@@ -140,6 +143,18 @@ export interface NativeAgentSession {
    * RocKIT never silently approves; the pending request is not persisted.
    */
   pendingPermission?: NativeAgentPermissionRequest
+  /** Model choices reported by this live ACP session; never persisted. */
+  model?: NativeAgentModelOption
+  /** Reasoning/effort choices reported by this live ACP session; never persisted. */
+  effort?: NativeAgentModelOption
+}
+
+export interface NativeAgentModelOption {
+  configId: string
+  currentValue: string
+  options: Array<{ value: string; name: string }>
+  /** Older ACP agents expose models separately from configOptions. */
+  setModelMethod?: 'session/set_model'
 }
 
 export interface NativeAgentPermissionOption {
@@ -259,6 +274,9 @@ export interface NativeAgentServer {
   renameChatSession(sessionId: string, title: string): Promise<NativeChatSessionIndex | undefined>
   listPromptHistory(input: { cwd: string; provider: NativeAgentProvider; query?: string; limit?: number }): Promise<NativePromptHistoryEntry[]>
   sendMessage(input: SendNativeAgentMessageInput): Promise<NativeAgentSession>
+  loadModelOptions(sessionId: string): Promise<NativeAgentSession>
+  setModel(sessionId: string, modelId: string): Promise<NativeAgentSession>
+  setEffort(sessionId: string, effortId: string): Promise<NativeAgentSession>
   /**
    * Answers the session's pending permission request. The requestId is the
    * RocKIT-generated token of the card the user clicked and the sessionId
@@ -294,6 +312,9 @@ export interface NativeAgentService {
   renameChatSession(sessionId: string, title: string): Promise<NativeChatSessionIndex | undefined>
   listPromptHistory(input: { cwd: string; provider: NativeAgentProvider; query?: string; limit?: number }): Promise<NativePromptHistoryEntry[]>
   sendMessage(input: SendNativeAgentMessageInput): Promise<NativeAgentSession>
+  loadModelOptions(sessionId: string): Promise<NativeAgentSession>
+  setModel(sessionId: string, modelId: string): Promise<NativeAgentSession>
+  setEffort(sessionId: string, effortId: string): Promise<NativeAgentSession>
   respondToPermission(
     sessionId: string,
     requestId: string,

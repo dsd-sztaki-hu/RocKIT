@@ -15,6 +15,10 @@ and is used to identify the DeepSeek Harness integration. Its
 [usage guidelines](https://github.com/deepseek-ai/awesome-deepseek-integration/blob/main/docs/_logo%20svg/guidelines.md)
 apply.
 
+The Antigravity icon in the same stylesheet comes from Google's
+[official Antigravity press assets](https://antigravity.google/press) (Icon - One Color)
+and is used to identify the Antigravity integration. The mark remains Google's.
+
 ## README Platform Icons
 
 The Windows, Apple, and Linux platform icons in `readme-assets/icon-windows.svg`,

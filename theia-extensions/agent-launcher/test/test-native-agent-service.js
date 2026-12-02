@@ -69,6 +69,9 @@ async function waitFor(predicate, label, timeoutMs = 5000) {
 async function withService(run) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rockit-agent-service-test-'))
   const service = new NativeAgentServiceImpl()
+  // Service tests use synthetic provider installs; exercise Gemini's real
+  // handshake probe separately instead of spawning the host's CLI on every scan.
+  service.applyGeminiLaunchProbe = async (statuses) => statuses
   service.historyRoot = dir
   service.sessionsRoot = path.join(dir, 'sessions')
   service.promptHistoryPath = path.join(dir, 'prompt-history.json')
@@ -287,17 +290,31 @@ test('shutdown falls back to graceful dispose without the hard path', async () =
   })
 })
 
-test('provider statuses cover all eight IDs; Codex is bundled', async () => {
+test('provider statuses cover all nine IDs; Codex is bundled', async () => {
   await withService(async (service) => {
+    service.detectionContext = () => ({ platform: 'linux', env: { PATH: '/none' }, exists: () => false })
     const statuses = await service.listAcpProviders()
-    assert.equal(statuses.length, 8)
+    assert.equal(statuses.length, 9)
     assert.deepEqual(
       statuses.map((status) => status.provider),
-      ['codex', 'claude', 'opencode', 'gemini', 'qwen', 'deepseek', 'zcode', 'pi'],
+      ['codex', 'claude', 'opencode', 'gemini', 'antigravity', 'qwen', 'deepseek', 'zcode', 'pi'],
     )
     assert.equal(statuses.find((status) => status.provider === 'codex').available, true)
     const refreshed = await service.refreshAcpProviders()
-    assert.equal(refreshed.length, 8)
+    assert.equal(refreshed.length, 9)
+  })
+})
+
+test('reasoning level changes route to the live ACP adapter', async () => {
+  await withService(async (service) => {
+    const session = await service.startSession({ provider: 'codex', cwd: '/tmp/crate' })
+    let selected
+    service.sessions.get(session.id).adapter = {
+      ...fakeAdapter(),
+      async setEffort(value) { selected = value },
+    }
+    await service.setEffort(session.id, 'high')
+    assert.equal(selected, 'high')
   })
 })
 
@@ -309,6 +326,7 @@ test('starting a chat with an undetected provider fails with its install hint', 
     )
     // Claude embedded chat now requires the installed ACP adapter, not the
     // Claude CLI or a ~/.claude settings folder.
+    service.detectProviderLaunch = () => undefined
     await assert.rejects(
       service.startSession({ provider: 'claude', cwd: '/tmp/crate' }),
       /Claude is not available for embedded chat\..*claude-agent-acp/,
@@ -800,7 +818,8 @@ test('a stored chat stays readable when its provider entry point is gone', async
       JSON.stringify([stored]),
     )
 
-    // No claude-agent-acp on PATH: the chat still opens, read-only.
+    // Force a missing adapter even when the developer has installed Claude globally.
+    service.detectProviderLaunch = () => undefined
     const previousPath = process.env.PATH
     process.env.PATH = '/usr/bin'
     let resumed
@@ -968,6 +987,7 @@ test('a read-only chat keeps its stored history entry real across reopens and gu
     const readStored = () =>
       JSON.parse(fs.readFileSync(path.join(service.sessionsRoot, `${stored.id}.json`), 'utf8'))
 
+    service.detectProviderLaunch = () => undefined
     const previousPath = process.env.PATH
     process.env.PATH = '/usr/bin'
     try {
@@ -2031,6 +2051,37 @@ test('the launch probe fails a v2 HTTP-only MCP build because the RO-Crate proxy
   } finally {
     fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
   }
+})
+
+test('Gemini compatibility probe accepts a v1 ACP handshake without an MCP advertisement', async () => {
+  const { probeAcpLaunchMcpSupport } = require('../lib/node/acp-launch-probe')
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rockit-gemini-probe-'))
+  try {
+    const result = await probeAcpLaunchMcpSupport({
+      command: process.execPath,
+      args: [MOCK_AGENT, 'v1-no-mcp', path.join(dir, 'log.jsonl')],
+      label: 'Gemini CLI',
+    }, { requireMcpSupport: false })
+    assert.deepEqual(result, { supported: true, wireVersion: 1 })
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+  }
+})
+
+test('a Gemini command without ACP is marked unavailable during detection', async () => {
+  const service = new NativeAgentServiceImpl()
+  service.detectProviderLaunch = () => ({
+    command: process.execPath,
+    args: ['--version'],
+    provider: 'gemini',
+    source: 'path',
+    label: 'Gemini CLI',
+  })
+  const statuses = await service.applyGeminiLaunchProbe([
+    { provider: 'gemini', label: 'Gemini CLI', available: true, detail: 'found' },
+  ], true)
+  assert.equal(statuses[0].available, false)
+  assert.match(statuses[0].detail, /did not complete an ACP initialize handshake/)
 })
 
 test('deleting a stored chat while its writer is still starting fails the start and frees the name', async () => {

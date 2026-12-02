@@ -349,6 +349,166 @@ export class AcpAgentAdapter implements Adapter {
     return this.wireVersion
   }
 
+  async loadModelOptions(): Promise<void> {
+    if (!this.closed && !this.turnActive) {
+      await this.ensureStarted()
+    }
+  }
+
+  async setModel(modelId: string): Promise<void> {
+    if (this.closed || this.turnActive || this.activeSend) {
+      throw new Error('Wait for the current response before changing models.')
+    }
+    await this.ensureStarted()
+    await this.runExclusive(async () => {
+      if (this.closed || this.turnActive || this.activeSend || !this.rpc || !this.sessionReady) {
+        throw new Error('Wait for the current response before changing models.')
+      }
+      const model = this.record.session.model
+      if (!model || !model.options.some((option) => option.value === modelId)) {
+        throw new Error('The selected model is no longer offered by this agent.')
+      }
+      if (model.setModelMethod === 'session/set_model') {
+        await this.rpc.request('session/set_model', {
+          sessionId: this.record.providerSessionId,
+          modelId,
+        }, { timeoutMs: AcpAgentAdapter.sessionSetupTimeoutMs })
+        this.record.session.model = { ...model, currentValue: modelId }
+        this.publish()
+        return
+      }
+      const response = (await this.rpc!.request(
+        'session/set_config_option',
+        {
+          sessionId: this.record.providerSessionId,
+          configId: model.configId,
+          value: modelId,
+          ...(this.wireVersion === 2 ? { type: 'id' } : {}),
+        },
+        { timeoutMs: AcpAgentAdapter.sessionSetupTimeoutMs },
+      )) as Record<string, any> | undefined
+      this.updateModelOptions(response?.configOptions)
+      if (this.record.session.model?.currentValue !== modelId) {
+        throw new Error('The agent did not confirm the requested model.')
+      }
+    })
+  }
+
+  async setEffort(effortId: string): Promise<void> {
+    if (this.closed || this.turnActive || this.activeSend) {
+      throw new Error('Wait for the current response before changing reasoning levels.')
+    }
+    await this.ensureStarted()
+    await this.runExclusive(async () => {
+      const effort = this.record.session.effort
+      if (!this.rpc || !this.sessionReady || !effort?.options.some((option) => option.value === effortId)) {
+        throw new Error('The selected reasoning level is no longer offered by this agent.')
+      }
+      const response = (await this.rpc.request('session/set_config_option', {
+        sessionId: this.record.providerSessionId,
+        configId: effort.configId,
+        value: effortId,
+        ...(this.wireVersion === 2 ? { type: 'id' } : {}),
+      }, { timeoutMs: AcpAgentAdapter.sessionSetupTimeoutMs })) as Record<string, any> | undefined
+      this.updateModelOptions(response?.configOptions)
+      if (this.record.session.effort?.currentValue !== effortId) {
+        throw new Error('The agent did not confirm the requested reasoning level.')
+      }
+    })
+  }
+
+  protected updateModelOptions(configOptions: unknown): void {
+    if (!Array.isArray(configOptions)) {
+      return
+    }
+    const option = configOptions.find((entry) =>
+      entry && (entry.category === 'model' || entry.configId === 'model' || entry.id === 'model'),
+    )
+    const effortOption = configOptions.find((entry) =>
+      entry && (entry.category === 'thought_level' || entry.category === 'reasoning' ||
+        entry.configId === 'effort' || entry.id === 'effort'),
+    )
+    const flatten = (entries: any[]): Array<{ value: string; name: string; description?: string }> =>
+      entries.flatMap((entry) => Array.isArray(entry?.options)
+        ? flatten(entry.options)
+        : typeof (entry?.value ?? entry?.id) === 'string'
+          ? [{ value: String(entry.value ?? entry.id), name: String(entry.name ?? entry.value ?? entry.id),
+            description: typeof entry.description === 'string' ? entry.description : undefined }]
+          : [])
+    let changed = false
+    if (option && Array.isArray(option.options)) {
+      const rawOptions = flatten(option.options)
+      const defaultOption = rawOptions.find((entry) => entry.value === 'default')
+      const hint = defaultOption?.description?.trim().toLowerCase()
+      const matching = hint ? rawOptions.filter((entry) => entry.value !== 'default' &&
+        (entry.value.toLowerCase() === hint || entry.name.toLowerCase() === hint ||
+          entry.name.toLowerCase().startsWith(`${hint} `))) : []
+      const resolvedDefault = matching.length === 1 ? matching[0] : undefined
+      const current = String(option.currentValue ?? option.current ?? '')
+      const options = (resolvedDefault ? rawOptions.filter((entry) => entry.value !== 'default') : rawOptions)
+        .map(({ value, name }) => ({ value, name }))
+      this.record.session.model = options.length ? {
+        configId: String(option.configId ?? option.id ?? 'model'),
+        currentValue: current === 'default' && resolvedDefault ? resolvedDefault.value : current,
+        options,
+      } : undefined
+      changed = true
+    }
+    if (effortOption && Array.isArray(effortOption.options)) {
+      const rawOptions = flatten(effortOption.options)
+      const currentModel = String(option?.currentValue ?? option?.current ?? '')
+      const modelEntry = Array.isArray(option?.options)
+        ? option.options.find((entry: any) => String(entry?.value ?? entry?.id) === currentModel)
+        : undefined
+      const recommended = effortOption?._meta?.jetbrains?.air?.recommendedValue ??
+        modelEntry?._meta?.jetbrains?.air?.reasoningEfforts?.recommended
+      const defaultEntry = rawOptions.find((entry) => entry.value === 'default')
+      const hint = defaultEntry?.description?.trim().toLowerCase()
+      // Claude ACP recommends medium when offered, otherwise the first supported level.
+      // Its older/default-mode response can omit that recommendation from metadata.
+      const concrete = rawOptions.find((entry) => entry.value !== 'default' &&
+        (entry.value === recommended || (hint && (entry.value.toLowerCase() === hint || entry.name.toLowerCase() === hint)))) ??
+        (this.record.session.provider === 'claude' && !recommended && !hint
+          ? rawOptions.find((entry) => entry.value === 'medium') ?? rawOptions.find((entry) => entry.value !== 'default')
+          : undefined)
+      const options = rawOptions
+        .filter((entry) => !concrete || entry.value !== 'default')
+        .map(({ value, name }) => ({ value, name: value === 'xhigh' ? 'Extra High' : name }))
+      this.record.session.effort = options.length ? {
+        configId: String(effortOption.configId ?? effortOption.id ?? 'effort'),
+        currentValue: String(effortOption.currentValue ?? effortOption.current ?? '') === 'default' && concrete
+          ? concrete.value
+          : String(effortOption.currentValue ?? effortOption.current ?? ''),
+        options,
+      } : undefined
+      changed = true
+    }
+    if (changed) this.publish()
+  }
+
+  protected updateSessionModel(state: Record<string, any> | undefined): void {
+    if (!state) return
+    const configOptions = state.configOptions
+    if (Array.isArray(configOptions) && configOptions.some((entry) =>
+      entry && (entry.category === 'model' || entry.configId === 'model' || entry.id === 'model'))) {
+      this.updateModelOptions(configOptions)
+      return
+    }
+    const models = state.models
+    if (!models || !Array.isArray(models.availableModels)) return
+    const options = models.availableModels.flatMap((entry: any) =>
+      typeof entry?.modelId === 'string'
+        ? [{ value: entry.modelId, name: String(entry.name ?? entry.modelId) }]
+        : [])
+    this.record.session.model = options.length ? {
+      configId: 'model',
+      currentValue: String(models.currentModelId ?? ''),
+      options,
+      setModelMethod: 'session/set_model',
+    } : undefined
+    this.publish()
+  }
+
   async send(text: string, onDispatched?: () => void): Promise<void> {
     if (this.turnActive) {
       // Backstop for the cancel-during-startup race: the service gate can
@@ -1169,6 +1329,7 @@ export class AcpAgentAdapter implements Adapter {
         // permission-mode state, so the check runs on whatever the peer
         // reports instead of silently trusting the stored session.
         await this.applyManualApprovalMode(resumed ?? {})
+        this.updateSessionModel(resumed)
         this.publish()
         return
       } catch (error) {
@@ -1200,6 +1361,7 @@ export class AcpAgentAdapter implements Adapter {
     }
     this.record.providerSessionId = started.sessionId
     await this.applyManualApprovalMode(started)
+    this.updateSessionModel(started as Record<string, any>)
     this.publish()
   }
 
@@ -1609,6 +1771,18 @@ export class AcpAgentAdapter implements Adapter {
     }
     const update = params.update ?? {}
     const kind = update.sessionUpdate
+    if (kind === 'config_option_update') {
+      this.updateModelOptions(update.configOptions)
+      return
+    }
+    if (kind === 'current_model_update' && typeof update.modelId === 'string') {
+      const model = this.record.session.model
+      if (model?.setModelMethod === 'session/set_model') {
+        this.record.session.model = { ...model, currentValue: update.modelId }
+        this.publish()
+      }
+      return
+    }
     if (kind === 'agent_message_chunk' || kind === 'agent_message') {
       const messageId = this.messageKey(update)
       if (!messageId) return
@@ -1855,6 +2029,9 @@ export class AcpAgentAdapter implements Adapter {
     const rpc = this.rpc
     this.rpc = undefined
     this.sessionReady = false
+    this.record.session.model = undefined
+    this.record.session.effort = undefined
+    this.publish()
     rpc?.dispose()
   }
 

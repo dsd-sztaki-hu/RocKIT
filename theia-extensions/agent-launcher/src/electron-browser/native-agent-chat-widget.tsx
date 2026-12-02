@@ -94,6 +94,9 @@ type NativeAgentChatViewProps = {
   onCancel: () => void
   onRespondToPermission: (sessionId: string, requestId: string, optionId?: string) => void
   onSignIn: (sessionId: string) => Promise<void>
+  onSetModel: (sessionId: string, modelId: string) => Promise<void>
+  onSetEffort: (sessionId: string, effortId: string) => Promise<void>
+  modelOptionsLoading: boolean
   onSend: (text: string) => Promise<void>
   onError: (error: unknown) => void
   promptHistory: string[]
@@ -103,6 +106,131 @@ type NativeAgentChatViewState = {
   draft: string
   sending: boolean
   signingIn: boolean
+  changingModel: boolean
+  changingEffort: boolean
+}
+
+type AgentModelSettingsPickerProps = {
+  model: NativeAgentSession['model']
+  effort: NativeAgentSession['effort']
+  loading: boolean
+  disabled: boolean
+  changingModel: boolean
+  changingEffort: boolean
+  onModelChange: (value: string) => void
+  onEffortChange: (value: string) => void
+}
+
+class AgentModelSettingsPicker extends React.Component<AgentModelSettingsPickerProps, { open: boolean }> {
+  override state = { open: false }
+  protected root: HTMLDivElement | null = null
+  protected trigger: HTMLButtonElement | null = null
+
+  override componentDidMount(): void {
+    document.addEventListener('pointerdown', this.handleOutsidePointer)
+  }
+
+  override componentWillUnmount(): void {
+    document.removeEventListener('pointerdown', this.handleOutsidePointer)
+  }
+
+  protected readonly handleOutsidePointer = (event: PointerEvent): void => {
+    if (this.state.open && !this.root?.contains(event.target as Node)) {
+      this.setState({ open: false })
+    }
+  }
+
+  override componentDidUpdate(): void {
+    if (this.props.disabled && this.state.open) this.setState({ open: false })
+  }
+
+  protected readonly handleKeyDown = (event: React.KeyboardEvent<HTMLDivElement>): void => {
+    if (event.key === 'Escape' && this.state.open) {
+      event.preventDefault()
+      this.setState({ open: false }, () => this.trigger?.focus())
+    } else if (event.key === 'ArrowDown' && !this.state.open && !this.props.disabled) {
+      event.preventDefault()
+      this.setState({ open: true })
+    }
+  }
+
+  override render(): React.ReactNode {
+    const { model, effort, loading, disabled, changingModel, changingEffort, onModelChange, onEffortChange } = this.props
+    const modelName = model?.options.find((entry) => entry.value === model.currentValue)?.name ?? model?.currentValue
+    const effortName = effort?.options.find((entry) => entry.value === effort.currentValue)?.name ?? effort?.currentValue
+    const label = [modelName, effortName].filter(Boolean).join(' · ') ||
+      (loading ? nls.localize('rockit/agentChat/loadingModels', 'Loading models…') : '')
+    return (
+      <div
+        ref={(element) => { this.root = element }}
+        className="native-agent-settings-picker"
+        onKeyDown={this.handleKeyDown}
+        onBlur={(event) => {
+          if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+            this.setState({ open: false })
+          }
+        }}
+      >
+        <button
+          ref={(element) => { this.trigger = element }}
+          type="button"
+          className="native-agent-settings-trigger"
+          aria-label={nls.localize('rockit/agentChat/modelAndReasoning', 'Model and reasoning level') + ': ' + label}
+          aria-haspopup="dialog"
+          aria-expanded={this.state.open}
+          title={label}
+          disabled={disabled}
+          onClick={() => this.state.open
+            ? this.setState({ open: false })
+            : this.setState({ open: true })}
+        >
+          <span className="native-agent-settings-name">{label}</span>
+        </button>
+        {this.state.open && !disabled ? (
+          <div className="native-agent-settings-menu" role="dialog" aria-label={nls.localize('rockit/agentChat/modelAndReasoning', 'Model and reasoning level')}>
+            {model ? (
+              <div className="native-agent-settings-column native-agent-settings-models">
+                <div className="native-agent-settings-heading">{nls.localize('rockit/agentChat/model', 'Model')}</div>
+                <div className="native-agent-settings-options">
+                  {model.options.map((entry) => (
+                    <button key={entry.value} type="button"
+                      className={`native-agent-settings-option${entry.value === model.currentValue ? ' selected' : ''}`}
+                      disabled={changingModel}
+                      onClick={() => {
+                        if (entry.value !== model.currentValue) onModelChange(entry.value)
+                        this.setState({ open: false }, () => this.trigger?.focus())
+                      }}>
+                      <span>{entry.name}</span>
+                      {entry.value === model.currentValue ? <span aria-hidden="true">✓</span> : undefined}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            ) : undefined}
+            {effort ? (
+              <div className="native-agent-settings-column native-agent-settings-efforts">
+                <div className="native-agent-settings-heading">{nls.localize('rockit/agentChat/reasoningLevel', 'Reasoning level')}</div>
+                <div className="native-agent-settings-options">
+                  {effort.options.map((entry) => (
+                    <button key={entry.value} type="button"
+                      className={`native-agent-settings-option${entry.value === effort.currentValue ? ' selected' : ''}`}
+                      disabled={changingEffort || changingModel}
+                      onClick={() => {
+                        if (entry.value !== effort.currentValue) onEffortChange(entry.value)
+                        this.setState({ open: false }, () => this.trigger?.focus())
+                      }}>
+                      <span>{entry.name}</span>
+                      {entry.value === effort.currentValue ? <span aria-hidden="true">✓</span> : undefined}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            ) : undefined}
+          </div>
+        ) : undefined}
+      </div>
+    )
+  }
 }
 
 type NativeChatHistoryPick = QuickPickItem & (
@@ -202,6 +330,8 @@ class NativeAgentChatView extends React.Component<
     draft: '',
     sending: false,
     signingIn: false,
+    changingModel: false,
+    changingEffort: false,
   }
 
   protected messagesElement: HTMLDivElement | undefined
@@ -350,25 +480,39 @@ class NativeAgentChatView extends React.Component<
             disabled={sending || this.props.session?.readOnly}
           />
           <div className="native-agent-chat-actions">
-            <button
-              type="button"
-              disabled={!session || session.status !== 'running'}
-              onClick={this.handleCancel}
-            >
-              {nls.localize('rockit/agentChat/stop', 'Stop')}
-            </button>
-            <button
-              type="submit"
-              disabled={
-                !draft.trim() ||
-                sending ||
-                session?.status === 'running' ||
-                session?.readOnly ||
-                this.state.signingIn
-              }
-            >
-              {nls.localize('rockit/agentChat/send', 'Send')}
-            </button>
+            {session?.model || session?.effort || this.props.modelOptionsLoading ? (
+              <AgentModelSettingsPicker
+                model={session?.model}
+                effort={session?.effort}
+                loading={this.props.modelOptionsLoading}
+                disabled={!session?.model && !session?.effort || session?.status === 'running' || !!session?.readOnly}
+                changingModel={this.state.changingModel}
+                changingEffort={this.state.changingEffort}
+                onModelChange={(value) => void this.handleModelChange(value)}
+                onEffortChange={(value) => void this.handleEffortChange(value)}
+              />
+            ) : undefined}
+            <div className="native-agent-send-actions">
+              <button
+                type="button"
+                disabled={!session || session.status !== 'running'}
+                onClick={this.handleCancel}
+              >
+                {nls.localize('rockit/agentChat/stop', 'Stop')}
+              </button>
+              <button
+                type="submit"
+                disabled={
+                  !draft.trim() ||
+                  sending ||
+                  session?.status === 'running' ||
+                  session?.readOnly ||
+                  this.state.signingIn
+                }
+              >
+                {nls.localize('rockit/agentChat/send', 'Send')}
+              </button>
+            </div>
           </div>
         </form>
       </div>
@@ -1389,6 +1533,32 @@ class NativeAgentChatView extends React.Component<
     this.props.onShowHistory()
   }
 
+  protected readonly handleModelChange = async (modelId: string): Promise<void> => {
+    const sessionId = this.props.session?.id
+    if (!sessionId) return
+    this.setState({ changingModel: true })
+    try {
+      await this.props.onSetModel(sessionId, modelId)
+    } catch (error) {
+      this.props.onError(error)
+    } finally {
+      this.setState({ changingModel: false })
+    }
+  }
+
+  protected readonly handleEffortChange = async (effortId: string): Promise<void> => {
+    const sessionId = this.props.session?.id
+    if (!sessionId) return
+    this.setState({ changingEffort: true })
+    try {
+      await this.props.onSetEffort(sessionId, effortId)
+    } catch (error) {
+      this.props.onError(error)
+    } finally {
+      this.setState({ changingEffort: false })
+    }
+  }
+
   protected async searchPromptHistory(): Promise<void> {
     const selected = await this.props.onSearchPromptHistory()
     if (selected !== undefined) {
@@ -1488,6 +1658,7 @@ export class NativeAgentChatWidget extends ReactWidget {
   protected readonly connectionSource: WebSocketConnectionSource
 
   protected session: NativeAgentSession | undefined
+  protected readonly modelOptionsLoadedFor = new Set<string>()
   protected provider: NativeAgentProvider = 'codex'
   protected cwd = ''
   protected mcpServer: NativeAgentMcpServer | undefined
@@ -1594,6 +1765,7 @@ export class NativeAgentChatWidget extends ReactWidget {
       return
     }
     this.session = session
+    void this.loadModelOptions(session.id)
     await this.refreshPromptHistory()
     this.updateTitle()
     this.update()
@@ -1656,6 +1828,10 @@ export class NativeAgentChatWidget extends ReactWidget {
         onCancel={this.handleCancel}
         onRespondToPermission={this.handleRespondToPermission}
         onSignIn={this.handleSignIn}
+        onSetModel={this.handleSetModel}
+        onSetEffort={this.handleSetEffort}
+        modelOptionsLoading={!!this.session && !this.session.readOnly && !this.session.model &&
+          !this.modelOptionsLoadedFor.has(this.session.id)}
         onSend={this.handleSend}
         onError={this.handleError}
         promptHistory={this.promptHistory}
@@ -1879,6 +2055,7 @@ export class NativeAgentChatWidget extends ReactWidget {
         return
       }
       this.session = next
+      void this.loadModelOptions(next.id)
     } catch (error) {
       // A fresh chat needs the provider's entry point installed (the
       // backend's installed-only gate): when it is not — for example after
@@ -1933,6 +2110,7 @@ export class NativeAgentChatWidget extends ReactWidget {
     // moving away from — every open owns exactly one live backend record.
     const previous = this.session
     this.session = next
+    void this.loadModelOptions(next.id)
     if (previous) {
       await this.closeLiveSession(previous.id)
     }
@@ -2489,8 +2667,46 @@ export class NativeAgentChatWidget extends ReactWidget {
     // gone.
     if (session && this.completionIsCurrent(sessionId)) {
       this.session = session
+      if (session.status === 'ready' && !session.model) {
+        void this.loadModelOptions(sessionId)
+      }
     }
     if (!this.isDisposed) {
+      this.update()
+    }
+  }
+
+  protected async loadModelOptions(sessionId: string): Promise<void> {
+    this.modelOptionsLoadedFor.delete(sessionId)
+    if (this.completionIsCurrent(sessionId)) this.update()
+    try {
+      const session = await this.nativeAgentService.loadModelOptions(sessionId)
+      if (this.completionIsCurrent(sessionId)) {
+        this.session = session
+      }
+    } catch (error) {
+      console.warn('Model options unavailable:', error)
+      if (this.completionIsCurrent(sessionId)) {
+        this.messageService.error(error instanceof Error ? error.message : String(error))
+      }
+    } finally {
+      this.modelOptionsLoadedFor.add(sessionId)
+      if (this.completionIsCurrent(sessionId)) this.update()
+    }
+  }
+
+  protected readonly handleSetModel = async (sessionId: string, modelId: string): Promise<void> => {
+    const session = await this.nativeAgentService.setModel(sessionId, modelId)
+    if (this.completionIsCurrent(sessionId)) {
+      this.session = session
+      this.update()
+    }
+  }
+
+  protected readonly handleSetEffort = async (sessionId: string, effortId: string): Promise<void> => {
+    const session = await this.nativeAgentService.setEffort(sessionId, effortId)
+    if (this.completionIsCurrent(sessionId)) {
+      this.session = session
       this.update()
     }
   }
