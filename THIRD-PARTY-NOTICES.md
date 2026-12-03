@@ -2,22 +2,28 @@
 
 ## Embedded agent provider icons
 
-The Gemini CLI, OpenCode, Qwen Code, and Pi Coding Agent icons embedded in
-`theia-extensions/agent-launcher/src/electron-browser/native-agent-chat.css`
-come from the [ACP agent registry](https://github.com/agentclientprotocol/registry)
-(`gemini`, `opencode`, `qwen-code`, and `pi-acp` respectively). The registry is
-licensed under Apache-2.0; its [license](https://github.com/agentclientprotocol/registry/blob/main/LICENSE)
-and the providers' marks remain subject to their respective owners' rights.
+The Pi Coding Agent icon in `theia-extensions/agent-launcher/src/electron-browser/icons/pi.svg`
+comes from the [Pi website](https://pi.dev/logo-auto.svg).
+The ZCode icon in `theia-extensions/agent-launcher/src/electron-browser/icons/zcode.png`
+comes from the [ZCode website](https://zcode.z.ai/en).
 
-The DeepSeek icon in the same stylesheet comes from DeepSeek's
+The DeepSeek icon embedded in `theia-extensions/agent-launcher/src/electron-browser/native-agent-chat.css` comes from DeepSeek's
 [official brand assets](https://github.com/deepseek-ai/awesome-deepseek-integration/blob/main/docs/_logo%20svg/ICON.svg)
 and is used to identify the DeepSeek Harness integration. Its
 [usage guidelines](https://github.com/deepseek-ai/awesome-deepseek-integration/blob/main/docs/_logo%20svg/guidelines.md)
 apply.
 
-The Antigravity icon in the same stylesheet comes from Google's
-[official Antigravity press assets](https://antigravity.google/press) (Icon - One Color)
+The Antigravity icon in `theia-extensions/agent-launcher/src/electron-browser/icons/antigravity.svg` comes from Google's
+[official Antigravity press assets](https://antigravity.google/press) (Icon - Full Color)
 and is used to identify the Antigravity integration. The mark remains Google's.
+
+The OpenCode icons in `theia-extensions/agent-launcher/src/electron-browser/icons/opencode-light.svg`
+and `opencode-dark.svg` come from [OpenCode's brand assets](https://opencode.ai/brand).
+The Qwen Code icon in `theia-extensions/agent-launcher/src/electron-browser/icons/qwen-code.svg`
+comes from the [Qwen Code project](https://github.com/QwenLM/qwen-code/blob/main/packages/desktop/bootstrap/qwen-code-logo.svg).
+The Gemini icon in `theia-extensions/agent-launcher/src/electron-browser/icons/gemini.svg`
+comes from the [Gemini web app](https://gemini.google.com/app) and its [Google hosted asset](https://www.gstatic.com/lamda/images/gemini_sparkle_aurora_33f86dc0c0257da337c63.svg).
+The Claude icon uses the color specified in [Claude's platform documentation](https://platform.claude.com/docs/en/manage-claude/oauth-apps/linked-billing/link-button).
 
 ## README Platform Icons
 

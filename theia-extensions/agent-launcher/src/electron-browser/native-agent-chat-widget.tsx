@@ -1871,7 +1871,7 @@ export class NativeAgentChatWidget extends ReactWidget {
       NATIVE_AGENT_PROVIDER_LABELS[this.provider],
     )
     this.title.label = label
-    this.title.caption = `${label} - ${this.cwd}`
+    this.title.caption = label
     this.title.iconClass = `native-agent-tab-icon provider-${this.provider}`
   }
 
