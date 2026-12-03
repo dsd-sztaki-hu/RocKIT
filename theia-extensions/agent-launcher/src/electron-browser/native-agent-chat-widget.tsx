@@ -85,6 +85,7 @@ type NativeAgentChatViewProps = {
   provider: NativeAgentProvider
   cwd: string
   session: NativeAgentSession | undefined
+  authError?: string
   startupMessage?: string
   startupError?: boolean
   optimisticMessages: OptimisticUserMessage[]
@@ -555,6 +556,12 @@ class NativeAgentChatView extends React.Component<
               {this.renderWorkingState(this.workingLabel(working))}
             </div>
           ) : undefined}
+          {this.props.authError ? (
+            <div className="native-agent-message role-error" role="alert">
+              <div className="native-agent-message-role">{this.localizeMessageRole('error')}</div>
+              <div className="native-agent-message-content">{this.props.authError}</div>
+            </div>
+          ) : undefined}
         </div>
         {this.renderPermissionCard(session?.pendingPermission, session?.id)}
         {this.renderSignInCard(session)}
@@ -667,8 +674,11 @@ class NativeAgentChatView extends React.Component<
   protected renderSignInCard(session: NativeAgentSession | undefined): React.ReactNode {
     if (
       !session ||
-      session.status !== 'error' ||
-      !looksLikeNativeAuthFailure(session.lastError) ||
+      session.status === 'running' ||
+      !(
+        (session.status === 'error' && looksLikeNativeAuthFailure(session.lastError)) ||
+        looksLikeNativeAuthFailure(this.props.authError)
+      ) ||
       session.pendingPermission
     ) {
       return undefined
@@ -1695,6 +1705,7 @@ export class NativeAgentChatWidget extends ReactWidget {
   protected readonly connectionSource: WebSocketConnectionSource
 
   protected session: NativeAgentSession | undefined
+  protected inlineAuthError: { sessionId: string; message: string } | undefined
   protected startupMessage: string | undefined
   protected startupError = false
   protected readonly modelOptionsLoadedFor = new Set<string>()
@@ -1870,6 +1881,8 @@ export class NativeAgentChatWidget extends ReactWidget {
         provider={this.provider}
         cwd={this.cwd}
         session={this.session}
+        authError={this.inlineAuthError && this.inlineAuthError.sessionId === this.session?.id
+          ? this.inlineAuthError.message : undefined}
         startupMessage={this.startupMessage}
         startupError={this.startupError}
         optimisticMessages={this.optimisticMessages}
@@ -2711,6 +2724,7 @@ export class NativeAgentChatWidget extends ReactWidget {
     // gone.
     if (session && this.completionIsCurrent(sessionId)) {
       this.session = session
+      this.inlineAuthError = undefined
       if (session.status === 'ready' && !session.model) {
         void this.loadModelOptions(sessionId)
       }
@@ -2731,7 +2745,7 @@ export class NativeAgentChatWidget extends ReactWidget {
     } catch (error) {
       console.warn('Model options unavailable:', error)
       if (this.completionIsCurrent(sessionId)) {
-        this.messageService.error(error instanceof Error ? error.message : String(error))
+        this.handleError(error)
       }
     } finally {
       this.modelOptionsLoadedFor.add(sessionId)
@@ -2798,6 +2812,9 @@ export class NativeAgentChatWidget extends ReactWidget {
         // reached that chat through the session event stream, and the
         // currently open chat must not be replaced by the stale snapshot.
         this.session = session
+        if (session.status === 'ready' && !session.lastError) {
+          this.inlineAuthError = undefined
+        }
         this.optimisticMessages = unmatchedOptimisticUserMessages(
           session,
           this.optimisticMessages,
@@ -2831,10 +2848,14 @@ export class NativeAgentChatWidget extends ReactWidget {
   }
 
   protected readonly handleError = (error: unknown): void => {
-    this.messageService.error(
-      localizeNativeAgentServiceMessage(
-        error instanceof Error ? error.message : String(error),
-      ),
+    const message = localizeNativeAgentServiceMessage(
+      error instanceof Error ? error.message : String(error),
     )
+    if (this.session && looksLikeNativeAuthFailure(message)) {
+      this.inlineAuthError = { sessionId: this.session.id, message }
+      this.update()
+      return
+    }
+    this.messageService.error(message)
   }
 }

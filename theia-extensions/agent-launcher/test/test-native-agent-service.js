@@ -263,6 +263,27 @@ test('authenticate runs the adapter sign-in and reports failures in the chat', a
   })
 })
 
+test('model loading shows an authentication failure before a prompt and enables sign-in', async () => {
+  await withService(async (service) => {
+    const session = await service.startSession({ provider: 'codex', cwd: '/tmp/crate' })
+    const adapter = fakeAdapter()
+    adapter.loadModelOptions = async () => {
+      throw new Error('Authentication required. Sign in to continue.')
+    }
+    service.sessions.get(session.id).adapter = adapter
+
+    const failed = await service.loadModelOptions(session.id)
+    assert.equal(failed.status, 'error')
+    assert.match(failed.lastError, /Authentication required/)
+    assert.equal(failed.messages.filter((message) => message.role === 'error').length, 1)
+
+    const signedIn = await service.authenticate(session.id)
+    assert.equal(adapter.authenticated, 1)
+    assert.equal(signedIn.status, 'ready')
+    assert.equal(signedIn.lastError, undefined)
+  })
+})
+
 test('shutdown teardown prefers the synchronous hard kill', async () => {
   await withService(async (service) => {
     const session = await service.startSession({ provider: 'codex', cwd: '/tmp/crate' })

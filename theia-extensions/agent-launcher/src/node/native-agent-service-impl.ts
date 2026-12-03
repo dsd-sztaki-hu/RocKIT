@@ -23,6 +23,7 @@ import {
   SendNativeAgentMessageInput,
   StartNativeAgentSessionInput,
   isNativeAgentProvider,
+  looksLikeNativeAuthFailure,
 } from '../common/native-agent-protocol'
 import {
   Adapter,
@@ -752,7 +753,27 @@ export class NativeAgentServiceImpl implements NativeAgentServer {
   async loadModelOptions(sessionId: string): Promise<NativeAgentSession> {
     const record = this.requireSession(sessionId)
     if (record.adapter?.loadModelOptions && record.session.status !== 'running') {
-      await record.adapter.loadModelOptions()
+      try {
+        await record.adapter.loadModelOptions()
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error)
+        if (!looksLikeNativeAuthFailure(message)) {
+          throw error
+        }
+        // Model loading starts the ACP connection before the first prompt.
+        // Surface an authentication failure in the chat immediately, using
+        // the same session state and Sign in action as a failed send.
+        const live = this.sessions.get(sessionId)
+        if (live === record && live.session.status !== 'running') {
+          const alreadyRecorded = (error as { alreadyRecorded?: boolean } | undefined)?.alreadyRecorded === true
+          if (!alreadyRecorded && record.session.lastError !== message) {
+            appendMessage(record.session, 'error', message)
+          }
+          record.session.lastError = message
+          record.session.status = 'error'
+          this.publish(record)
+        }
+      }
     }
     return this.clone(record.session)
   }
