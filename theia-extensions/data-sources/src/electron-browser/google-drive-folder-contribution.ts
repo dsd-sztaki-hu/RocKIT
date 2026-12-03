@@ -15,12 +15,15 @@ import {
   MenuModelRegistry,
   MessageService,
   nls,
+  QuickInputService,
+  QuickPickItem,
 } from '@theia/core/lib/common'
 import URI from '@theia/core/lib/common/uri'
 import { Disposable } from '@theia/core/lib/common/disposable'
 import { inject, injectable } from '@theia/core/shared/inversify'
 import { FileService } from '@theia/filesystem/lib/browser/file-service'
 import { FileDialogService } from '@theia/filesystem/lib/browser/file-dialog'
+import { FileStat } from '@theia/filesystem/lib/common/files'
 import { WorkspaceService } from '@theia/workspace/lib/browser'
 import { AddDataSourceMenu, AddLocalDataSourceCommand } from '../browser/data-sources-contribution'
 import { DataSourceService } from '../browser/data-source-service'
@@ -44,6 +47,9 @@ export interface ConnectGoogleDriveFolderOptions {
 interface DriveFolderRecord {
   uri: string
   use: FolderUse
+}
+interface MountedFolderPick extends QuickPickItem {
+  folder: FileStat
 }
 
 export const ConnectGoogleDriveFolderCommand: Command = {
@@ -77,6 +83,7 @@ export class GoogleDriveFolderContribution
   @inject(StorageService) protected readonly storageService: StorageService
   @inject(CommandService) protected readonly commandService: CommandService
   @inject(MessageService) protected readonly messageService: MessageService
+  @inject(QuickInputService) protected readonly quickInputService: QuickInputService
   @inject(OpenerService) protected readonly openerService: OpenerService
 
   protected records: DriveFolderRecord[] = []
@@ -149,8 +156,9 @@ export class GoogleDriveFolderContribution
       } catch (error) {
         console.warn('Could not detect Google Drive for desktop:', error)
       }
+      const mountedFolders = await this.mountedFolders()
 
-      if (status === 'absent') {
+      if (status === 'absent' && !mountedFolders.length) {
         await this.openInstallHelp()
         const retry = nls.localize('rockit/driveDesktop/tryAgain', 'Try again')
         const choose = nls.localize('rockit/driveDesktop/chooseFolder', 'Choose folder')
@@ -166,7 +174,7 @@ export class GoogleDriveFolderContribution
         if (choice !== choose) {
           return
         }
-      } else if (status === 'unknown') {
+      } else if (status === 'unknown' && !mountedFolders.length) {
         const choose = nls.localize('rockit/driveDesktop/chooseFolder', 'Choose folder')
         const getDrive = nls.localize('rockit/driveDesktop/getDrive', 'Get Drive for desktop')
         const choice = await this.messageService.info(
@@ -182,11 +190,11 @@ export class GoogleDriveFolderContribution
         if (choice !== choose) {
           return
         }
-      } else if (status === 'unsupported') {
+      } else if (status === 'unsupported' && !mountedFolders.length) {
         await this.messageService.info(
           nls.localize(
             'rockit/driveDesktop/linux',
-            'Google Drive for desktop is unavailable on Linux. Choose a local folder here, or use the hosted RocKIT browser app for online Drive access when available.',
+            'Google Drive for desktop is unavailable on Linux. Mount your Drive folder with your desktop environment or another sync tool, then choose that local folder. You can also use the RocKIT browser app for online Drive access.',
           ),
         )
       }
@@ -198,7 +206,7 @@ export class GoogleDriveFolderContribution
         const choice = await this.messageService.info(
           nls.localize(
             'rockit/driveDesktop/selectUse',
-            'Choose how to use the Google Drive folder on this computer. If it is not visible, launch Google Drive for desktop and sign in first.',
+            'Choose how to use the mounted Google Drive folder on this computer. If it is not visible, connect or mount your Drive first.',
           ), openWorkspace, addSource,
         )
         if (choice !== openWorkspace && choice !== addSource) {
@@ -206,20 +214,42 @@ export class GoogleDriveFolderContribution
         }
         use = choice === openWorkspace ? 'workspace' : 'data-source'
       }
+      const startingFolder = mountedFolders.length === 0
+        ? undefined
+        : mountedFolders.length === 1
+          ? mountedFolders[0]
+          : (await this.quickInputService.pick<MountedFolderPick>(
+            mountedFolders.map((folder) => ({
+              label: folder.resource.path.base,
+              description: folder.resource.path.toString(),
+              folder,
+            })),
+            { title: nls.localize('rockit/driveDesktop/chooseMount', 'Choose a mounted Google Drive folder') },
+          ))?.folder
+      if (mountedFolders.length > 1 && !startingFolder) return undefined
+
       const uri = await this.fileDialogService.showOpenDialog({
         title: nls.localize('rockit/driveDesktop/select', 'Select a Google Drive folder'),
         canSelectFolders: true,
         canSelectFiles: false,
         canSelectMany: false,
-      })
+      }, startingFolder)
       if (!uri) {
         const retry = nls.localize('rockit/driveDesktop/tryAgain', 'Try again')
-        const getDrive = nls.localize('rockit/driveDesktop/getDrive', 'Get Drive for desktop')
+        const getDrive = status === 'unsupported'
+          ? undefined
+          : nls.localize('rockit/driveDesktop/getDrive', 'Get Drive for desktop')
         const result = await this.messageService.info(
-          nls.localize(
-            'rockit/driveDesktop/notMounted',
-            'If your Drive folder is missing, launch Google Drive for desktop, sign in, and wait for it to appear. Then try again.',
-          ), retry, getDrive,
+          status === 'unsupported'
+            ? nls.localize(
+              'rockit/driveDesktop/notMountedLinux',
+              'Mount your Google Drive folder with your desktop environment or another sync tool, then try again.',
+            )
+            : nls.localize(
+              'rockit/driveDesktop/notMounted',
+              'If your Drive folder is missing, launch Google Drive for desktop, sign in, and wait for it to appear. Then try again.',
+            ),
+          ...(getDrive ? [retry, getDrive] : [retry]),
         )
         if (result === getDrive) {
           await this.openInstallHelp()
@@ -273,6 +303,26 @@ export class GoogleDriveFolderContribution
 
   protected async openInstallHelp(): Promise<void> {
     await open(this.openerService, new URI(INSTALL_HELP_URL), { openExternalApp: true })
+  }
+
+  protected async mountedFolders(): Promise<FileStat[]> {
+    let paths: string[]
+    try {
+      paths = await this.driveDesktop.findMountedFolders()
+    } catch (error) {
+      console.warn('Could not locate mounted Google Drive folders:', error)
+      return []
+    }
+    const folders: FileStat[] = []
+    for (const path of paths) {
+      try {
+        const folder = await this.fileService.resolve(URI.fromFilePath(path))
+        if (folder.isDirectory) folders.push(folder)
+      } catch {
+        // A mount can disappear between discovery and the picker opening.
+      }
+    }
+    return folders
   }
 
   protected async rememberFolder(uri: URI, use: FolderUse): Promise<void> {

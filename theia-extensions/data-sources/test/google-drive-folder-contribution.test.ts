@@ -54,6 +54,7 @@ describe('Electron Google Drive folder flow', () => {
     const contribution = new GoogleDriveFolderContribution() as any
     contribution.driveDesktop = {
       detectInstallation: jest.fn(async () => 'absent'),
+      findMountedFolders: jest.fn(async () => []),
     }
     contribution.messageService = {
       info: jest.fn()
@@ -86,6 +87,7 @@ describe('Electron Google Drive folder flow', () => {
     const contribution = new GoogleDriveFolderContribution() as any
     contribution.driveDesktop = {
       detectInstallation: jest.fn(async () => 'installed'),
+      findMountedFolders: jest.fn(async () => []),
     }
     contribution.messageService = {
       info: jest.fn()
@@ -108,7 +110,10 @@ describe('Electron Google Drive folder flow', () => {
   test('returns a selected folder for migration without opening it', async () => {
     const uri = new URI('file:///Users/example/My%20Drive/Dataset')
     const contribution = new GoogleDriveFolderContribution() as any
-    contribution.driveDesktop = { detectInstallation: jest.fn(async () => 'installed') }
+    contribution.driveDesktop = {
+      detectInstallation: jest.fn(async () => 'installed'),
+      findMountedFolders: jest.fn(async () => []),
+    }
     contribution.fileDialogService = { showOpenDialog: jest.fn(async () => uri) }
     contribution.fileService = { resolve: jest.fn(async () => ({ isDirectory: true })) }
     contribution.workspaceService = { open: jest.fn() }
@@ -118,5 +123,31 @@ describe('Electron Google Drive folder flow', () => {
       .resolves.toBe(uri)
     expect(contribution.workspaceService.open).not.toHaveBeenCalled()
     expect(contribution.storageService.setData).not.toHaveBeenCalled()
+  })
+
+  test('starts the folder picker inside a detected mounted Drive folder', async () => {
+    const mountedPath = '/Users/example/Library/CloudStorage/GoogleDrive-account/My Drive'
+    const mountedUri = URI.fromFilePath(mountedPath)
+    const datasetUri = URI.fromFilePath(`${mountedPath}/Dataset`)
+    const mountedStat = { resource: mountedUri, isDirectory: true }
+    const showOpenDialog = jest.fn(async () => datasetUri)
+    const contribution = new GoogleDriveFolderContribution() as any
+    contribution.driveDesktop = {
+      detectInstallation: jest.fn(async () => 'installed'),
+      findMountedFolders: jest.fn(async () => [mountedPath]),
+    }
+    contribution.fileService = {
+      resolve: jest.fn(async (uri: URI) => uri.isEqual(mountedUri)
+        ? mountedStat
+        : { resource: uri, isDirectory: true }),
+    }
+    contribution.fileDialogService = { showOpenDialog }
+
+    await expect(contribution.connect({ use: 'workspace', selectOnly: true }))
+      .resolves.toEqual(datasetUri)
+    expect(showOpenDialog).toHaveBeenCalledWith(
+      expect.objectContaining({ canSelectFolders: true }),
+      mountedStat,
+    )
   })
 })
