@@ -76,7 +76,7 @@
   "scripts": {
     "bundle": "yarn run stage:rocrate-mcp-standalone && yarn run rebuild && theia build --mode development",
     "fetch:darwin-native": "node ../scripts/fetch-darwin-native.js",
-    "stage:plugins:production": "node ../scripts/stage-local-vscode-plugins.js --production",
+    "stage:plugins:production": "node ../scripts/stage-local-vscode-plugins.js --production --target=electron && node ../scripts/stage-electron-package-plugins.js",
     "stage:rocrate-mcp-standalone": "yarn workspace @arpproject/rocrate-mcp-server build:standalone",
     "dist:mac:arm64": "yarn run stage:plugins:production && yarn run fetch:darwin-native arm64 && electron-builder --mac dmg --arm64",
     "dist:mac:x64": "yarn run stage:plugins:production && yarn run fetch:darwin-native x64 && electron-builder --mac dmg --x64",
@@ -120,7 +120,7 @@
         "to": "THIRD-PARTY-NOTICES.md"
       },
       {
-        "from": "../plugins",
+        "from": "../dist/electron-plugins",
         "to": "plugins",
         "filter": [
           "**/*"

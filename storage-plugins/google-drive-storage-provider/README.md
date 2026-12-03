@@ -1,8 +1,11 @@
 # RocKIT Google Drive storage provider
 
 This workspace-hosted VS Code extension is the Google Drive remote-storage
-provider for RocKIT. The built-in Drive implementation remains active until
-later Phase B steps move its behavior behind this plugin boundary.
+provider for the RocKIT browser app. Electron uses Google Drive for desktop
+folders through its ordinary local filesystem and excludes this provider.
+Consequently, the OAuth and online Drive commands described below are browser
+commands. The desktop app offers **Connect Google Drive folder…** and, for
+older `gdrive:` locations, **Migrate old Google Drive folder…** instead.
 
 The extension activates when RocKIT starts, when a `gdrive:` filesystem URI is
 used, or when a Drive command is invoked. Its stable provider metadata is:
@@ -12,9 +15,10 @@ used, or when a Drive command is invoked. Its stable provider metadata is:
 - filesystem scheme: `gdrive`; and
 - remote-storage protocol: `1.0`.
 
-It runs in the workspace extension host because the Electron-first provider
-will use Node APIs for the OAuth loopback callback and Google Drive transport.
-The package does not contain an OAuth client secret.
+It runs in the backend workspace extension host, where tokens and Drive API
+traffic remain server-side. The package does not contain an OAuth client
+secret. Production use requires an authenticated, isolated backend and plugin
+host for each user; see [PRODUCTION-OAUTH.md](PRODUCTION-OAUTH.md).
 
 ## Current lifecycle boundary
 
@@ -31,10 +35,13 @@ On activation the plugin:
 - reports connected, disconnected, expired, or recoverable error state through
   the provider protocol.
 
-The `connect` operation generates PKCE and state values, starts a temporary
-loopback callback server, opens Google authorization in the system browser,
-validates the callback, and exchanges the authorization code without a client
-secret. `disconnect` clears both secret tokens and connection metadata. The
+The browser `connect` operation generates PKCE and state values, starts a
+loopback-bound callback listener behind the RocKIT HTTPS proxy, opens the
+public start URL in the user's browser, checks a short lived session cookie
+and OAuth state, and exchanges the code with the server-only Web client secret.
+Tokens, account metadata, and change cursors are stored under keys scoped to
+the isolated user instance. `disconnect` clears its tokens and connection
+metadata. The
 `gdrive:` provider implements the VS Code filesystem surface plus stable
 identity, revision, expected-revision write, and incremental-change operations.
 Drive folder selection, account switching, disconnect, reconnect, and manual
@@ -50,26 +57,18 @@ background change timer, and aborts the lifecycle signal.
 ## OAuth build configuration
 
 OAuth uses PKCE and never packages a client secret. The build generates
-`src/google-drive-oauth-build.json` with the selected build, public-client
-source, and a diagnostic fingerprint. Runtime extension mode does not select
-or override the OAuth project.
+`src/google-drive-oauth-build.json` with a public **Web application** client
+ID, source, and diagnostic fingerprint. Browser development builds without
+`ROCKIT_GOOGLE_OAUTH_DEVELOPMENT_WEB_CLIENT_ID` are unconfigured for Drive.
+Production build metadata requires
+`ROCKIT_GOOGLE_OAUTH_PRODUCTION_WEB_CLIENT_ID`; production staging remains
+blocked until the per-user hosting boundary is decided and verified.
 
-The existing development credential still requires its Google-generated secret
-at the token endpoint. Put `ROCKIT_GOOGLE_OAUTH_CLIENT_SECRET` in the repository
-`.env` for local development. RocKIT reads it only at runtime; it is excluded
-from build metadata, staged plugin files, the public extension API, stored
-tokens, and VSIX packages.
-
-Development builds use the current test client by default and can override it
-with `ROCKIT_GOOGLE_OAUTH_DEVELOPMENT_CLIENT_ID`. Production builds require
-`ROCKIT_GOOGLE_OAUTH_PRODUCTION_CLIENT_ID`; the build fails if it is missing or
-malformed. `ROCKIT_BUILD_MODE` is the repository-wide build selector, while
-`ROCKIT_GOOGLE_OAUTH_BUILD` can override it for provider packaging diagnostics.
-
-Use `yarn build:electron:production` for a production Electron build and
-`yarn package:bundled-plugins:production` for production VSIX files. See
-[PRODUCTION-OAUTH.md](PRODUCTION-OAUTH.md) for Cloud Console publication,
-verification, build inspection, and release-record steps.
+At runtime the backend reads the Web client secret, exact HTTPS redirect URI,
+local callback port, and isolated instance ID from environment variables. None
+is copied into build metadata, the public extension API, stored tokens, or the
+VSIX. See [PRODUCTION-OAUTH.md](PRODUCTION-OAUTH.md) for the variables and
+proxy route, Google Cloud setup, scope review, and remaining release gates.
 
 ## Module boundaries
 
@@ -163,13 +162,16 @@ Create a standalone VSIX from this directory with:
 yarn package:vsix
 ```
 
-From the repository root, package every built-in provider with:
+From the repository root, package browser providers with:
 
 ```sh
-yarn package:bundled-plugins
+yarn package:bundled-plugins:browser
 ```
 
 The Drive VSIX is written to `dist/storage-plugins`. The root
-`rockitBundledPlugins` configuration also stages the extension in `plugins/`
-during `yarn download:plugins`; Electron Builder copies that directory into the
-packaged application's resources.
+`rockitBrowserPlugins` configuration stages the extension in `plugins/` during
+`yarn download:plugins:browser`. Electron staging excludes it, and Electron
+Builder copies only `dist/electron-plugins` into the packaged application.
+The provider's Web OAuth code is ready for an isolated hosted instance. A
+shared multi-user Theia backend is unsupported and production packaging stays
+blocked until the hosting boundary and two-user isolation test are complete.

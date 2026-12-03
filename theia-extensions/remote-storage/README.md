@@ -23,6 +23,13 @@ The dependency direction is transitional but acyclic: `remote-storage` may use
 the provider-neutral registry and mounted-source service from `data-sources`;
 `data-sources` does not import `remote-storage`.
 
+Electron also provides an upgrade command for older `gdrive:` workspaces and
+data sources. It discovers recent remote workspaces even if they are no longer
+open, validates the user-selected Drive for desktop folder, and records the old
+URI before switching. After migration, it deletes the obsolete desktop token
+through Theia's credential service by key, without reading the token. The
+browser app retains its online Drive provider.
+
 Remote workspace routing goes through `RemoteWorkspaceProviderRegistry` and
 `RemoteStorageWorkspaceService`. Providers register their URI scheme and may
 restore a workspace URI from the application hash. The registry remembers a

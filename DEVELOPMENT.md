@@ -31,10 +31,13 @@ extensions for media/PDF previews, JSON language support, and CSV/TSV editing
 into the ignored `plugins/` directory. To refresh external plugins
 without building the applications, run:
 
-    yarn download:plugins
+    yarn download:plugins:electron
+    yarn download:plugins:browser
 
-The Electron packaging configuration copies this directory beside the packaged
-application so these editors are also available in release builds. A single
+`yarn download:plugins` defaults to the Electron set. Browser staging adds the
+Google Drive provider; Electron staging removes it. Electron packaging copies
+only an allowlisted set from `dist/electron-plugins`, so browser-only plugins
+cannot be included by a stale shared `plugins/` directory. A single
 click opens the appropriate preview/editor automatically, including media, PDF,
 and an editable CSV/TSV table UI. JSON and JSON-with-comments files receive syntax
 highlighting, validation, formatting, and schema-aware completion. Double-clicking
@@ -73,37 +76,59 @@ Repository tests are included in `yarn test:unit` and can also be run separately
     yarn --cwd repository-plugins/dataverse-repository-provider test
     yarn --cwd repository-plugins/zenodo-repository-provider test
 
-Package all bundled repository and remote-storage providers as locally
-installable VSIX files with:
+Package the bundled repository providers as locally installable VSIX files with:
 
-    yarn package:bundled-plugins
+    yarn package:bundled-plugins:electron
+
+Package browser providers, including Google Drive, with:
+
+    yarn package:bundled-plugins:browser
 
 Repository packages are written to `dist/repository-plugins`; remote-storage
 packages are written to `dist/storage-plugins`. In RocKIT, open the Extensions
 view, choose **Views > Install from VSIX...**, and select the desired file. The
 provider activates after RocKIT reloads the extension host. Providers listed in
-`rockitBundledPlugins` are also staged as built-in extensions by
-`yarn download:plugins` and included in packaged RocKIT builds. Both
-`yarn build:electron` and `yarn rebuild:electron` regenerate these VSIX files. A
+`rockitBundledPlugins` are staged for both targets; `rockitBrowserPlugins` are
+staged only for browser builds. Both `yarn build:electron` and
+`yarn rebuild:electron` regenerate the Electron repository VSIX files. A
 successful package replaces the same-version file and removes older versions of
 that provider from its output directory. `yarn package:repository-plugins`
 remains as a compatibility alias for the generic packaging command.
 
-The standard Electron and plugin commands select development OAuth metadata.
-The current development credential also requires
-`ROCKIT_GOOGLE_OAUTH_CLIENT_SECRET` in the repository `.env`; it is read only at
-runtime and is never copied into the plugin or VSIX.
-Production release jobs must provide the public Google Desktop client ID and use
-the production commands:
+Electron production builds no longer require a RocKIT Google OAuth client ID.
+Older Electron `gdrive:` workspaces and data sources are migrated with **File →
+Migrate old Google Drive folder…**. The user selects a readable local RO-Crate
+folder exposed by Google Drive for desktop; RocKIT retains the old URI in local
+migration history. The old desktop token and connection metadata are removed
+after migration, or through **Remove old RocKIT Google Drive authorization…**.
+The browser Drive provider uses a Web OAuth client, an HTTPS callback routed to
+its isolated plugin host, and server-only runtime credentials. Browser builds
+without a development Web client ID cannot connect Drive. Production browser
+packaging remains blocked until authenticated per-user backend isolation is
+implemented and tested. See
+`storage-plugins/google-drive-storage-provider/PRODUCTION-OAUTH.md` for the
+deployment contract and release gate.
 
-    ROCKIT_GOOGLE_OAUTH_PRODUCTION_CLIENT_ID=<desktop-client-id> yarn build:electron:production
-    ROCKIT_GOOGLE_OAUTH_PRODUCTION_CLIENT_ID=<desktop-client-id> yarn package:bundled-plugins:production
-
-These commands package the public client ID and its diagnostic fingerprint, but
-never a client secret. The production Desktop client must support the PKCE
-public-client exchange without the development compatibility secret. The Google
-Cloud project and verification checklist is in
-`storage-plugins/google-drive-storage-provider/PRODUCTION-OAUTH.md`.
+For a single-user browser development instance, add the keys in `.env.example`
+to the ignored `.env` file (or copy the example if `.env` does not exist) and
+fill in the Google **Web application** OAuth client ID,
+client secret, exact HTTPS redirect URI, local callback port, and a stable
+instance ID. The staging script reads the public client ID from `.env` when it
+builds the browser Drive plugin; the backend reads the remaining values at
+startup. Register the same redirect URI in Google Cloud. For local Drive sign-in,
+use the example redirect URI and callback port, then run `yarn build:browser`
+and `yarn start:browser:oauth`. This starts the app backend on HTTP port 3002 and
+an HTTPS entry on port 3000. The entry routes the callback and sibling
+`/start/*` path to the plugin's loopback port 3001. Open
+`https://localhost:3000/` and accept the local development certificate warning
+if your browser shows one. The certificate is stored under
+`~/.rockit/dev-certs/`; it is generated for local development only.
+`yarn start:browser` selects the same HTTPS entry automatically when the local
+OAuth redirect URI in `.env` starts with `https://localhost:3000/`. Without that
+setting, it serves plain HTTP on port 3000.
+If the browser bundle is already built, restart `yarn start:browser` after
+changing the client ID; its staging step regenerates the plugin metadata.
+An API key alone cannot authorize a user's Google Drive.
 
 Electron E2E tests use Playwright and require a built application:
 

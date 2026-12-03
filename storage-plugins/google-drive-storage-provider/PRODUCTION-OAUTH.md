@@ -1,116 +1,109 @@
-# Google Drive production OAuth release checklist
+# Hosted browser Google Drive OAuth release contract
 
-RocKIT uses an OAuth 2.0 **Desktop app** public client with PKCE and a loopback
-redirect. A desktop client ID is public build configuration, not a secret. Do
-not package a client secret in the storage plugin.
+RocKIT's browser Drive provider uses a Google OAuth **Web application** client.
+Electron excludes the provider and needs no RocKIT Google OAuth credential. The
+browser Web client ID is public build metadata; the Web client secret is read
+only by the backend plugin host at runtime.
 
-The current development credential still requires its Google-generated client
-secret during token exchange. Local development reads it at runtime from
-`ROCKIT_GOOGLE_OAUTH_CLIENT_SECRET` in the repository `.env`; the value is not
-copied into generated OAuth metadata, the staged plugin, or the VSIX. Replace
-this compatibility credential with a public Desktop client before release.
+**Release gate:** Browser production packaging remains blocked while the
+authenticated, one-user-per-instance hosting boundary is undecided. Setting an
+instance ID in an environment variable does not create that boundary. Do not
+expose a shared Theia backend/plugin host to multiple users with this provider.
 
-The plugin currently requests `https://www.googleapis.com/auth/drive` because
-it browses and synchronizes arbitrary user-selected Drive folders. Google
-classifies this as a restricted scope. Publishing the application for arbitrary
-Google Accounts therefore requires Google's restricted-scope verification.
+## Required hosting boundary
 
-## One-time production project setup
+- Authenticate each RocKIT browser user before access to Theia HTTP, WebSocket,
+  plugin-host, or OAuth routes. Do not leave a direct backend port reachable.
+- Run a separate backend, plugin host, persistent data directory, and SecretStorage
+  for each authenticated user. Keep routing sticky to that user's instance.
+- Route the configured public HTTPS callback path and its sibling `start/*`
+  path to the **same user's plugin host** on its local callback port. With the
+  recommended callback path, those are `/oauth/google-drive/callback` and
+  `/oauth/google-drive/start/*`. Preserve `Cookie` and query parameters. The
+  plugin binds that port to `127.0.0.1`; never publish it directly.
+- Route the top-level RocKIT origin to the user's normal browser instance. The
+  callback redirects there after a successful token exchange.
+- Use one stable public HTTPS origin and one exact redirect URI registered in
+  Google Cloud. Both the origin and callback path are configurable. Keep the
+  selected URI stable across deployments so Google registration and proxy
+  routing can be audited.
+- Use a unique, stable `ROCKIT_BROWSER_ISOLATED_INSTANCE_ID` for each user's
+  isolated instance. RocKIT hashes it into token, account, and change-cursor
+  storage keys as a defense against accidental storage sharing. It is not a
+  substitute for authentication or backend isolation.
+- Do not log OAuth callback query strings, authorization codes, or tokens in the
+  ingress, application, or plugin-host logs. Apply HTTPS and normal session
+  cookie protections to the public host.
 
-- [ ] Create a production Google Cloud project separate from development and
-  testing projects.
-- [ ] Keep current project owners, editors, and support contacts on the project.
-- [ ] Enable the Google Drive API.
-- [ ] Configure the OAuth audience as external unless deployment is restricted
-  to one Google Workspace organization.
-- [ ] Configure the RocKIT application name, support email, owned homepage,
-  privacy-policy URL, terms URL, and authorized domains.
-- [ ] Add exactly `https://www.googleapis.com/auth/drive` under Data Access and
-  document why folder browsing, edits, rename/move detection, and synchronization
-  require it.
-- [ ] Create an OAuth client of type **Desktop app** and record its public client
-  ID in the release system as `ROCKIT_GOOGLE_OAUTH_PRODUCTION_CLIENT_ID`.
-- [ ] Confirm the production Desktop client accepts PKCE token exchange without
-  `ROCKIT_GOOGLE_OAUTH_CLIENT_SECRET`.
+The provider opens a public sibling `start/<random>` URL.
+That endpoint sets a short lived `HttpOnly; Secure; SameSite=Lax` cookie and
+redirects to Google. The callback requires both that cookie and the pending
+random OAuth `state`; the server-side plugin host retains the PKCE verifier.
+The code is exchanged using the server-only Web client secret. A successful
+callback redirects to the RocKIT origin without the authorization code in the
+URL. Pending authorization expires after five minutes.
 
-Google's current production guidance requires separate deployment projects and
-accurate production branding:
+## Build and runtime configuration
 
-- <https://developers.google.com/identity/protocols/oauth2/production-readiness/policy-compliance>
-- <https://developers.google.com/identity/protocols/oauth2/policies>
-
-Drive scope classifications and narrower-scope alternatives are documented at:
-
-- <https://developers.google.com/workspace/drive/api/guides/api-specific-auth>
-
-## Reproducible release build
-
-Set the production Desktop client ID in the release environment, then run:
-
-```sh
-export ROCKIT_GOOGLE_OAUTH_PRODUCTION_CLIENT_ID="<desktop-client-id>"
-yarn build:electron:production
-yarn package:bundled-plugins:production
-```
-
-The macOS distribution scripts run the production staging guard again before
-Electron Builder:
+Browser development builds may be made without Google credentials, but their
+Drive provider cannot connect until a Web client is configured. A production
+browser build requires the public Web client ID:
 
 ```sh
-yarn workspace electron-app dist:mac:x64
-yarn workspace electron-app dist:mac:arm64
+export ROCKIT_GOOGLE_OAUTH_PRODUCTION_WEB_CLIENT_ID="<web-client-id>"
 ```
 
-Windows and Linux release jobs must likewise run
-`yarn build:electron:production` before invoking Electron Builder. Production
-staging fails if the production client ID is absent or malformed.
-
-Inspect the generated VSIX metadata without exposing tokens:
+For browser development, set
+`ROCKIT_GOOGLE_OAUTH_DEVELOPMENT_WEB_CLIENT_ID` to a separate Web client ID.
+At runtime, each isolated user instance needs:
 
 ```sh
-unzip -p \
-  dist/storage-plugins/SZTAKI-DSD.google-drive-storage-provider-1.0.0.vsix \
-  extension/src/google-drive-oauth-build.json
+ROCKIT_GOOGLE_OAUTH_WEB_CLIENT_SECRET="<server-only-secret>"
+ROCKIT_GOOGLE_OAUTH_WEB_REDIRECT_URI="https://<owned-host>/oauth/google-drive/callback"
+ROCKIT_GOOGLE_OAUTH_WEB_CALLBACK_PORT="<local-port>"
+ROCKIT_BROWSER_ISOLATED_INSTANCE_ID="<unique-user-instance-id>"
 ```
 
-Expected properties are:
+The redirect URI must match the Google Cloud Web client's authorized redirect
+URI exactly. The plugin validates HTTPS, a non-root callback path, the local
+listener port, and the presence
+of the secret and instance ID before activating Drive. The public plugin build
+metadata includes the Web client ID and its fingerprint, but no secret, token,
+callback port, or instance ID. The runtime plugin API also excludes those
+internal fields.
 
-- `build` is `production`;
-- `clientIdSource` is `ROCKIT_GOOGLE_OAUTH_PRODUCTION_CLIENT_ID`;
-- `clientIdFingerprint` matches the release record; and
-- the metadata contains no client secret, access token, or refresh token.
+Current `stage:local-plugins:production` and
+`package:bundled-plugins:production` retain their browser release block. Remove
+it only after the hosting boundary above is implemented and the two-user test
+in the refactor plan passes. Do not work around the gate by staging a
+development VSIX in production.
 
-Development commands generate the same metadata with `build` set to
-`development` and the development Desktop client ID. This prevents VS Code's
-runtime extension mode from silently selecting an OAuth project.
+## Google Cloud and consent work
 
-## Google publication and verification
+- [ ] Create an institutionally owned production project in the SZTAKI Google
+  Cloud Organization with multiple managed administrators and a support contact.
+- [ ] Enable the Drive API, create an external OAuth consent configuration, and
+  register the owned HTTPS origin and exact Web redirect URI.
+- [ ] Add official RocKIT branding, homepage, privacy policy, terms, support
+  email, authorized domain, and the actual scopes used by the provider.
+- [ ] Publish and complete Google's applicable verification and security
+  assessment before inviting arbitrary external Google accounts.
+- [ ] Record the client ID fingerprint, approved scopes, verification outcome,
+  artifact checksum, and clean-account smoke test with each release.
 
-- [ ] Change the production project's publishing status to **In production**.
-- [ ] Prepare scope justification, a demonstration video, reviewer instructions,
-  and any test account or release artifact Google requests.
-- [ ] Submit brand and restricted-scope verification in the OAuth consent-screen
-  workflow.
-- [ ] Complete any security assessment Google determines is required for the
-  application's handling of restricted Drive data.
-- [ ] Respond to verification email from Google and record the approval date.
-- [ ] Test a clean production build with a Google Account that is not a
-  development test user: connect, select a folder, read, write, refresh a remote
-  change, disconnect, and reconnect.
-- [ ] Confirm the consent screen shows the approved RocKIT brand and no
-  unverified-app warning.
+## Drive scope decision
 
-Google documents publishing status and verification here:
+The current provider lists arbitrary folders, reads/writes their children, and
+polls Drive changes. It requests full `https://www.googleapis.com/auth/drive`,
+which Google classifies as restricted. Google recommends `drive.file` plus
+Google Picker for access to user-selected files. RocKIT's recursive arbitrary
+folder workflow has not been demonstrated to work under that per-file grant,
+especially for existing descendants and change polling. Keep the current scope
+until a separate Picker prototype proves equivalent folder behavior; do not
+silently reduce scope and lose existing data access. If restricted Drive data is
+stored or transmitted by the hosted backend, plan for a security assessment.
 
-- <https://support.google.com/cloud/answer/15549945>
-- <https://support.google.com/cloud/answer/13463073>
-
-## Release record
-
-Record these values with each production release:
-
-- Google Cloud production project ID;
-- Desktop client ID fingerprint from the generated metadata;
-- OAuth verification approval date and approved scopes;
-- RocKIT version and VSIX checksum; and
-- the account and date used for the clean-account smoke test.
+References: [Google Web server OAuth](https://developers.google.com/identity/protocols/oauth2/web-server),
+[OAuth policies](https://developers.google.com/identity/protocols/oauth2/policies),
+[Drive scope classifications and Picker guidance](https://developers.google.com/workspace/drive/api/guides/api-specific-auth),
+and [Google Picker overview](https://developers.google.com/workspace/drive/picker/guides/overview).

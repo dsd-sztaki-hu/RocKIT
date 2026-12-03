@@ -68,6 +68,9 @@ function createLoader(action: ROCrateExternalChangeActionValue = 'prompt'): any 
     error: jest.fn(),
   }
   loader.preferenceService = { set: jest.fn().mockResolvedValue(undefined) }
+  loader.fileService = {
+    resolve: jest.fn().mockResolvedValue({ isDirectory: true }),
+  }
   loader.appStatePreferences = { [ROCrateExternalChangeAction]: action }
   loader.metadataFileExistsWithRetry = jest.fn().mockResolvedValue(true)
   loader.readRoCrateJson = jest.fn().mockResolvedValue(externalCrate)
@@ -77,6 +80,54 @@ function createLoader(action: ROCrateExternalChangeActionValue = 'prompt'): any 
 }
 
 describe('RoCrateLoaderContribution external metadata changes', () => {
+  it('preserves the current crate while a local Drive folder is unavailable', async () => {
+    const loader = createLoader()
+    loader.fileService.resolve.mockRejectedValue(new Error('Drive mount unavailable'))
+    loader.ensureMetadataWatch = jest.fn()
+    loader.syncIgnoredEntriesFromWorkspace = jest.fn()
+    loader.updateState = jest.fn()
+
+    await loader.syncRoCrateFromMountedWorkspace(new URI('file:///workspace/'))
+
+    expect(loader.ensureMetadataWatch).not.toHaveBeenCalled()
+    expect(loader.updateState).not.toHaveBeenCalled()
+    expect(loader.metadataFileExistsWithRetry).not.toHaveBeenCalled()
+  })
+
+  it('does not offer to restore metadata when a streamed file cannot be read', async () => {
+    const loader = createLoader()
+    loader.readRoCrateJson.mockRejectedValue(new Error('File is still downloading'))
+    loader.promptToRestoreInvalidMetadata = jest.fn()
+    jest.useFakeTimers()
+    try {
+      await loader.handleExternalMetadataChange()
+      expect(loader.promptToRestoreInvalidMetadata).not.toHaveBeenCalled()
+      expect(loader.reloadExternalCrate).not.toHaveBeenCalled()
+    } finally {
+      jest.clearAllTimers()
+      jest.useRealTimers()
+    }
+  })
+
+  it('rechecks after an own save so a nearby external edit is not lost', async () => {
+    const loader = createLoader('off')
+    loader.appStateService.wasRoCrateSavedRecently
+      .mockReturnValueOnce(true)
+      .mockReturnValue(false)
+    jest.useFakeTimers()
+    try {
+      await loader.handleExternalMetadataChange()
+      expect(loader.readRoCrateJson).not.toHaveBeenCalled()
+
+      await jest.advanceTimersByTimeAsync(3200)
+      expect(loader.readRoCrateJson).toHaveBeenCalledTimes(1)
+      expect(loader.lastKnownMetadataJson).toBe(JSON.stringify(externalCrate))
+    } finally {
+      jest.clearAllTimers()
+      jest.useRealTimers()
+    }
+  })
+
   it('does not treat a provisional remote root as missing metadata', async () => {
     const loader = createLoader()
     loader.workspaceService = {

@@ -20,6 +20,7 @@
   "dependencies": {
     "@theia/core": "1.76.0",
     "@theia/filesystem": "1.76.0",
+    "@theia/plugin-ext": "1.76.0",
     "@theia/workspace": "1.76.0",
     "app-state": "0.0.1",
     "data-sources": "1.0.0",
@@ -43,6 +44,9 @@
     {
       "frontend": "lib/browser/remote-storage-frontend-module",
       "backend": "lib/node/remote-storage-backend-module"
+    },
+    {
+      "frontendElectron": "lib/electron-browser/legacy-drive-migration-module"
     }
   ],
   "contributors": [

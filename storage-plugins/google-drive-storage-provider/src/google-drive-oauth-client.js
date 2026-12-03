@@ -4,7 +4,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // ******************************************************************************************
 
-const { createHash, randomBytes } = require('node:crypto')
+const { createHash, randomBytes, timingSafeEqual } = require('node:crypto')
 const { createServer } = require('node:http')
 
 const GOOGLE_AUTHORIZATION_URL = 'https://accounts.google.com/o/oauth2/v2/auth'
@@ -67,6 +67,9 @@ class GoogleDriveOAuthClient {
     const codeChallenge = this.base64Url(
       this.createHash('sha256').update(codeVerifier).digest(),
     )
+    const web = this.config.clientType === 'web'
+    const startToken = web ? this.randomBase64Url(32) : undefined
+    const sessionCookie = web ? this.randomBase64Url(32) : undefined
     const server = this.createServer()
     const redirectUri = await this.listen(server)
 
@@ -96,23 +99,28 @@ class GoogleDriveOAuthClient {
         this.authorizationTimeoutMs,
       )
       this.activeAuthorization = { server, timeout, reject: finish }
-      server.on('request', (request, response) => {
-        void this.handleCallback(
-          request,
-          response,
-          { state, codeVerifier, redirectUri },
-          finish,
-        )
-      })
-
       const authorizationUrl = this.authorizationUrl({
         state,
         codeChallenge,
         redirectUri,
         forceAccountSelection,
       })
+      const authorization = {
+        state,
+        codeVerifier,
+        redirectUri,
+        startToken,
+        sessionCookie,
+        authorizationUrl,
+      }
+      server.on('request', (request, response) => {
+        void this.handleCallback(request, response, authorization, finish)
+      })
+      const browserUrl = web
+        ? new URL(`${this.webStartPath(redirectUri)}/${startToken}`, redirectUri).toString()
+        : authorizationUrl
       Promise.resolve(
-        this.vscode.env.openExternal(this.vscode.Uri.parse(authorizationUrl)),
+        this.vscode.env.openExternal(this.vscode.Uri.parse(browserUrl)),
       )
         .then((opened) => {
           if (!opened) {
@@ -220,19 +228,43 @@ class GoogleDriveOAuthClient {
   }
 
   async handleCallback(request, response, authorization, finish) {
-    const requestUrl = new URL(request.url ?? '/', 'http://127.0.0.1')
-    if (requestUrl.pathname !== CALLBACK_PATH) {
+    const web = this.config.clientType === 'web'
+    const requestUrl = new URL(request.url ?? '/', web ? authorization.redirectUri : 'http://127.0.0.1')
+    const callbackPath = web ? new URL(authorization.redirectUri).pathname : CALLBACK_PATH
+    if (web && requestUrl.pathname === `${this.webStartPath(authorization.redirectUri)}/${authorization.startToken}`) {
+      response.statusCode = 302
+      response.setHeader('Location', authorization.authorizationUrl)
+      response.setHeader('Set-Cookie', `rockit_drive_oauth=${authorization.sessionCookie}; HttpOnly; Secure; SameSite=Lax; Path=${callbackPath}; Max-Age=300`)
+      response.setHeader('Cache-Control', 'no-store')
+      response.setHeader('Referrer-Policy', 'no-referrer')
+      response.end()
+      return
+    }
+    if (requestUrl.pathname !== callbackPath) {
       this.respond(response, 404, 'Not found')
       return
     }
-    if (requestUrl.searchParams.get('state') !== authorization.state) {
+    if (web) {
+      const cookie = (request.headers?.cookie ?? '').split(';')
+        .map((part) => part.trim())
+        .find((part) => part.startsWith('rockit_drive_oauth='))
+        ?.slice('rockit_drive_oauth='.length)
+      if (!this.safeEqual(cookie, authorization.sessionCookie)) {
+        this.respond(response, 403, 'Google Drive authorization session did not match.')
+        return
+      }
+    }
+    if (!this.safeEqual(requestUrl.searchParams.get('state'), authorization.state)) {
       const error = new GoogleDriveOAuthError(
         'authorization-denied',
         'Google Drive authorization state did not match.',
       )
       this.respond(response, 400, error.message)
-      finish(error)
+      if (!web) finish(error)
       return
+    }
+    if (web) {
+      response.setHeader('Set-Cookie', `rockit_drive_oauth=; HttpOnly; Secure; SameSite=Lax; Path=${callbackPath}; Max-Age=0`)
     }
     const oauthError = requestUrl.searchParams.get('error')
     if (oauthError) {
@@ -257,6 +289,12 @@ class GoogleDriveOAuthClient {
       return
     }
 
+    if (authorization.processing) {
+      this.respond(response, 409, 'Google Drive authorization is already being completed.')
+      return
+    }
+    authorization.processing = true
+
     try {
       const tokens = await this.exchangeCode(
         code,
@@ -266,11 +304,19 @@ class GoogleDriveOAuthClient {
       await this.storeTokens(tokens)
       await this.rememberConnectedAt()
       const status = this.status('connected')
-      this.respond(
-        response,
-        200,
-        'Google Drive is connected. You can close this window and return to RocKIT.',
-      )
+      if (web) {
+        response.statusCode = 303
+        response.setHeader('Location', new URL('/', authorization.redirectUri).toString())
+        response.setHeader('Cache-Control', 'no-store')
+        response.setHeader('Referrer-Policy', 'no-referrer')
+        response.end()
+      } else {
+        this.respond(
+          response,
+          200,
+          'Google Drive is connected. You can close this window and return to RocKIT.',
+        )
+      }
       finish(undefined, status)
     } catch (error) {
       const normalized = this.normalizeError(error)
@@ -390,6 +436,7 @@ class GoogleDriveOAuthClient {
       ) {
         return undefined
       }
+      if (tokens.clientId !== this.config.clientId) return undefined
       return tokens
     } catch {
       return undefined
@@ -462,7 +509,8 @@ class GoogleDriveOAuthClient {
     return new Promise((resolve, reject) => {
       const onError = (error) => reject(error)
       server.once('error', onError)
-      server.listen(0, '127.0.0.1', () => {
+      const web = this.config.clientType === 'web'
+      server.listen(web ? this.config.callbackPort : 0, '127.0.0.1', () => {
         server.off('error', onError)
         const address = server.address()
         if (!address || typeof address === 'string') {
@@ -470,7 +518,9 @@ class GoogleDriveOAuthClient {
           reject(new Error('Google Drive OAuth callback server did not expose a port.'))
           return
         }
-        resolve(`http://127.0.0.1:${address.port}${CALLBACK_PATH}`)
+        resolve(web
+          ? this.config.redirectUri
+          : `http://127.0.0.1:${address.port}${CALLBACK_PATH}`)
       })
     })
   }
@@ -486,7 +536,23 @@ class GoogleDriveOAuthClient {
   respond(response, statusCode, body) {
     response.statusCode = statusCode
     response.setHeader('Content-Type', 'text/plain; charset=utf-8')
+    response.setHeader('Cache-Control', 'no-store')
+    response.setHeader('Referrer-Policy', 'no-referrer')
+    response.setHeader('X-Content-Type-Options', 'nosniff')
     response.end(body)
+  }
+
+  safeEqual(left, right) {
+    if (typeof left !== 'string' || typeof right !== 'string') return false
+    const a = Buffer.from(left)
+    const b = Buffer.from(right)
+    return a.length === b.length && timingSafeEqual(a, b)
+  }
+
+  webStartPath(redirectUri) {
+    const callbackPath = new URL(redirectUri).pathname
+    const parent = callbackPath.slice(0, callbackPath.lastIndexOf('/'))
+    return `${parent}/start`
   }
 
   randomBase64Url(size) {

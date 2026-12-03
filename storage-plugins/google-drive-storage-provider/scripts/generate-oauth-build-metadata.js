@@ -11,7 +11,6 @@ const fs = require('node:fs')
 const path = require('node:path')
 const {
   BUILD_ENV,
-  DEVELOPMENT_CLIENT_ID,
   DEVELOPMENT_CLIENT_ID_ENV,
   OAUTH_BUILD_METADATA_SCHEMA_VERSION,
   PRODUCTION_CLIENT_ID_ENV,
@@ -32,14 +31,13 @@ function createOAuthBuildMetadata(environment = process.env) {
   const environmentKey =
     build === 'production' ? PRODUCTION_CLIENT_ID_ENV : DEVELOPMENT_CLIENT_ID_ENV
   const configuredClientId = environment[environmentKey]?.trim()
-  const clientId =
-    configuredClientId || (build === 'development' ? DEVELOPMENT_CLIENT_ID : '')
-  if (!clientId) {
+  const clientId = configuredClientId || ''
+  if (!clientId && build === 'production') {
     throw new Error(
-      `${PRODUCTION_CLIENT_ID_ENV} must provide the public Google Desktop OAuth client ID for a production build.`,
+      `${PRODUCTION_CLIENT_ID_ENV} must provide the public Google Web application OAuth client ID for a production browser build.`,
     )
   }
-  if (!CLIENT_ID_PATTERN.test(clientId)) {
+  if (clientId && !CLIENT_ID_PATTERN.test(clientId)) {
     throw new Error(`${environmentKey} must be a Google OAuth client ID.`)
   }
 
@@ -47,9 +45,10 @@ function createOAuthBuildMetadata(environment = process.env) {
     schemaVersion: OAUTH_BUILD_METADATA_SCHEMA_VERSION,
     provider: 'google-drive',
     build,
+    clientType: 'web',
     clientId,
-    clientIdSource: configuredClientId ? environmentKey : 'packaged-development-default',
-    clientIdFingerprint: clientIdFingerprint(clientId),
+    clientIdSource: configuredClientId ? environmentKey : 'unconfigured-development',
+    clientIdFingerprint: clientId ? clientIdFingerprint(clientId) : '',
   })
 }
 
@@ -71,11 +70,15 @@ function writeOAuthBuildMetadata(metadata, outputPath = OUTPUT_PATH) {
 }
 
 if (require.main === module) {
-  const metadata = createOAuthBuildMetadata()
-  const outputPath = writeOAuthBuildMetadata(metadata)
-  process.stdout.write(
-    `Google Drive OAuth build: ${metadata.build} (${metadata.clientIdFingerprint}) -> ${outputPath}\n`,
-  )
+  if (process.env.ROCKIT_BUILD_TARGET === 'electron') {
+    process.stdout.write('Skipping Google Drive OAuth metadata for the Electron target.\n')
+  } else {
+    const metadata = createOAuthBuildMetadata()
+    const outputPath = writeOAuthBuildMetadata(metadata)
+    process.stdout.write(
+      `Google Drive OAuth build: ${metadata.build} (${metadata.clientIdFingerprint}) -> ${outputPath}\n`,
+    )
+  }
 }
 
 module.exports = {

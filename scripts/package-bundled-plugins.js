@@ -9,20 +9,28 @@
 const fs = require('node:fs')
 const path = require('node:path')
 const { spawnSync } = require('node:child_process')
+const { bundledPluginsForTarget, readTarget } = require('./bundled-plugin-targets')
 
 const repositoryRoot = path.resolve(__dirname, '..')
 const rootManifest = JSON.parse(
   fs.readFileSync(path.join(repositoryRoot, 'package.json'), 'utf8'),
 )
-const bundledPlugins = rootManifest.rockitBundledPlugins || {}
+const target = readTarget()
+const bundledPlugins = bundledPluginsForTarget(rootManifest, target)
 const buildMode = process.argv.includes('--production')
   ? 'production'
   : process.argv.includes('--development')
     ? 'development'
     : process.env.ROCKIT_BUILD_MODE || 'development'
+if (target === 'browser' && buildMode === 'production') {
+  throw new Error(
+    'Hosted browser production Drive requires an authenticated, isolated backend per user; production packaging remains blocked until that deployment is implemented and tested.',
+  )
+}
 const buildEnvironment = {
   ...process.env,
   ROCKIT_BUILD_MODE: buildMode,
+  ROCKIT_BUILD_TARGET: target,
   ROCKIT_GOOGLE_OAUTH_BUILD: buildMode,
 }
 

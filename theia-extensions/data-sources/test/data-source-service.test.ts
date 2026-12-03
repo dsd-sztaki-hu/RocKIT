@@ -64,4 +64,22 @@ describe('DataSourceService persistence', () => {
     expect(changes).toHaveBeenCalledTimes(2)
     expect(service.getAll()).toEqual([])
   })
+
+  test('keeps the existing source list when a replacement cannot be persisted', async () => {
+    const oldSource = new URI('gdrive://drive/root-1/Dataset')
+    const localSource = new URI('file:///Users/example/Dataset')
+    const { service, storageService } = createService([oldSource.toString()])
+    await service.ready
+    storageService.setData.mockRejectedValueOnce(new Error('storage unavailable'))
+
+    await expect(service.add(localSource)).rejects.toThrow('storage unavailable')
+    expect(service.getAll().map((uri) => uri.toString())).toEqual([oldSource.toString()])
+
+    await service.add(localSource)
+    storageService.setData.mockRejectedValueOnce(new Error('storage unavailable'))
+    await expect(service.remove(oldSource)).rejects.toThrow('storage unavailable')
+    expect(service.getAll().map((uri) => uri.toString())).toEqual([
+      oldSource.toString(), localSource.toString(),
+    ])
+  })
 })

@@ -18,6 +18,7 @@ import {
 } from '@theia/core/lib/common'
 import { inject, injectable, postConstruct } from '@theia/core/shared/inversify'
 import { FileDialogService } from '@theia/filesystem/lib/browser/file-dialog'
+import URI from '@theia/core/lib/common/uri'
 import { DataSourceService } from './data-source-service'
 import {
   DataSourceTypeRegistration,
@@ -71,7 +72,7 @@ export class DataSourcesContribution implements CommandContribution, MenuContrib
       execute: () => this.addDataSource(),
     })
     registry.registerCommand(AddLocalDataSourceCommand, {
-      execute: () => this.addLocalDataSource(),
+      execute: (uri?: URI) => this.addLocalDataSource(uri),
     })
   }
 
@@ -110,8 +111,8 @@ export class DataSourcesContribution implements CommandContribution, MenuContrib
     await picked?.sourceType.add()
   }
 
-  protected async addLocalDataSource(): Promise<void> {
-    const uri = await this.fileDialogService.showOpenDialog({
+  protected async addLocalDataSource(selectedUri?: URI): Promise<void> {
+    const uri = selectedUri ?? await this.fileDialogService.showOpenDialog({
       title: nls.localize(
         'rockit/fileExplorer/selectDataSource',
         'Select a folder to add as a data source',

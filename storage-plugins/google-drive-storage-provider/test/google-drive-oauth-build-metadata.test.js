@@ -25,15 +25,16 @@ const DEVELOPMENT_CLIENT_ID = '12345-development.apps.googleusercontent.com'
 const PRODUCTION_CLIENT_ID = '67890-production.apps.googleusercontent.com'
 
 describe('Google Drive OAuth build metadata', () => {
-  test('generates development metadata with the packaged public client', () => {
+  test('leaves browser development OAuth unconfigured without a Web client', () => {
     const metadata = createOAuthBuildMetadata({})
 
-    assert.equal(metadata.schemaVersion, 1)
+    assert.equal(metadata.schemaVersion, 2)
     assert.equal(metadata.provider, 'google-drive')
     assert.equal(metadata.build, 'development')
-    assert.match(metadata.clientId, /\.apps\.googleusercontent\.com$/)
-    assert.equal(metadata.clientIdSource, 'packaged-development-default')
-    assert.equal(metadata.clientIdFingerprint, clientIdFingerprint(metadata.clientId))
+    assert.equal(metadata.clientType, 'web')
+    assert.equal(metadata.clientId, '')
+    assert.equal(metadata.clientIdSource, 'unconfigured-development')
+    assert.equal(metadata.clientIdFingerprint, '')
     assert.equal(Object.isFrozen(metadata), true)
   })
 
@@ -47,7 +48,7 @@ describe('Google Drive OAuth build metadata', () => {
     assert.equal(metadata.clientIdSource, DEVELOPMENT_CLIENT_ID_ENV)
   })
 
-  test('requires a separate production Desktop client ID', () => {
+  test('requires a separate production Web client ID', () => {
     assert.throws(
       () => createOAuthBuildMetadata({ [ROCKIT_BUILD_MODE_ENV]: 'production' }),
       new RegExp(PRODUCTION_CLIENT_ID_ENV),
@@ -58,6 +59,7 @@ describe('Google Drive OAuth build metadata', () => {
       [PRODUCTION_CLIENT_ID_ENV]: PRODUCTION_CLIENT_ID,
     })
     assert.equal(metadata.build, 'production')
+    assert.equal(metadata.clientType, 'web')
     assert.equal(metadata.clientId, PRODUCTION_CLIENT_ID)
     assert.equal(metadata.clientIdSource, PRODUCTION_CLIENT_ID_ENV)
   })
@@ -91,7 +93,7 @@ describe('Google Drive OAuth build metadata', () => {
       const metadata = createOAuthBuildMetadata({
         [ROCKIT_BUILD_MODE_ENV]: 'production',
         [PRODUCTION_CLIENT_ID_ENV]: PRODUCTION_CLIENT_ID,
-        ROCKIT_GOOGLE_OAUTH_CLIENT_SECRET: 'must-not-be-packaged',
+        ROCKIT_GOOGLE_OAUTH_WEB_CLIENT_SECRET: 'must-not-be-packaged',
       })
       writeOAuthBuildMetadata(metadata, outputPath)
       const serialized = fs.readFileSync(outputPath, 'utf8')

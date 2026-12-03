@@ -16,6 +16,9 @@ const {
   PRODUCTION_CLIENT_ID_ENV,
   ROCKIT_BUILD_MODE_ENV,
   RUNTIME_CLIENT_SECRET_ENV,
+  WEB_REDIRECT_URI_ENV,
+  WEB_CALLBACK_PORT_ENV,
+  ISOLATED_INSTANCE_ID_ENV,
   loadBuildMetadata,
   resolveGoogleDriveOAuthConfig,
 } = require('../src/google-drive-oauth-config')
@@ -25,9 +28,10 @@ const PRODUCTION_CLIENT_ID = '67890-production.apps.googleusercontent.com'
 
 function metadata(build, clientId) {
   return {
-    schemaVersion: 1,
+    schemaVersion: 2,
     provider: 'google-drive',
     build,
+    clientType: 'web',
     clientId,
     clientIdSource:
       build === 'production' ? PRODUCTION_CLIENT_ID_ENV : DEVELOPMENT_CLIENT_ID_ENV,
@@ -35,18 +39,31 @@ function metadata(build, clientId) {
   }
 }
 
+const runtimeEnvironment = {
+  [RUNTIME_CLIENT_SECRET_ENV]: 'server-only-secret',
+  [WEB_REDIRECT_URI_ENV]: 'https://rockit.example.test/oauth/google-drive/callback',
+  [WEB_CALLBACK_PORT_ENV]: '43123',
+  [ISOLATED_INSTANCE_ID_ENV]: 'user-instance-1',
+}
+
 describe('Google Drive OAuth runtime configuration', () => {
   test('uses immutable generated development metadata', () => {
     const config = resolveGoogleDriveOAuthConfig({
       buildMetadata: metadata('development', DEVELOPMENT_CLIENT_ID),
+      environment: runtimeEnvironment,
     })
 
     assert.deepEqual(config, {
-      schemaVersion: 1,
+      schemaVersion: 2,
       build: 'development',
+      clientType: 'web',
       clientId: DEVELOPMENT_CLIENT_ID,
       clientIdSource: DEVELOPMENT_CLIENT_ID_ENV,
       clientIdFingerprint: clientIdFingerprint(DEVELOPMENT_CLIENT_ID),
+      clientSecret: 'server-only-secret',
+      redirectUri: runtimeEnvironment[WEB_REDIRECT_URI_ENV],
+      callbackPort: 43123,
+      isolatedInstanceId: 'user-instance-1',
     })
     assert.equal(Object.isFrozen(config), true)
   })
@@ -55,13 +72,19 @@ describe('Google Drive OAuth runtime configuration', () => {
     assert.deepEqual(
       resolveGoogleDriveOAuthConfig({
         buildMetadata: metadata('production', PRODUCTION_CLIENT_ID),
+        environment: runtimeEnvironment,
       }),
       {
-        schemaVersion: 1,
+        schemaVersion: 2,
         build: 'production',
+        clientType: 'web',
         clientId: PRODUCTION_CLIENT_ID,
         clientIdSource: PRODUCTION_CLIENT_ID_ENV,
         clientIdFingerprint: clientIdFingerprint(PRODUCTION_CLIENT_ID),
+        clientSecret: 'server-only-secret',
+        redirectUri: runtimeEnvironment[WEB_REDIRECT_URI_ENV],
+        callbackPort: 43123,
+        isolatedInstanceId: 'user-instance-1',
       },
     )
   })
@@ -69,7 +92,7 @@ describe('Google Drive OAuth runtime configuration', () => {
   test('reads a client secret at runtime without adding it to build metadata', () => {
     const config = resolveGoogleDriveOAuthConfig({
       buildMetadata: metadata('development', DEVELOPMENT_CLIENT_ID),
-      environment: { [RUNTIME_CLIENT_SECRET_ENV]: '  development-secret  ' },
+      environment: { ...runtimeEnvironment, [RUNTIME_CLIENT_SECRET_ENV]: '  development-secret  ' },
     })
 
     assert.equal(config.clientSecret, 'development-secret')
@@ -81,8 +104,9 @@ describe('Google Drive OAuth runtime configuration', () => {
     try {
       const fallback = loadBuildMetadata(path.join(directory, 'missing.json'))
       assert.equal(fallback.build, 'development')
-      assert.match(fallback.clientId, /\.apps\.googleusercontent\.com$/)
-      assert.equal(fallback.clientIdSource, 'packaged-development-default')
+      assert.equal(fallback.clientType, 'web')
+      assert.equal(fallback.clientId, '')
+      assert.equal(fallback.clientIdSource, 'unconfigured-development')
     } finally {
       fs.rmSync(directory, { recursive: true, force: true })
     }
@@ -90,7 +114,7 @@ describe('Google Drive OAuth runtime configuration', () => {
 
   test('rejects malformed, mismatched, and unreadable metadata', () => {
     assert.throws(
-      () => resolveGoogleDriveOAuthConfig({ buildMetadata: { schemaVersion: 1 } }),
+      () => resolveGoogleDriveOAuthConfig({ buildMetadata: { schemaVersion: 2 } }),
       /wrong provider/,
     )
     assert.throws(
@@ -100,6 +124,7 @@ describe('Google Drive OAuth runtime configuration', () => {
             ...metadata('production', PRODUCTION_CLIENT_ID),
             clientIdFingerprint: 'sha256:not-the-client',
           },
+          environment: runtimeEnvironment,
         }),
       /fingerprint/,
     )
@@ -114,9 +139,61 @@ describe('Google Drive OAuth runtime configuration', () => {
     }
   })
 
+  test('rejects missing per-user hosting configuration and unsafe redirects', () => {
+    assert.throws(
+      () => resolveGoogleDriveOAuthConfig({
+        buildMetadata: metadata('production', PRODUCTION_CLIENT_ID),
+        environment: {},
+      }),
+      error => {
+        assert.match(error.message, /isolated user instance/)
+        for (const name of [RUNTIME_CLIENT_SECRET_ENV, WEB_REDIRECT_URI_ENV, WEB_CALLBACK_PORT_ENV, ISOLATED_INSTANCE_ID_ENV]) {
+          assert.ok(error.message.includes(name))
+        }
+        return true
+      },
+    )
+    assert.throws(
+      () => resolveGoogleDriveOAuthConfig({
+        buildMetadata: metadata('production', PRODUCTION_CLIENT_ID),
+        environment: { ...runtimeEnvironment, [WEB_CALLBACK_PORT_ENV]: '', [ISOLATED_INSTANCE_ID_ENV]: '' },
+      }),
+      error => {
+        assert.match(error.message, new RegExp(WEB_CALLBACK_PORT_ENV))
+        assert.match(error.message, new RegExp(ISOLATED_INSTANCE_ID_ENV))
+        assert.doesNotMatch(error.message, new RegExp(RUNTIME_CLIENT_SECRET_ENV))
+        assert.doesNotMatch(error.message, new RegExp(WEB_REDIRECT_URI_ENV))
+        return true
+      },
+    )
+    assert.throws(
+      () => resolveGoogleDriveOAuthConfig({
+        buildMetadata: metadata('production', PRODUCTION_CLIENT_ID),
+        environment: { ...runtimeEnvironment, [WEB_CALLBACK_PORT_ENV]: 'not-a-port' },
+      }),
+      /must be a port number from 1 to 65535/,
+    )
+    assert.throws(
+      () => resolveGoogleDriveOAuthConfig({
+        buildMetadata: metadata('production', PRODUCTION_CLIENT_ID),
+        environment: { ...runtimeEnvironment, [WEB_REDIRECT_URI_ENV]: 'http://example.test/oauth/google-drive/callback' },
+      }),
+      /HTTPS URL/,
+    )
+  })
+
+  test('accepts a deployment-specific HTTPS callback path', () => {
+    const redirectUri = 'https://rockit.example.test/auth/drive/return'
+    const config = resolveGoogleDriveOAuthConfig({
+      buildMetadata: metadata('production', PRODUCTION_CLIENT_ID),
+      environment: { ...runtimeEnvironment, [WEB_REDIRECT_URI_ENV]: redirectUri },
+    })
+    assert.equal(config.redirectUri, redirectUri)
+  })
+
   test('keeps build-time environment names available to packaging tools', () => {
     assert.equal(BUILD_ENV, 'ROCKIT_GOOGLE_OAUTH_BUILD')
     assert.equal(ROCKIT_BUILD_MODE_ENV, 'ROCKIT_BUILD_MODE')
-    assert.equal(RUNTIME_CLIENT_SECRET_ENV, 'ROCKIT_GOOGLE_OAUTH_CLIENT_SECRET')
+    assert.equal(RUNTIME_CLIENT_SECRET_ENV, 'ROCKIT_GOOGLE_OAUTH_WEB_CLIENT_SECRET')
   })
 })

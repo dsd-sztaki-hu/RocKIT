@@ -16,7 +16,8 @@
   ],
   "dependencies": {
     "@theia/core": "1.76.0",
-    "@theia/filesystem": "1.76.0"
+    "@theia/filesystem": "1.76.0",
+    "@theia/workspace": "1.76.0"
   },
   "devDependencies": {
     "@types/jest": "^29.0.0",
@@ -36,6 +37,10 @@
     {
       "frontend": "lib/browser/data-sources-frontend-module",
       "backend": "lib/node/data-sources-backend-module"
+    },
+    {
+      "frontendElectron": "lib/electron-browser/google-drive-folder-module",
+      "backendElectron": "lib/node/drive-desktop-backend-module"
     }
   ],
   "contributors": [

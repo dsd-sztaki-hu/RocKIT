@@ -9,6 +9,11 @@ const AppSetup = require('./app-setup')
 
 async function main() {
     try {
+        if (process.env.ROCKIT_GOOGLE_OAUTH_WEB_REDIRECT_URI?.startsWith('https://localhost:3000/')) {
+            console.log('[AppSetup] Local Google Drive OAuth configured; starting the HTTPS browser entry.');
+            await require('./start-browser-oauth-dev').main();
+            return;
+        }
         const appSetup = new AppSetup()
         appSetup.initializeFileSystem()
         await appSetup.cleanOrphanedApiKeys()

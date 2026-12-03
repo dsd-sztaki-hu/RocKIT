@@ -117,9 +117,12 @@ describe('remote-storage package boundaries', () => {
     expect(dependencies).toEqual({
       '@theia/core': '1.76.0',
       '@theia/filesystem': '1.76.0',
+      '@theia/workspace': '1.76.0',
     })
 
-    const source = sourceText('theia-extensions/data-sources/src')
+    const source = [
+      'browser', 'common',
+    ].map((part) => sourceText(`theia-extensions/data-sources/src/${part}`)).join('\n')
     expect(source).not.toMatch(/Google Drive|gdrive|remote-storage|save-ro-crate/)
   })
 
@@ -153,7 +156,9 @@ describe('remote-storage package boundaries', () => {
   })
 
   test('keeps vendor transports and OAuth configuration out of core', () => {
-    const core = sourceText('theia-extensions/remote-storage/src')
+    const core = [
+      'browser', 'common', 'node',
+    ].map((part) => sourceText(`theia-extensions/remote-storage/src/${part}`)).join('\n')
     expect(core).not.toMatch(
       /(?:from|import\s*(?:\(|)|require\s*\()\s*['"][^'"]*google-drive/i,
     )

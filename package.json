@@ -60,19 +60,22 @@
     "pack:rocrate-mcp-standalone": "yarn build:rocrate-mcp-standalone && yarn workspace @arpproject/rocrate-mcp-server pack:standalone",
     "test:rocrate-tools": "yarn workspace rocrate-context-core test && yarn workspace rockit-common test && yarn workspace @arpproject/rocrate-mcp-server test",
     "verify:rocrate-tools": "yarn build:rocrate-tools && yarn test:rocrate-tools",
-    "download:plugins": "theia download:plugins && node scripts/configure-viewer-plugins.js && node scripts/stage-local-vscode-plugins.js",
-    "build:browser": "yarn run build:extensions && yarn run download:plugins && yarn workspace browser-app run bundle",
+    "download:plugins": "yarn run download:plugins:electron",
+    "download:plugins:browser": "theia download:plugins && node scripts/configure-viewer-plugins.js && node scripts/stage-local-vscode-plugins.js --target=browser",
+    "download:plugins:electron": "theia download:plugins && node scripts/configure-viewer-plugins.js && node scripts/stage-local-vscode-plugins.js --target=electron && node scripts/stage-electron-package-plugins.js",
+    "build:browser": "yarn run build:extensions && yarn run download:plugins:browser && yarn workspace browser-app run bundle",
     "build:electron": "node scripts/build-electron.js",
     "build:electron:production": "node scripts/build-electron.js --production",
-    "build:electron:impl": "yarn run build:extensions && yarn run download:plugins && yarn run package:bundled-plugins && yarn workspace electron-app run bundle",
+    "build:electron:impl": "yarn run build:extensions && yarn run download:plugins:electron && yarn run package:bundled-plugins:electron && yarn workspace electron-app run bundle",
     "prepare": "lerna run prepare",
     "clean": "node scripts/clean-build.js",
     "rebuild:electron": "node scripts/build-electron.js --rebuild",
     "rebuild:electron:production": "node scripts/build-electron.js --rebuild --production",
     "rebuild:browser": "yarn run clean && yarn && yarn run build:browser",
     "postinstall": "theia check:theia-version",
-    "start:browser": "yarn run download:plugins && node scripts/start-browser.js --plugins=local-dir:../plugins",
-    "start:electron": "yarn run download:plugins && node scripts/start-electron.js",
+    "start:browser": "yarn run download:plugins:browser && node scripts/start-browser.js --plugins=local-dir:../plugins",
+    "start:browser:oauth": "yarn run download:plugins:browser && node scripts/start-browser-oauth-dev.js",
+    "start:electron": "yarn run download:plugins:electron && node scripts/start-electron.js",
     "start:rocrate-mcp": "yarn workspace @arpproject/rocrate-mcp-server start",
     "watch:browser": "lerna run --parallel watch --ignore electron-app",
     "watch:electron": "lerna run --parallel watch --ignore browser-app",
@@ -80,9 +83,11 @@
     "test:unit": "node scripts/run-unit-tests.js",
     "test:data-repository-manager": "yarn workspace data-repository-manager test --runInBand",
     "test:repository-plugins": "yarn --cwd repository-plugins/arp-repository-provider test && yarn --cwd repository-plugins/dataverse-repository-provider test && yarn --cwd repository-plugins/zenodo-repository-provider test",
-    "package:bundled-plugins": "node scripts/package-bundled-plugins.js",
-    "package:bundled-plugins:production": "node scripts/package-bundled-plugins.js --production",
-    "package:repository-plugins": "yarn run package:bundled-plugins",
+    "package:bundled-plugins": "yarn run package:bundled-plugins:electron",
+    "package:bundled-plugins:electron": "node scripts/package-bundled-plugins.js --target=electron",
+    "package:bundled-plugins:browser": "node scripts/package-bundled-plugins.js --target=browser",
+    "package:bundled-plugins:production": "node scripts/package-bundled-plugins.js --production --target=browser",
+    "package:repository-plugins": "yarn run package:bundled-plugins:electron",
     "test:integration:mcp": "yarn workspace @arpproject/rocrate-mcp-server test:all",
     "test:crosswalk": "yarn workspace data-repository-manager crosswalk:check",
     "test:integration": "node scripts/run-integration-tests.js",
@@ -127,6 +132,7 @@
     "esbuild": "^0.28.2",
     "esbuild-plugin-copy": "^2.1.1",
     "esbuild-plugins-node-modules-polyfill": "^1.8.3",
+    "http-proxy": "^1.18.1",
     "@vscode/vsce": "4.0.0"
   },
   "workspaces": [
@@ -163,7 +169,9 @@
   "rockitBundledPlugins": {
     "SZTAKI-DSD.arp-repository-provider": "repository-plugins/arp-repository-provider",
     "SZTAKI-DSD.dataverse-repository-provider": "repository-plugins/dataverse-repository-provider",
-    "SZTAKI-DSD.zenodo-repository-provider": "repository-plugins/zenodo-repository-provider",
+    "SZTAKI-DSD.zenodo-repository-provider": "repository-plugins/zenodo-repository-provider"
+  },
+  "rockitBrowserPlugins": {
     "SZTAKI-DSD.google-drive-storage-provider": "storage-plugins/google-drive-storage-provider"
   }
 }

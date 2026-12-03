@@ -17,6 +17,7 @@ const {
   GoogleDriveOAuthError,
 } = require('./google-drive-oauth-client')
 const { resolveGoogleDriveOAuthConfig } = require('./google-drive-oauth-config')
+const { createHash } = require('node:crypto')
 const { GoogleDriveRootSelector } = require('./google-drive-root-selector')
 const {
   GoogleDriveSynchronizationService,
@@ -118,13 +119,16 @@ async function activateGoogleDriveStorageProvider(vscode, context, options = {})
   }
 
   const oauthConfig = options.oauthConfig ?? resolveGoogleDriveOAuthConfig()
+  const storageContext = oauthConfig.clientType === 'web'
+    ? createScopedStorageContext(context, oauthConfig.isolatedInstanceId)
+    : context
   const oauthClient =
     options.oauthClient ??
-    new GoogleDriveOAuthClient(vscode, context, oauthConfig, options.oauthClientOptions)
+    new GoogleDriveOAuthClient(vscode, storageContext, oauthConfig, options.oauthClientOptions)
   const apiClient =
     options.apiClient ?? new GoogleDriveApiClient(oauthClient, options.apiClientOptions)
   const changeSource = options.changeSource ?? new GoogleDriveChangeSource(apiClient)
-  const connectionMetadata = restoreConnectionMetadata(context.globalState)
+  const connectionMetadata = restoreConnectionMetadata(storageContext.globalState)
   const fileSystemProvider = new GoogleDriveFileSystemProvider(vscode, apiClient)
   const synchronizationService =
     options.synchronizationService ??
@@ -137,7 +141,7 @@ async function activateGoogleDriveStorageProvider(vscode, context, options = {})
     options.changeMonitor ??
     new GoogleDriveChangeMonitor(
       vscode,
-      context,
+      storageContext,
       synchronizationService,
       fileSystemProvider,
       options.changeMonitorOptions,
@@ -478,8 +482,33 @@ function copy(value) {
 }
 
 function publicOAuthConfig(config) {
-  const { clientSecret: _clientSecret, ...publicConfig } = config
+  const {
+    clientSecret: _clientSecret,
+    callbackPort: _callbackPort,
+    isolatedInstanceId: _isolatedInstanceId,
+    ...publicConfig
+  } = config
   return Object.freeze(publicConfig)
+}
+
+/** Namespace all persisted Drive state by the isolated backend instance. */
+function createScopedStorageContext(context, instanceId) {
+  if (typeof instanceId !== 'string' || !instanceId.trim()) {
+    throw new Error('Browser Google Drive requires an isolated instance identifier.')
+  }
+  const suffix = createHash('sha256').update(instanceId).digest('hex').slice(0, 24)
+  const key = (name) => `${name}:${suffix}`
+  return {
+    secrets: {
+      get: (name) => context.secrets.get(key(name)),
+      store: (name, value) => context.secrets.store(key(name), value),
+      delete: (name) => context.secrets.delete(key(name)),
+    },
+    globalState: {
+      get: (name, defaultValue) => context.globalState.get(key(name), defaultValue),
+      update: (name, value) => context.globalState.update(key(name), value),
+    },
+  }
 }
 
 module.exports = {
@@ -499,5 +528,6 @@ module.exports = {
   getActiveGoogleDriveStorageProvider,
   getGoogleDriveBackgroundSignal,
   getGoogleDriveProviderComponents,
+  createScopedStorageContext,
   restoreConnectionMetadata,
 }

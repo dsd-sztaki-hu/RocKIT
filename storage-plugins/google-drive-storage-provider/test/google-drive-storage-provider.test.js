@@ -8,6 +8,14 @@ const assert = require('node:assert/strict')
 const fs = require('node:fs')
 const path = require('node:path')
 
+jest.mock('../src/google-drive-oauth-config', () => ({
+  resolveGoogleDriveOAuthConfig: () => ({
+    build: 'development',
+    clientType: 'desktop',
+    clientId: '12345-development.apps.googleusercontent.com',
+  }),
+}))
+
 jest.mock(
   'vscode',
   () => {
@@ -106,6 +114,7 @@ const {
   getActiveGoogleDriveStorageProvider,
   getGoogleDriveBackgroundSignal,
   getGoogleDriveProviderComponents,
+  createScopedStorageContext,
   restoreConnectionMetadata,
 } = require('../src/google-drive-storage-provider')
 
@@ -144,6 +153,35 @@ async function activateExtension(context) {
 }
 
 describe('Google Drive storage provider lifecycle', () => {
+  test('keeps tokens and change cursors in separate instance namespaces', async () => {
+    const secrets = new Map()
+    const state = new Map()
+    const context = {
+      secrets: {
+        get: async (key) => secrets.get(key),
+        store: async (key, value) => { secrets.set(key, value) },
+        delete: async (key) => { secrets.delete(key) },
+      },
+      globalState: {
+        get: (key) => state.get(key),
+        update: async (key, value) => { state.set(key, value) },
+      },
+    }
+    const first = createScopedStorageContext(context, 'user-one')
+    const second = createScopedStorageContext(context, 'user-two')
+    await first.secrets.store('tokens', 'first-token')
+    await second.secrets.store('tokens', 'second-token')
+    await first.globalState.update('cursor', 'first-cursor')
+    await second.globalState.update('cursor', 'second-cursor')
+
+    assert.equal(await first.secrets.get('tokens'), 'first-token')
+    assert.equal(await second.secrets.get('tokens'), 'second-token')
+    assert.equal(first.globalState.get('cursor'), 'first-cursor')
+    assert.equal(second.globalState.get('cursor'), 'second-cursor')
+    assert.equal(secrets.has('tokens'), false)
+    assert.equal(state.has('cursor'), false)
+  })
+
   beforeEach(() => {
     vscode.__state.commands.clear()
     vscode.__state.executions.length = 0

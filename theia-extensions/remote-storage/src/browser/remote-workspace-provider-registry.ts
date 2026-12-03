@@ -46,6 +46,11 @@ export class RemoteWorkspaceProviderRegistry {
     this.browserStorage ??=
       typeof window !== 'undefined' ? window.localStorage : undefined
     this.load()
+    // Keep an old Electron gdrive: workspace recognizable after the Drive
+    // plugin has been removed, so the migration UI can recover its URI.
+    if (typeof window !== 'undefined' && (window as any).electronTheiaCore) {
+      this.declare({ id: 'google-drive', label: 'Google Drive', scheme: 'gdrive' })
+    }
   }
 
   get ready(): Promise<void> {

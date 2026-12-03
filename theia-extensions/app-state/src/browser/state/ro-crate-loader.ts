@@ -205,6 +205,25 @@ export class RoCrateLoaderContribution implements FrontendApplicationContributio
         this.workspaceService.onWorkspaceLocationChanged(() => {
             void this.syncRoCrateFromWorkspace()
         })
+        // Filesystem watchers can miss events while a streamed Drive mount is
+        // disconnected or the app is suspended. Re-read on resume and periodically.
+        const reconcileLocalMetadata = () => {
+            const root = this.workspaceService.tryGetRoots()?.[0]?.resource
+            if (root?.scheme === 'file') {
+                this.scheduleExternalMetadataCheck()
+            }
+        }
+        window.addEventListener('focus', reconcileLocalMetadata)
+        document.addEventListener('visibilitychange', () => {
+            if (!document.hidden) {
+                reconcileLocalMetadata()
+            }
+        })
+        window.setInterval(() => {
+            if (!document.hidden) {
+                reconcileLocalMetadata()
+            }
+        }, 60_000)
         this.frontendStarted = true
     }
 
@@ -356,6 +375,18 @@ export class RoCrateLoaderContribution implements FrontendApplicationContributio
 
     protected async syncRoCrateFromMountedWorkspace(rootUri: URI): Promise<void> {
         this.hadWorkspaceRoots = true
+        if (rootUri.scheme === 'file') {
+            try {
+                const root = await this.fileService.resolve(rootUri)
+                if (!root.isDirectory) {
+                    return
+                }
+            } catch {
+                // A missing Drive mount must not be interpreted as a deleted
+                // metadata file or offered to the RO-Crate creation dialog.
+                return
+            }
+        }
         this.ensureMetadataWatch(rootUri)
         await this.syncIgnoredEntriesFromWorkspace(rootUri)
 
@@ -378,6 +409,13 @@ export class RoCrateLoaderContribution implements FrontendApplicationContributio
                             parseError instanceof RoCrateOpeningCancelledError ||
                             parseError instanceof RoCrateOpeningDeferredError
                         ) {
+                            return
+                        }
+                        if (rootUri.scheme === 'file' && !(parseError instanceof SyntaxError)) {
+                            // Streamed files may be listed before Drive finishes
+                            // downloading their contents. Keep the last good crate.
+                            console.warn('RO-Crate metadata could not be read yet:', parseError)
+                            this.scheduleExternalMetadataCheck(5000)
                             return
                         }
                         console.error('Parsing error: ', parseError)
@@ -840,18 +878,23 @@ export class RoCrateLoaderContribution implements FrontendApplicationContributio
         this.metadataFileUri = undefined
     }
 
-    protected scheduleExternalMetadataCheck(): void {
+    protected scheduleExternalMetadataCheck(delayMs = 300): void {
         if (this.pendingExternalCheck) {
             clearTimeout(this.pendingExternalCheck)
         }
         this.pendingExternalCheck = setTimeout(() => {
             void this.handleExternalMetadataChange()
-        }, 300)
+        }, delayMs)
     }
 
     protected async handleExternalMetadataChange(): Promise<void> {
         this.pendingExternalCheck = undefined
         if (this.appStateService.wasRoCrateSavedRecently()) {
+            // A real external edit can arrive during the own-write guard. The
+            // normalized content comparison below will discard our own save.
+            this.pendingExternalCheck = setTimeout(() => {
+                void this.handleExternalMetadataChange()
+            }, 3200)
             return
         }
         const root = this.workspaceService.tryGetRoots()?.[0]?.resource
@@ -863,6 +906,15 @@ export class RoCrateLoaderContribution implements FrontendApplicationContributio
             // Remote-storage providers report metadata revisions through the
             // structured review flow. Do not race that flow with the generic
             // local-filesystem external-change prompt.
+            return
+        }
+        try {
+            const stat = await this.fileService.resolve(root)
+            if (!stat.isDirectory) {
+                return
+            }
+        } catch {
+            // Preserve the in-memory crate while Drive for desktop is offline.
             return
         }
         const exists = await this.metadataFileExistsWithRetry(metadataUri)
@@ -894,7 +946,14 @@ export class RoCrateLoaderContribution implements FrontendApplicationContributio
         try {
             parsed = await this.readRoCrateJson(metadataUri)
         } catch (error) {
-            await this.promptToRestoreInvalidMetadata(metadataUri)
+            if (error instanceof SyntaxError) {
+                await this.promptToRestoreInvalidMetadata(metadataUri)
+            } else {
+                console.warn('RO-Crate metadata could not be read yet:', error)
+                this.pendingExternalCheck = setTimeout(() => {
+                    void this.handleExternalMetadataChange()
+                }, 5000)
+            }
             return
         }
 

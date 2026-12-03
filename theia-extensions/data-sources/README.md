@@ -26,6 +26,14 @@ storage so the file explorer and provider integrations can access the mounted
 roots. Provider packages register additional source types through
 `DataSourceTypeRegistry`.
 
+## Google Drive folders in the desktop app
+
+On macOS and Windows, install and sign in to [Google Drive for desktop](https://support.google.com/drive/answer/10838124). In RocKIT, choose **File → Open from Remote → Google Drive…** to open a synced folder as a workspace, or **File → Add Data Source → Google Drive…** to add it as a data source. Both actions select a local folder exposed by Drive for desktop and open Google's installation guide if Drive for desktop is missing. The command palette's **Connect Google Drive folder…** action also offers a choice between the two uses. On Linux, use a local folder or the hosted browser app when available; Google does not provide Drive for desktop for Linux.
+
+Drive for desktop can **stream** files on demand or **mirror** them locally. In stream mode, wait for an offline or still downloading `ro-crate-metadata.json` to become readable before opening it. In either mode, RocKIT writes to the local filesystem; a successful save does not confirm that Google Drive uploaded the change. Check Drive for desktop for upload errors and cloud sync status. Google Docs, Sheets, and Slides shortcuts are links to browser editors, not ordinary editable RO-Crate files.
+
+When upgrading an older desktop version that used a `gdrive:` workspace or data source, use **Migrate old Google Drive folder…**. Select the corresponding local folder and confirm the mapping. RocKIT checks that its `ro-crate-metadata.json` is readable before replacing the old location, and keeps the old URI in migration history. If Drive for desktop is not ready, choose **Later** and retry after signing in. The browser app continues to use its online Drive provider and Web OAuth flow.
+
 ## Development
 
 ```bash
