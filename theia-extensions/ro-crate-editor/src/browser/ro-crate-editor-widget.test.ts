@@ -6,6 +6,14 @@
 
 import 'reflect-metadata'
 
+const mockConfirmDialogOpen = jest.fn().mockResolvedValue(true)
+jest.mock('@theia/core/lib/browser/dialogs', () => ({
+  ...jest.requireActual('@theia/core/lib/browser/dialogs'),
+  ConfirmDialog: class {
+    open = mockConfirmDialogOpen
+  },
+}))
+
 jest.mock('@theia/workspace/lib/browser', () => ({
   WorkspaceCommands: { CLOSE: { id: 'workspace.close' } },
   WorkspaceService: class WorkspaceService {},
@@ -62,6 +70,22 @@ const crateWithFileId = (fileId: string): Record<string, any> => ({
 })
 
 describe('RoCrateEditorWidget profile removal history', () => {
+  it('leaves the crate untouched when profile removal is cancelled', async () => {
+    mockConfirmDialogOpen.mockResolvedValueOnce(false)
+    const crate = crateWithFileId('dino.jpg')
+    const widget = new RoCrateEditorWidget() as any
+    widget.appStateService = { roCrate: crate }
+    widget.loadMaskService = { show: jest.fn() }
+
+    await widget.handleRemoveProfile({
+      entityId: './',
+      tab: { profileUrl: 'https://example.org/profile', name: 'Example' },
+    })
+
+    expect(widget.appStateService.roCrate).toBe(crate)
+    expect(widget.loadMaskService.show).not.toHaveBeenCalled()
+  })
+
   it.each(['reference', 'array', 'string'])(
     'restores all removed metadata with Undo (%s association)',
     async (associationKind) => {

@@ -5,6 +5,7 @@
 // ******************************************************************************************
 
 import type { Navigatable } from '@theia/core/lib/browser'
+import { ConfirmDialog } from '@theia/core/lib/browser/dialogs'
 import type { SaveOptions } from '@theia/core/lib/browser/saveable'
 import { SaveReason, setDirty } from '@theia/core/lib/browser/saveable'
 import { ReactWidget } from '@theia/core/lib/browser/widgets/react-widget'
@@ -47,6 +48,14 @@ import { RecrateCrateBuilderWrapper } from './recrate-wrapper'
 interface RoCrateEditorWidgetOptions {
   instanceId?: string
   entityId?: string
+}
+
+class RemoveProfileConfirmDialog extends ConfirmDialog {
+  protected override appendAcceptButton(text?: string): HTMLButtonElement {
+    const button = super.appendAcceptButton(text)
+    button.classList.add('ro-crate-remove-profile-confirm')
+    return button
+  }
 }
 
 type NavigationEntity = { ['@id']?: string } & Record<string, unknown>
@@ -987,6 +996,19 @@ export class RoCrateEditorWidget extends ReactWidget implements Navigatable {
     const profileUrl = payload?.tab?.profileUrl
 
     if (!entityId || !profileUrl) {
+      return
+    }
+
+    const confirmed = await new RemoveProfileConfirmDialog({
+      title: nls.localize('rockit/roCrateEditor/removeProfileConfirmTitle', 'Remove profile?'),
+      msg: nls.localize(
+        'rockit/roCrateEditor/removeProfileConfirmMessage',
+        'Removing this profile also removes its metadata values and may remove linked entities from the RO-Crate. You can restore the change with Undo. Continue?',
+      ),
+      ok: nls.localize('rockit/roCrateEditor/removeProfileConfirmButton', 'Remove profile'),
+      cancel: nls.localize('rockit/common/cancel', 'Cancel'),
+    }).open()
+    if (!confirmed) {
       return
     }
 
