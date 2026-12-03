@@ -206,7 +206,7 @@ export class FileNavigatorModel extends FileTreeModel {
             }
             try {
                 const stat = await this.fileService.resolve(uri);
-                if (!stat || !stat.isDirectory) {
+                if (!stat) {
                     continue;
                 }
                 const node = await this.tree.createDataSourceRoot(stat, workspaceNode);
@@ -283,8 +283,8 @@ export class FileNavigatorModel extends FileTreeModel {
                 }
                 return node;
             }
-            // shouldn't happen, root node is always directory, i.e. expandable
-            return undefined;
+            // A single-file data source is itself the root.
+            return node;
         }
 
         // fail stop condition

@@ -83,6 +83,41 @@ describe('Electron Google Drive folder flow', () => {
     )
   })
 
+  test('adds a mounted file as a data source while keeping workspace selection folder-only', async () => {
+    const uri = URI.fromFilePath('/Users/example/My Drive/data.csv')
+    const contribution = new GoogleDriveFolderContribution() as any
+    const showOpenDialog = jest.fn(async () => uri)
+    const executeCommand = jest.fn(async () => undefined)
+    contribution.driveDesktop = {
+      detectInstallation: jest.fn(async () => 'installed'),
+      findMountedFolders: jest.fn(async () => []),
+    }
+    contribution.fileDialogService = { showOpenDialog }
+    contribution.fileService = {
+      resolve: jest.fn(async () => ({ isDirectory: false })),
+      watch: jest.fn(() => ({ dispose: jest.fn() })),
+    }
+    contribution.commandService = { executeCommand }
+    contribution.messageService = { info: jest.fn(), error: jest.fn(async () => undefined) }
+    contribution.storageService = { setData: jest.fn(async () => undefined) }
+
+    await expect(contribution.connect({ use: 'data-source' })).resolves.toEqual(uri)
+    expect(showOpenDialog).toHaveBeenCalledWith(
+      expect.objectContaining({ canSelectFiles: true, canSelectFolders: true }),
+      undefined,
+    )
+    expect(executeCommand).toHaveBeenCalledWith(AddLocalDataSourceCommand.id, uri)
+
+    await expect(contribution.connect({ use: 'workspace' })).resolves.toBeUndefined()
+    expect(showOpenDialog).toHaveBeenLastCalledWith(
+      expect.objectContaining({ canSelectFiles: false, canSelectFolders: true }),
+      undefined,
+    )
+    expect(contribution.messageService.error).toHaveBeenCalledWith(
+      expect.stringContaining('not a local folder'), 'Try again',
+    )
+  })
+
   test('offers mounted-folder guidance and retry after picker cancellation', async () => {
     const contribution = new GoogleDriveFolderContribution() as any
     contribution.driveDesktop = {

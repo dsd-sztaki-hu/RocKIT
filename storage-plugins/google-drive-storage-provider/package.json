@@ -71,7 +71,7 @@
       },
       {
         "command": "data-sources.add.google-drive-folder",
-        "title": "Add Google Drive Folder as Data Source…",
+        "title": "Add Google Drive File or Folder as Data Source…",
         "category": "Google Drive"
       },
       {

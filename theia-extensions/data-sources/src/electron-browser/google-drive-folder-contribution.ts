@@ -229,9 +229,11 @@ export class GoogleDriveFolderContribution
       if (mountedFolders.length > 1 && !startingFolder) return undefined
 
       const uri = await this.fileDialogService.showOpenDialog({
-        title: nls.localize('rockit/driveDesktop/select', 'Select a Google Drive folder'),
+        title: use === 'data-source' && !options.selectOnly
+          ? nls.localize('rockit/driveDesktop/selectSource', 'Select a Google Drive file or folder')
+          : nls.localize('rockit/driveDesktop/select', 'Select a Google Drive folder'),
         canSelectFolders: true,
-        canSelectFiles: false,
+        canSelectFiles: use === 'data-source' && !options.selectOnly,
         canSelectMany: false,
       }, startingFolder)
       if (!uri) {
@@ -262,8 +264,11 @@ export class GoogleDriveFolderContribution
 
       try {
         const stat = await this.fileService.resolve(uri)
-        if (uri.scheme !== 'file' || !stat.isDirectory) {
-          throw new Error('The selected location is not a local folder.')
+        if (uri.scheme !== 'file' || (!stat.isDirectory && (use !== 'data-source' || options.selectOnly))) {
+          throw new Error('The selected location is not a local folder or data source file.')
+        }
+        if (!stat.isDirectory && /\.(gdoc|gsheet|gslides|gdraw|gform|gmap|gsite)$/i.test(uri.path.base)) {
+          throw new Error('Google Docs, Sheets, and Slides shortcuts cannot be imported as files. Export the document to a regular file first.')
         }
         if (options.selectOnly) {
           return uri
@@ -281,7 +286,7 @@ export class GoogleDriveFolderContribution
         this.messageService.info(
           nls.localize(
             'rockit/driveDesktop/savedLocally',
-            'RocKIT uses this local folder. Google Drive for desktop handles cloud sync; saving in RocKIT does not confirm upload. Google Docs, Sheets, and Slides shortcuts open in a browser and are not editable RO-Crate files.',
+            'RocKIT uses this local file or folder. Google Drive for desktop handles cloud sync; saving in RocKIT does not confirm upload. Google Docs, Sheets, and Slides shortcuts open in a browser and are not editable RO-Crate files.',
           ),
         )
         return uri
@@ -290,7 +295,7 @@ export class GoogleDriveFolderContribution
         const result = await this.messageService.error(
           nls.localize(
             'rockit/driveDesktop/inaccessible',
-            'RocKIT cannot open this folder. Check that Google Drive for desktop is running, signed in, and the folder is available. {0}',
+            'RocKIT cannot open this file or folder. Check that Google Drive for desktop is running, signed in, and the location is available. {0}',
             String(error),
           ), retry,
         )
@@ -378,13 +383,13 @@ export class GoogleDriveFolderContribution
         const uri = new URI(record.uri)
         try {
           const stat = await this.fileService.resolve(uri)
-          if (!stat.isDirectory) {
-            throw new Error('The selected location is no longer a folder.')
+          if (record.use === 'workspace' && !stat.isDirectory) {
+            throw new Error('The selected workspace is no longer a folder.')
           }
           if (this.unavailable.delete(record.uri)) {
             this.messageService.info(nls.localize(
               'rockit/driveDesktop/availableAgain',
-              'The Google Drive folder is available again: {0}', uri.path.toString(),
+              'The Google Drive file or folder is available again: {0}', uri.path.toString(),
             ))
             this.dataSourceService.refresh()
           }
@@ -399,7 +404,7 @@ export class GoogleDriveFolderContribution
             const result = await this.messageService.warn(
               nls.localize(
                 'rockit/driveDesktop/folderUnavailable',
-                'Google Drive folder is unavailable: {0}. Start Drive for desktop, sign in, or reconnect the drive. RocKIT has kept the folder location.',
+                'Google Drive file or folder is unavailable: {0}. Start Drive for desktop, sign in, or reconnect the drive. RocKIT has kept the location.',
                 uri.path.toString(),
               ), retry, choose,
             )

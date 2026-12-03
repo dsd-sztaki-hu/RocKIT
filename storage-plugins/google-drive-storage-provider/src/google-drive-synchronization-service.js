@@ -289,8 +289,8 @@ class GoogleDriveSynchronizationService {
 
   async createBaseline(root) {
     const rootFile = await this.apiClient.getFile(root.rootId)
-    if (rootFile.mimeType !== FOLDER_MIME_TYPE) {
-      throw this.invalidRequest('The requested Google Drive root is not a folder.')
+    if (!this.fileSystemProvider.isSupportedEntry(rootFile)) {
+      throw this.invalidRequest('The requested Google Drive root is not a supported file or folder.')
     }
     const driveCursor = await this.changeSource.getStartCursor(rootFile.driveId)
     const snapshot = await this.scanRoot(root, rootFile)

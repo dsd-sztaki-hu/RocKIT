@@ -192,6 +192,28 @@ function createService(now = () => 1_794_480_000_000) {
 }
 
 describe('Google Drive synchronization service', () => {
+  test('tracks a single file root and ignores changes to its siblings', async () => {
+    const { api, changes, service } = createService()
+    const root = { ...ROOT, rootId: 'metadata-1' }
+    const baseline = await service.getChanges({ root })
+    assert.deepEqual(baseline.changes, [])
+    const file = api.files.get('metadata-1')
+    file.version = '2'
+    file.modifiedTime = '2026-11-12T10:00:02Z'
+    const sibling = api.files.get('nested-1')
+    sibling.version = '2'
+    changes.pages.push({
+      changes: [
+        { fileId: file.id, file: api.copy(file) },
+        { fileId: sibling.id, file: api.copy(sibling) },
+      ],
+      cursor: 'next',
+    })
+    const result = await service.getChanges({ root, cursor: baseline.nextCursor })
+    assert.deepEqual(result.changes.map((change) => [change.kind, change.identity.path]),
+      [['modified', '/']])
+  })
+
   test('resolves URI, path, and file-ID locators to the same stable identity', async () => {
     const { service } = createService()
     const byPath = await service.resolveResource({

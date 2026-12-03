@@ -275,7 +275,7 @@ describe('Google Drive storage provider lifecycle', () => {
         error: {
           type: 'remote-storage-provider-error',
           code: 'authentication-required',
-          message: 'Connect Google Drive before choosing a folder.',
+          message: 'Connect Google Drive before choosing a location.',
           providerId: PROVIDER_ID,
           operation: 'selectRoot',
           retryable: false,

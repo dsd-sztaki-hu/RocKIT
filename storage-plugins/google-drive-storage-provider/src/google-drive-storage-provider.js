@@ -147,7 +147,7 @@ async function activateGoogleDriveStorageProvider(vscode, context, options = {})
       options.changeMonitorOptions,
     )
   const rootSelector =
-    options.rootSelector ?? new GoogleDriveRootSelector(vscode, apiClient, oauthClient)
+    options.rootSelector ?? new GoogleDriveRootSelector(vscode, apiClient, oauthClient, fileSystemProvider)
   const backgroundController = new AbortController()
   const disposables = [
     fileSystemProvider,

@@ -2,10 +2,14 @@
 
 This workspace-hosted VS Code extension is the Google Drive remote-storage
 provider for the RocKIT browser app. Electron uses Google Drive for desktop
-folders through its ordinary local filesystem and excludes this provider.
+files and folders through its ordinary local filesystem and excludes this provider.
 Consequently, the OAuth and online Drive commands described below are browser
 commands. The desktop app offers **Connect Google Drive folder…** and, for
 older `gdrive:` locations, **Migrate old Google Drive folder…** instead.
+In the browser app, **Add Data Source → Google Drive…** accepts a supported
+single file or folder. Google Docs, Sheets, and Slides appear under their
+exported filenames; Drive shortcuts are excluded. Opening a workspace still
+requires a folder.
 
 The extension activates when RocKIT starts, when a `gdrive:` filesystem URI is
 used, or when a Drive command is invoked. Its stable provider metadata is:
@@ -44,7 +48,7 @@ the isolated user instance. `disconnect` clears its tokens and connection
 metadata. The
 `gdrive:` provider implements the VS Code filesystem surface plus stable
 identity, revision, expected-revision write, and incremental-change operations.
-Drive folder selection, account switching, disconnect, reconnect, and manual
+Drive file or folder data source selection, folder workspace selection, account switching, disconnect, reconnect, and manual
 refresh are plugin-owned. The existing Drive command IDs remain compatibility
 aliases and delegate provider-neutral mounting, status rendering, progress,
 notifications, and merge review to RocKIT core.

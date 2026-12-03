@@ -8,19 +8,20 @@ const { FOLDER_MIME_TYPE, GoogleDriveApiError } = require('./google-drive-api-cl
 
 const PROVIDER_ID = 'google-drive'
 
-/** Owns the Google Drive-specific folder browser shown by selectRoot. */
+/** Owns the Google Drive-specific browser shown by selectRoot. */
 class GoogleDriveRootSelector {
-  constructor(vscode, apiClient, oauthClient) {
+  constructor(vscode, apiClient, oauthClient, fileSystemProvider) {
     this.vscode = vscode
     this.apiClient = apiClient
     this.oauthClient = oauthClient
+    this.fileSystemProvider = fileSystemProvider
   }
 
   async selectRoot(input) {
     if (input?.purpose !== 'workspace' && input?.purpose !== 'data-source') {
       throw new GoogleDriveApiError(
         'invalid-request',
-        'A Google Drive folder-selection purpose is required.',
+        'A Google Drive selection purpose is required.',
         { retryable: false },
       )
     }
@@ -28,7 +29,7 @@ class GoogleDriveRootSelector {
     if (status.state !== 'connected') {
       throw new GoogleDriveApiError(
         status.state === 'expired' ? 'authentication-expired' : 'authentication-required',
-        'Connect Google Drive before choosing a folder.',
+        'Connect Google Drive before choosing a location.',
         { retryable: false },
       )
     }
@@ -36,9 +37,13 @@ class GoogleDriveRootSelector {
     const stack = [{ id: 'root', name: 'My Drive' }]
     while (stack.length > 0) {
       const current = stack.at(-1)
-      const folders = (await this.apiClient.listChildren(current.id))
-        .filter((file) => file.mimeType === FOLDER_MIME_TYPE && !file.trashed)
+      const entries = (await this.apiClient.listChildren(current.id))
+        .filter((file) => !file.trashed && this.fileSystemProvider.isSupportedEntry(file))
         .sort((left, right) => left.name.localeCompare(right.name))
+      const folders = entries.filter((file) => file.mimeType === FOLDER_MIME_TYPE)
+      const files = input.purpose === 'data-source'
+        ? entries.filter((file) => file.mimeType !== FOLDER_MIME_TYPE)
+        : []
       const selectLabel =
         input.purpose === 'workspace'
           ? `$(check) Open “${current.name}” as RO-Crate`
@@ -59,9 +64,17 @@ class GoogleDriveRootSelector {
           action: 'folder',
           folder: { id: folder.id, name: folder.name },
         })),
+        ...files.map((file) => ({
+          label: `$(file) ${this.fileSystemProvider.virtualName(file.name, file.mimeType)}`,
+          description: 'Add file as data source',
+          action: 'file',
+          file: { id: file.id, name: this.fileSystemProvider.virtualName(file.name, file.mimeType) },
+        })),
       ]
       const selected = await this.vscode.window.showQuickPick(items, {
-        title: 'Choose a Google Drive folder',
+        title: input.purpose === 'data-source'
+          ? 'Choose a Google Drive file or folder'
+          : 'Choose a Google Drive folder',
         placeHolder: stack.map((folder) => folder.name).join(' / '),
         matchOnDescription: true,
       })
@@ -71,14 +84,15 @@ class GoogleDriveRootSelector {
       } else if (selected.action === 'folder') {
         stack.push(selected.folder)
       } else {
+        const root = selected.action === 'file' ? selected.file : selected.folder
         return {
           cancelled: false,
           root: {
             providerId: PROVIDER_ID,
             ...(status.account?.id ? { accountId: status.account.id } : {}),
-            rootId: selected.folder.id,
-            name: selected.folder.name,
-            uri: this.folderUri(selected.folder),
+            rootId: root.id,
+            name: root.name,
+            uri: this.rootUri(root),
           },
         }
       }
@@ -86,8 +100,8 @@ class GoogleDriveRootSelector {
     return { cancelled: true }
   }
 
-  folderUri(folder) {
-    return `gdrive://drive/${encodeURIComponent(folder.id)}/${encodeURIComponent(folder.name)}`
+  rootUri(root) {
+    return `gdrive://drive/${encodeURIComponent(root.id)}/${encodeURIComponent(root.name)}`
   }
 }
 
