@@ -5,6 +5,7 @@
 // ******************************************************************************************
 
 import * as React from 'react'
+import * as ReactDOM from '@theia/core/shared/react-dom'
 import MarkdownIt = require('markdown-it')
 import { ApplicationShell, OpenerService, Widget, WidgetManager, open } from '@theia/core/lib/browser'
 import { ConfirmDialog } from '@theia/core/lib/browser/dialogs'
@@ -53,6 +54,8 @@ export interface NativeAgentChatWidgetOptions {
   provider: NativeAgentProvider
   cwd: string
   mcpServer?: NativeAgentMcpServer
+  /** Show the tab while the launcher prepares provider detection and MCP. */
+  deferSession?: boolean
   /**
    * Stored chat to reopen instead of starting a new one — how the launcher
    * reaches a disappeared provider's saved history (read-only).
@@ -82,6 +85,8 @@ type NativeAgentChatViewProps = {
   provider: NativeAgentProvider
   cwd: string
   session: NativeAgentSession | undefined
+  startupMessage?: string
+  startupError?: boolean
   optimisticMessages: OptimisticUserMessage[]
   entityIds: string[]
   activityExpanded: boolean
@@ -121,41 +126,83 @@ type AgentModelSettingsPickerProps = {
   onEffortChange: (value: string) => void
 }
 
-class AgentModelSettingsPicker extends React.Component<AgentModelSettingsPickerProps, { open: boolean }> {
-  override state = { open: false }
+class AgentModelSettingsPicker extends React.Component<AgentModelSettingsPickerProps, { open: boolean; expanded: boolean; query: string }> {
+  override state = { open: false, expanded: false, query: '' }
   protected root: HTMLDivElement | null = null
+  protected menu: HTMLDivElement | null = null
   protected trigger: HTMLButtonElement | null = null
+  protected searchInput: HTMLInputElement | null = null
 
   override componentDidMount(): void {
     document.addEventListener('pointerdown', this.handleOutsidePointer)
+    window.addEventListener('resize', this.handleViewportChange)
+    window.addEventListener('scroll', this.handleViewportChange, true)
   }
 
   override componentWillUnmount(): void {
     document.removeEventListener('pointerdown', this.handleOutsidePointer)
+    window.removeEventListener('resize', this.handleViewportChange)
+    window.removeEventListener('scroll', this.handleViewportChange, true)
   }
 
   protected readonly handleOutsidePointer = (event: PointerEvent): void => {
-    if (this.state.open && !this.root?.contains(event.target as Node)) {
-      this.setState({ open: false })
+    if (this.state.open && !this.root?.contains(event.target as Node) && !this.menu?.contains(event.target as Node)) {
+      this.setState({ open: false, expanded: false, query: '' })
     }
   }
 
+  protected readonly handleViewportChange = (event: Event): void => {
+    if (this.state.open && (!(event.target instanceof Node) ||
+        (!this.root?.contains(event.target) && !this.menu?.contains(event.target)))) {
+      this.forceUpdate()
+    }
+  }
+
+  protected readonly openMenu = (): void => {
+    this.setState({ open: true, expanded: false, query: '' }, () => this.searchInput?.focus())
+  }
+
+  protected readonly closeMenu = (focusTrigger = false): void => {
+    this.setState({ open: false, expanded: false, query: '' }, () => {
+      if (focusTrigger) this.trigger?.focus()
+    })
+  }
+
   override componentDidUpdate(): void {
-    if (this.props.disabled && this.state.open) this.setState({ open: false })
+    if (this.props.disabled && this.state.open) this.setState({ open: false, expanded: false, query: '' })
   }
 
   protected readonly handleKeyDown = (event: React.KeyboardEvent<HTMLDivElement>): void => {
     if (event.key === 'Escape' && this.state.open) {
       event.preventDefault()
-      this.setState({ open: false }, () => this.trigger?.focus())
+      this.closeMenu(true)
     } else if (event.key === 'ArrowDown' && !this.state.open && !this.props.disabled) {
       event.preventDefault()
-      this.setState({ open: true })
+      this.openMenu()
     }
   }
 
   override render(): React.ReactNode {
     const { model, effort, loading, disabled, changingModel, changingEffort, onModelChange, onEffortChange } = this.props
+    const query = this.state.query.trim().toLocaleLowerCase()
+    const visibleModels = model?.options.filter((entry) =>
+      entry.name.toLocaleLowerCase().includes(query) || entry.value.toLocaleLowerCase().includes(query))
+    const menuWidth = Math.min(this.state.expanded ? 640 : 340, window.innerWidth - 32)
+    const triggerBounds = this.root?.getBoundingClientRect()
+    const menuLeft = Math.max(16, Math.min(triggerBounds?.left ?? 16, window.innerWidth - menuWidth - 16))
+    const preferredHeight = this.state.expanded ? 520 : 360
+    const spaceAbove = (triggerBounds?.top ?? window.innerHeight) - 22
+    const spaceBelow = window.innerHeight - (triggerBounds?.bottom ?? window.innerHeight) - 22
+    const openAbove = spaceAbove >= preferredHeight || spaceAbove >= spaceBelow
+    const menuHeight = Math.min(preferredHeight, Math.max(80, openAbove ? spaceAbove : spaceBelow))
+    const menuStyle: React.CSSProperties = {
+      width: menuWidth,
+      left: menuLeft,
+      height: menuHeight,
+      ...(openAbove
+        ? { bottom: window.innerHeight - (triggerBounds?.top ?? window.innerHeight) + 6 }
+        : { top: (triggerBounds?.bottom ?? 0) + 6 }),
+    }
     const modelName = model?.options.find((entry) => entry.value === model.currentValue)?.name ?? model?.currentValue
     const effortName = effort?.options.find((entry) => entry.value === effort.currentValue)?.name ?? effort?.currentValue
     const label = [modelName, effortName].filter(Boolean).join(' · ') ||
@@ -163,11 +210,12 @@ class AgentModelSettingsPicker extends React.Component<AgentModelSettingsPickerP
     return (
       <div
         ref={(element) => { this.root = element }}
-        className="native-agent-settings-picker"
+        className={`native-agent-settings-picker${this.state.expanded ? ' expanded' : ''}`}
         onKeyDown={this.handleKeyDown}
         onBlur={(event) => {
-          if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
-            this.setState({ open: false })
+          const next = event.relatedTarget as Node | null
+          if (!event.currentTarget.contains(next) && !this.menu?.contains(next)) {
+            this.setState({ open: false, expanded: false, query: '' })
           }
         }}
       >
@@ -180,30 +228,66 @@ class AgentModelSettingsPicker extends React.Component<AgentModelSettingsPickerP
           aria-expanded={this.state.open}
           title={label}
           disabled={disabled}
-          onClick={() => this.state.open
-            ? this.setState({ open: false })
-            : this.setState({ open: true })}
+          onClick={() => this.state.open ? this.closeMenu() : this.openMenu()}
         >
           <span className="native-agent-settings-name">{label}</span>
         </button>
-        {this.state.open && !disabled ? (
-          <div className="native-agent-settings-menu" role="dialog" aria-label={nls.localize('rockit/agentChat/modelAndReasoning', 'Model and reasoning level')}>
+        {this.state.open && !disabled ? ReactDOM.createPortal(
+          <div
+            ref={(element) => { this.menu = element }}
+            className={`native-agent-settings-menu${this.state.expanded ? ' expanded' : ''}`}
+            role="dialog"
+            aria-label={nls.localize('rockit/agentChat/modelAndReasoning', 'Model and reasoning level')}
+            style={menuStyle}
+          >
+            <div className="native-agent-settings-content">
             {model ? (
               <div className="native-agent-settings-column native-agent-settings-models">
-                <div className="native-agent-settings-heading">{nls.localize('rockit/agentChat/model', 'Model')}</div>
+                <div className="native-agent-settings-heading-row">
+                  <div className="native-agent-settings-heading">{nls.localize('rockit/agentChat/model', 'Model')}</div>
+                  <button
+                    type="button"
+                    className="native-agent-settings-size-toggle"
+                    aria-label={this.state.expanded
+                      ? nls.localize('rockit/agentChat/compactModelList', 'Compact model selector')
+                      : nls.localize('rockit/agentChat/expandModelList', 'Expand model selector')}
+                    title={this.state.expanded
+                      ? nls.localize('rockit/agentChat/compactModelList', 'Compact model selector')
+                      : nls.localize('rockit/agentChat/expandModelList', 'Expand model selector')}
+                    aria-pressed={this.state.expanded}
+                    onClick={() => this.setState({ expanded: !this.state.expanded })}
+                  >
+                    <span className={`codicon ${this.state.expanded ? 'codicon-screen-normal' : 'codicon-link-external'}`} aria-hidden="true" />
+                  </button>
+                </div>
+                <input
+                  ref={(element) => { this.searchInput = element }}
+                  className="native-agent-settings-search"
+                  type="search"
+                  value={this.state.query}
+                  placeholder={nls.localize('rockit/agentChat/searchModels', 'Search models')}
+                  aria-label={nls.localize('rockit/agentChat/searchModels', 'Search models')}
+                  onChange={(event) => this.setState({ query: event.currentTarget.value })}
+                />
                 <div className="native-agent-settings-options">
-                  {model.options.map((entry) => (
+                  {visibleModels?.map((entry) => (
                     <button key={entry.value} type="button"
                       className={`native-agent-settings-option${entry.value === model.currentValue ? ' selected' : ''}`}
                       disabled={changingModel}
+                      title={entry.name}
                       onClick={() => {
                         if (entry.value !== model.currentValue) onModelChange(entry.value)
-                        this.setState({ open: false }, () => this.trigger?.focus())
+                        this.closeMenu(true)
                       }}>
                       <span>{entry.name}</span>
                       {entry.value === model.currentValue ? <span aria-hidden="true">✓</span> : undefined}
                     </button>
                   ))}
+                  {visibleModels?.length === 0 ? (
+                    <div className="native-agent-settings-empty">
+                      {nls.localize('rockit/agentChat/noMatchingModels', 'No matching models')}
+                    </div>
+                  ) : undefined}
                 </div>
               </div>
             ) : undefined}
@@ -215,9 +299,12 @@ class AgentModelSettingsPicker extends React.Component<AgentModelSettingsPickerP
                     <button key={entry.value} type="button"
                       className={`native-agent-settings-option${entry.value === effort.currentValue ? ' selected' : ''}`}
                       disabled={changingEffort || changingModel}
+                      title={entry.value === 'default'
+                        ? nls.localize('rockit/agentChat/automaticReasoning', 'The model provider chooses the reasoning level')
+                        : entry.name}
                       onClick={() => {
                         if (entry.value !== effort.currentValue) onEffortChange(entry.value)
-                        this.setState({ open: false }, () => this.trigger?.focus())
+                        this.closeMenu(true)
                       }}>
                       <span>{entry.name}</span>
                       {entry.value === effort.currentValue ? <span aria-hidden="true">✓</span> : undefined}
@@ -226,8 +313,9 @@ class AgentModelSettingsPicker extends React.Component<AgentModelSettingsPickerP
                 </div>
               </div>
             ) : undefined}
+            </div>
           </div>
-        ) : undefined}
+        , document.body) : undefined}
       </div>
     )
   }
@@ -434,8 +522,10 @@ class NativeAgentChatView extends React.Component<
             >
               {nls.localize('rockit/agentChat/copy', 'Copy')}
             </button>
-            <div className={`native-agent-chat-status status-${session?.status ?? 'starting'}`}>
-              {this.localizeSessionStatus(session?.status ?? 'starting')}
+            <div className={`native-agent-chat-status status-${this.props.startupError ? 'error' : session?.status ?? 'starting'}`}>
+              {this.props.startupError
+                ? nls.localize('rockit/agentChat/statusError', 'Error')
+                : this.localizeSessionStatus(session?.status ?? 'starting')}
             </div>
           </div>
         </div>
@@ -452,11 +542,14 @@ class NativeAgentChatView extends React.Component<
               item.type === 'assistant-turn' && item.id === workingTurnId ? working : undefined,
             ))
           ) : (
-            <div className="native-agent-chat-empty">
-              {nls.localize(
+            <div className="native-agent-chat-empty" role={this.props.startupMessage ? 'status' : undefined}>
+              {this.props.startupMessage && !this.props.startupError
+                ? <span className="native-agent-startup-spinner" aria-hidden="true" />
+                : undefined}
+              <span>{this.props.startupMessage ?? nls.localize(
                 'rockit/agentChat/emptyPrompt',
                 'Ask the agent to curate, validate, or explain this RO-Crate.',
-              )}
+              )}</span>
             </div>
           )}
           {working.show && !workingTurnId ? (
@@ -475,9 +568,10 @@ class NativeAgentChatView extends React.Component<
               'rockit/agentChat/promptPlaceholder',
               'Ask about this RO-Crate...',
             )}
+            title={nls.localize('rockit/agentChat/sendShortcut', 'Enter to send · Shift+Enter for a new line')}
             onChange={this.handleDraftChange}
             onKeyDown={this.handleKeyDown}
-            disabled={sending || this.props.session?.readOnly}
+            disabled={!session || sending || session.readOnly}
           />
           <div className="native-agent-chat-actions">
             {session?.model || session?.effort || this.props.modelOptionsLoading ? (
@@ -493,25 +587,27 @@ class NativeAgentChatView extends React.Component<
               />
             ) : undefined}
             <div className="native-agent-send-actions">
-              <button
-                type="button"
-                disabled={!session || session.status !== 'running'}
-                onClick={this.handleCancel}
-              >
-                {nls.localize('rockit/agentChat/stop', 'Stop')}
-              </button>
-              <button
-                type="submit"
-                disabled={
-                  !draft.trim() ||
-                  sending ||
-                  session?.status === 'running' ||
-                  session?.readOnly ||
-                  this.state.signingIn
-                }
-              >
-                {nls.localize('rockit/agentChat/send', 'Send')}
-              </button>
+              {session?.status === 'running' ? (
+                <button
+                  type="button"
+                  className="native-agent-send-button is-stop"
+                  aria-label={nls.localize('rockit/agentChat/stopResponse', 'Stop response')}
+                  title={nls.localize('rockit/agentChat/stopResponse', 'Stop response')}
+                  onClick={this.handleCancel}
+                >
+                  <span className="native-agent-stop-symbol" aria-hidden="true" />
+                </button>
+              ) : (
+                <button
+                  type="submit"
+                  className="native-agent-send-button is-send"
+                  aria-label={nls.localize('rockit/agentChat/send', 'Send')}
+                  title={nls.localize('rockit/agentChat/sendShortcut', 'Enter to send · Shift+Enter for a new line')}
+                  disabled={!session || !draft.trim() || sending || session.readOnly || this.state.signingIn}
+                >
+                  <span className="codicon codicon-arrow-up" aria-hidden="true" />
+                </button>
+              )}
             </div>
           </div>
         </form>
@@ -1454,9 +1550,10 @@ class NativeAgentChatView extends React.Component<
       void this.searchPromptHistory()
       return
     }
-    if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') {
+    if (event.key === 'Enter' && !event.shiftKey && !event.altKey &&
+        !event.nativeEvent.isComposing && event.keyCode !== 229) {
       event.preventDefault()
-      void this.submitDraft()
+      if (!event.repeat) void this.submitDraft()
       return
     }
     if (event.key === 'ArrowUp' && this.shouldNavigatePromptHistory(event.currentTarget, 'previous')) {
@@ -1658,6 +1755,8 @@ export class NativeAgentChatWidget extends ReactWidget {
   protected readonly connectionSource: WebSocketConnectionSource
 
   protected session: NativeAgentSession | undefined
+  protected startupMessage: string | undefined
+  protected startupError = false
   protected readonly modelOptionsLoadedFor = new Set<string>()
   protected provider: NativeAgentProvider = 'codex'
   protected cwd = ''
@@ -1748,6 +1847,16 @@ export class NativeAgentChatWidget extends ReactWidget {
     this.provider = options.provider
     this.cwd = options.cwd
     this.mcpServer = options.mcpServer
+    this.startupMessage = nls.localize(
+      'rockit/agentChat/preparingMcp',
+      'Preparing the agent and RO-Crate MCP connection…',
+    )
+    this.startupError = false
+    this.updateTitle()
+    this.update()
+    if (options.deferSession) {
+      return
+    }
     // A widget without an MCP server is an offline history widget: every
     // session it starts is history-only (read-only, no adapter), so it can
     // never produce a send-capable chat missing the RO-Crate proxy — the
@@ -1765,11 +1874,18 @@ export class NativeAgentChatWidget extends ReactWidget {
       return
     }
     this.session = session
+    this.startupMessage = undefined
     void this.loadModelOptions(session.id)
     await this.refreshPromptHistory()
     this.updateTitle()
     this.update()
     void this.maybePromptForDataverseCrateReplacement()
+  }
+
+  showStartupError(message: string): void {
+    this.startupMessage = message
+    this.startupError = true
+    this.update()
   }
 
   override dispose(): void {
@@ -1816,6 +1932,8 @@ export class NativeAgentChatWidget extends ReactWidget {
         provider={this.provider}
         cwd={this.cwd}
         session={this.session}
+        startupMessage={this.startupMessage}
+        startupError={this.startupError}
         optimisticMessages={this.optimisticMessages}
         entityIds={this.getEntityIds()}
         activityExpanded={this.appStateService.nativeAgentActivityExpanded}

@@ -363,6 +363,21 @@
   text-align: center;
 }
 
+.native-agent-startup-spinner {
+  display: block;
+  width: 22px;
+  height: 22px;
+  margin: 0 auto 12px;
+  border: 2px solid var(--theia-editorWidget-border);
+  border-top-color: var(--theia-progressBar-background);
+  border-radius: 50%;
+  animation: native-agent-startup-spin 0.8s linear infinite;
+}
+
+@keyframes native-agent-startup-spin {
+  to { transform: rotate(360deg); }
+}
+
 .native-agent-message {
   border: 1px solid var(--theia-editorWidget-border);
   border-radius: 10px;
@@ -835,6 +850,10 @@
   align-items: center;
 }
 
+.native-agent-settings-picker.expanded {
+  max-width: min(420px, calc(100% - 112px));
+}
+
 .native-agent-settings-trigger {
   box-sizing: border-box;
   display: flex;
@@ -883,20 +902,30 @@
 }
 
 .native-agent-settings-menu {
-  position: absolute;
-  bottom: calc(100% + 6px);
-  left: 0;
-  z-index: 5;
+  position: fixed;
+  z-index: 1000;
   box-sizing: border-box;
   display: flex;
+  flex-direction: column;
   width: min(340px, calc(100vw - 64px));
-  max-height: min(360px, 55vh);
+  height: 360px;
+  max-height: calc(100vh - 32px);
   overflow: hidden;
   padding: 6px;
   border: 1px solid var(--theia-editorWidget-border);
   border-radius: 10px;
   background: var(--theia-dropdown-background, var(--theia-editorWidget-background));
   box-shadow: 0 8px 24px color-mix(in srgb, #000 25%, transparent);
+}
+
+.native-agent-settings-menu.expanded {
+  height: 520px;
+}
+
+.native-agent-settings-content {
+  display: flex;
+  flex: 1 1 auto;
+  min-height: 0;
 }
 
 .native-agent-settings-column {
@@ -922,18 +951,78 @@
   padding-left: 0;
 }
 
+.native-agent-settings-menu.expanded .native-agent-settings-efforts {
+  flex: 0 0 145px;
+}
+
+.native-agent-settings-heading-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+}
+
 .native-agent-settings-heading {
   color: var(--theia-descriptionForeground);
   font-size: 11px;
   padding: 6px 8px 8px;
 }
 
+.native-agent-settings-size-toggle {
+  display: flex;
+  width: 24px;
+  height: 24px;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--theia-textLink-foreground, var(--theia-descriptionForeground));
+  cursor: pointer;
+  padding: 0;
+}
+
+.native-agent-settings-size-toggle .codicon {
+  font-size: 15px;
+}
+
+.native-agent-settings-size-toggle:hover,
+.native-agent-settings-size-toggle:focus-visible {
+  background: var(--theia-list-hoverBackground);
+  outline: none;
+}
+
+.native-agent-settings-search {
+  box-sizing: border-box;
+  width: calc(100% - 12px);
+  margin: 0 6px 6px;
+  padding: 5px 7px;
+  border: 1px solid var(--theia-input-border, var(--theia-editorWidget-border));
+  border-radius: 5px;
+  background: var(--theia-input-background);
+  color: var(--theia-input-foreground);
+  font: inherit;
+  font-size: 12px;
+}
+
+.native-agent-settings-search:focus-visible {
+  border-color: var(--theia-focusBorder);
+  outline: none;
+}
+
+.native-agent-settings-empty {
+  color: var(--theia-descriptionForeground);
+  font-size: 12px;
+  padding: 8px;
+}
+
 .native-agent-settings-options {
+  flex: 1 1 auto;
   min-height: 0;
   overflow-y: auto;
 }
 
-.native-agent-chat-actions .native-agent-settings-option {
+.native-agent-settings-menu .native-agent-settings-option {
   display: flex;
   width: 100%;
   min-height: 29px;
@@ -949,38 +1038,78 @@
   text-align: left;
 }
 
-.native-agent-chat-actions .native-agent-settings-option:hover,
-.native-agent-chat-actions .native-agent-settings-option:focus-visible {
+.native-agent-settings-menu .native-agent-settings-option:hover,
+.native-agent-settings-menu .native-agent-settings-option:focus-visible {
   background: var(--theia-list-hoverBackground);
   outline: none;
 }
 
-.native-agent-chat-actions .native-agent-settings-option.selected {
+.native-agent-settings-menu .native-agent-settings-option.selected {
   color: var(--theia-input-foreground);
   font-weight: 600;
 }
 
-.native-agent-chat-actions .native-agent-settings-option:disabled {
+.native-agent-settings-menu .native-agent-settings-option:disabled {
   cursor: default;
   opacity: 0.5;
+}
+
+.native-agent-settings-menu.expanded .native-agent-settings-models .native-agent-settings-option span:first-child {
+  overflow: visible;
+  overflow-wrap: anywhere;
+  text-overflow: clip;
+  white-space: normal;
 }
 
 .native-agent-send-actions {
   display: flex;
   flex: 0 0 auto;
-  gap: 8px;
   margin-left: auto;
 }
 
-.native-agent-send-actions button {
+.native-agent-send-button {
+  display: inline-flex;
+  width: 32px;
+  height: 32px;
+  align-items: center;
+  justify-content: center;
   border: 1px solid var(--theia-button-border, transparent);
-  border-radius: 4px;
+  border-radius: 50%;
   background: var(--theia-button-background);
   color: var(--theia-button-foreground);
-  padding: 4px 10px;
+  cursor: pointer;
+  padding: 0;
 }
 
-.native-agent-send-actions button:disabled {
+.native-agent-send-button .codicon {
+  font-size: 16px;
+}
+
+.native-agent-send-button.is-stop {
+  border-color: transparent;
+  background: #e54850;
+  color: #fff;
+}
+
+.native-agent-stop-symbol {
+  display: block;
+  width: 10px;
+  height: 10px;
+  border-radius: 2px;
+  background: currentColor;
+}
+
+.native-agent-send-button:hover:not(:disabled) {
+  filter: brightness(1.12);
+}
+
+.native-agent-send-button:focus-visible {
+  outline: 2px solid var(--theia-focusBorder);
+  outline-offset: 2px;
+}
+
+.native-agent-send-button:disabled {
+  cursor: default;
   opacity: 0.5;
 }
 
