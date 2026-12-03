@@ -104,7 +104,6 @@ type NativeAgentChatViewProps = {
   modelOptionsLoading: boolean
   onSend: (text: string) => Promise<void>
   onError: (error: unknown) => void
-  promptHistory: string[]
 }
 
 type NativeAgentChatViewState = {
@@ -426,8 +425,6 @@ class NativeAgentChatView extends React.Component<
   protected followChatEnd = true
   protected scrollFrame: number | undefined
   protected autoScrollPending = false
-  protected promptHistoryIndex: number | undefined
-  protected draftBeforeHistory = ''
   protected readonly markdown = this.createMarkdownRenderer()
 
   protected createMarkdownRenderer(): MarkdownIt {
@@ -1556,61 +1553,6 @@ class NativeAgentChatView extends React.Component<
       if (!event.repeat) void this.submitDraft()
       return
     }
-    if (event.key === 'ArrowUp' && this.shouldNavigatePromptHistory(event.currentTarget, 'previous')) {
-      event.preventDefault()
-      this.navigatePromptHistory('previous')
-      return
-    }
-    if (event.key === 'ArrowDown' && this.shouldNavigatePromptHistory(event.currentTarget, 'next')) {
-      event.preventDefault()
-      this.navigatePromptHistory('next')
-    }
-  }
-
-  protected shouldNavigatePromptHistory(
-    textarea: HTMLTextAreaElement,
-    direction: 'previous' | 'next',
-  ): boolean {
-    if (!this.props.promptHistory.length) {
-      return false
-    }
-    if (!this.state.draft.trim()) {
-      return true
-    }
-    const cursor = textarea.selectionStart
-    if (textarea.selectionStart !== textarea.selectionEnd) {
-      return false
-    }
-    if (direction === 'previous') {
-      return !textarea.value.slice(0, cursor).includes('\n')
-    }
-    return !textarea.value.slice(cursor).includes('\n')
-  }
-
-  protected navigatePromptHistory(direction: 'previous' | 'next'): void {
-    const history = this.props.promptHistory
-    if (!history.length) {
-      return
-    }
-    if (this.promptHistoryIndex === undefined) {
-      this.draftBeforeHistory = this.state.draft
-      if (direction === 'next') {
-        return
-      }
-      this.promptHistoryIndex = 0
-      this.setState({ draft: history[0] })
-      return
-    }
-    const nextIndex = direction === 'previous'
-      ? Math.min(this.promptHistoryIndex + 1, history.length - 1)
-      : this.promptHistoryIndex - 1
-    if (nextIndex < 0) {
-      this.promptHistoryIndex = undefined
-      this.setState({ draft: this.draftBeforeHistory })
-      return
-    }
-    this.promptHistoryIndex = nextIndex
-    this.setState({ draft: history[nextIndex] })
   }
 
   protected readonly handleSubmit = (event: React.FormEvent): void => {
@@ -1659,8 +1601,6 @@ class NativeAgentChatView extends React.Component<
   protected async searchPromptHistory(): Promise<void> {
     const selected = await this.props.onSearchPromptHistory()
     if (selected !== undefined) {
-      this.promptHistoryIndex = undefined
-      this.draftBeforeHistory = ''
       this.setState({ draft: selected })
     }
   }
@@ -1767,7 +1707,6 @@ export class NativeAgentChatWidget extends ReactWidget {
   protected readonly promptedDataverseUploadKeys = new Set<string>()
   protected dataverseReplacementPrompt: Promise<void> | undefined
   protected backendCloseRequested = false
-  protected promptHistory: string[] = []
   protected optimisticMessages: OptimisticUserMessage[] = []
   protected sessionRefreshTimer: number | undefined
   protected sessionRefreshUntil = 0
@@ -1876,7 +1815,6 @@ export class NativeAgentChatWidget extends ReactWidget {
     this.session = session
     this.startupMessage = undefined
     void this.loadModelOptions(session.id)
-    await this.refreshPromptHistory()
     this.updateTitle()
     this.update()
     void this.maybePromptForDataverseCrateReplacement()
@@ -1952,7 +1890,6 @@ export class NativeAgentChatWidget extends ReactWidget {
           !this.modelOptionsLoadedFor.has(this.session.id)}
         onSend={this.handleSend}
         onError={this.handleError}
-        promptHistory={this.promptHistory}
       />
     )
   }
@@ -1979,15 +1916,6 @@ export class NativeAgentChatWidget extends ReactWidget {
 
   protected readonly handleSearchPromptHistory = async (): Promise<string | undefined> => {
     return this.showPromptHistorySearch()
-  }
-
-  protected async refreshPromptHistory(): Promise<void> {
-    const entries = await this.nativeAgentService.listPromptHistory({
-      cwd: this.cwd,
-      provider: this.provider,
-      limit: 200,
-    })
-    this.promptHistory = entries.map((entry) => entry.text)
   }
 
   protected async showPromptHistorySearch(): Promise<string | undefined> {
@@ -2187,7 +2115,6 @@ export class NativeAgentChatWidget extends ReactWidget {
         ),
       )
     }
-    await this.refreshPromptHistory()
     this.updateTitle()
     this.update()
   }
@@ -2232,7 +2159,6 @@ export class NativeAgentChatWidget extends ReactWidget {
     if (previous) {
       await this.closeLiveSession(previous.id)
     }
-    await this.refreshPromptHistory()
     this.updateTitle()
     this.update()
   }
@@ -2899,7 +2825,6 @@ export class NativeAgentChatWidget extends ReactWidget {
       // gone — has nothing left to refresh or prompt here.
       return
     }
-    await this.refreshPromptHistory()
     this.update()
     this.scheduleSessionRefresh(750)
     void this.maybePromptForDataverseCrateReplacement()
