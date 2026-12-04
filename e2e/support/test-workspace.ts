@@ -4,7 +4,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // ******************************************************************************************
 
-import { cp, mkdtemp, rm, stat } from 'node:fs/promises'
+import { cp, mkdir, mkdtemp, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import * as path from 'node:path'
 import { test as base, expect } from '@playwright/test'
@@ -18,6 +18,7 @@ export interface TestWorkspace {
 }
 
 interface WorkspaceOptions {
+  workspaceFixtureFiles: Record<string, string>
   workspaceFixtureName: string
 }
 
@@ -39,9 +40,10 @@ const fixturePathFor = (fixtureName: string): string => {
 }
 
 export const test = base.extend<WorkspaceOptions & WorkspaceFixtures>({
+  workspaceFixtureFiles: [{}, { option: true }],
   workspaceFixtureName: ['basic-ro-crate', { option: true }],
 
-  testWorkspace: async ({ workspaceFixtureName }, use) => {
+  testWorkspace: async ({ workspaceFixtureFiles, workspaceFixtureName }, use) => {
     const sourcePath = fixturePathFor(workspaceFixtureName)
     const sourceStats = await stat(sourcePath).catch(() => undefined)
 
@@ -56,13 +58,23 @@ export const test = base.extend<WorkspaceOptions & WorkspaceFixtures>({
 
     try {
       await cp(sourcePath, workspacePath, { recursive: true })
+      for (const [relativePath, content] of Object.entries(workspaceFixtureFiles)) {
+        const filePath = path.join(workspacePath, relativePath)
+        await mkdir(path.dirname(filePath), { recursive: true })
+        await writeFile(filePath, content)
+      }
       await use({
         fixtureName: workspaceFixtureName,
         metadataPath: path.join(workspacePath, 'ro-crate-metadata.json'),
         path: workspacePath,
       })
     } finally {
-      await rm(temporaryRoot, { force: true, recursive: true, maxRetries: 5, retryDelay: 200 })
+      await rm(temporaryRoot, {
+        force: true,
+        recursive: true,
+        maxRetries: 5,
+        retryDelay: 200,
+      })
     }
   },
 })

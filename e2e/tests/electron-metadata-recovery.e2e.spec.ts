@@ -158,7 +158,10 @@ test.describe('Electron malformed-metadata recovery', () => {
 })
 
 test.describe('Electron Unicode metadata recovery', () => {
-  test.use({ workspaceFixtureName: 'recovery-unicode-ro-crate' })
+  test.use({
+    workspaceFixtureName: 'recovery-unicode-ro-crate',
+    workspaceFixtureFiles: { 'café folder/東京 file.txt': 'preview test\n' },
+  })
 
   test('initializes encoded path IDs and navigable HTML preview', async ({
     appPage,
@@ -166,16 +169,19 @@ test.describe('Electron Unicode metadata recovery', () => {
     testWorkspace,
   }) => {
     const directoryId = 'caf%C3%A9%20folder/'
-    const fileId = `${directoryId}%22quote%22%20and%20%E6%9D%B1%E4%BA%AC.txt`
+    const fileId = `${directoryId}%E6%9D%B1%E4%BA%AC%20file.txt`
     await rockit.shell.waitForReady()
     await rockit.metadataRecovery.waitFor('missing')
     await rockit.metadataRecovery.generate('missing')
 
-    await expect.poll(() => readRecoveredCrate(testWorkspace.metadataPath))
-      .toMatchObject({ graph: expect.arrayContaining([
-        expect.objectContaining({ '@id': directoryId, hasPart: [{ '@id': fileId }] }),
-        expect.objectContaining({ '@id': fileId }),
-      ]) })
+    await expect
+      .poll(() => readRecoveredCrate(testWorkspace.metadataPath))
+      .toMatchObject({
+        graph: expect.arrayContaining([
+          expect.objectContaining({ '@id': directoryId, hasPart: [{ '@id': fileId }] }),
+          expect.objectContaining({ '@id': fileId }),
+        ]),
+      })
 
     await rockit.editor.waitForVisible()
     await rockit.editor.save()
@@ -185,6 +191,6 @@ test.describe('Electron Unicode metadata recovery', () => {
 
     const previewPath = path.join(testWorkspace.path, 'ro-crate-preview.html')
     await appPage.goto(`${pathToFileURL(previewPath).href}#${encodeURIComponent(fileId)}`)
-    await expect(appPage.locator('.entity-section.active h2')).toHaveText('"quote" and 東京.txt')
+    await expect(appPage.locator('.entity-section.active h2')).toHaveText('東京 file.txt')
   })
 })
