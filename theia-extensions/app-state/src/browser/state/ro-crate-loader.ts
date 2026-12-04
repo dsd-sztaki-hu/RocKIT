@@ -10,6 +10,8 @@ import type {
 } from '@theia/core/lib/browser'
 import type { Disposable } from '@theia/core'
 import { PreferenceScope } from '@theia/core'
+import { findDuplicateRoCrateIds, type DuplicateEntityId } from '../../common/duplicate-ro-crate-ids'
+import { RoCrateDuplicateIdsDialog } from './ro-crate-duplicate-ids-dialog'
 import { CommandService, MessageService, PreferenceService } from '@theia/core/lib/common'
 import { nls } from '@theia/core/lib/common/nls'
 import { URI } from '@theia/core/lib/common/uri'
@@ -72,6 +74,9 @@ class RoCrateOpeningDeferredError extends Error {
 
 @injectable()
 export class RoCrateLoaderContribution implements FrontendApplicationContribution {
+    protected duplicateIdsDialog?: RoCrateDuplicateIdsDialog
+    protected blockedMetadataUri?: URI
+    protected blockedDuplicateIds: DuplicateEntityId[] = []
     @inject(AppStateService)
     protected readonly appStateService: AppStateService
 
@@ -231,7 +236,7 @@ export class RoCrateLoaderContribution implements FrontendApplicationContributio
         try {
             const crate = await this.loadRoCrateWithNormalization(roCrateUri)
             const approval = await this.loadRoCrateApprovalForMetadata(roCrateUri)
-            const changed = this.applyRevertedState(crate, approval)
+            const changed = this.applyRevertedState(crate, approval, roCrateUri)
             await this.refreshProfileList(crate)
             await this.refreshCompleteProfile(crate)
             return changed
@@ -283,7 +288,7 @@ export class RoCrateLoaderContribution implements FrontendApplicationContributio
                     try {
                         const crate = await this.loadRoCrateWithNormalization(roCrateUri)
                         const approval = await this.loadRoCrateApprovalForMetadata(roCrateUri)
-                        this.updateState(crate, false, approval)
+                        this.updateState(crate, false, approval, roCrateUri)
                         await this.refreshProfileList(crate)
                         await this.refreshCompleteProfile(crate)
                     } catch (parseError) {
@@ -351,7 +356,7 @@ export class RoCrateLoaderContribution implements FrontendApplicationContributio
         try {
             const crate = await this.loadRoCrateWithNormalization(roCrateUri)
             const approval = await this.loadRoCrateApprovalForMetadata(roCrateUri)
-            this.updateState(crate, false, approval)
+            this.updateState(crate, false, approval, roCrateUri)
             await this.refreshProfileList(crate)
             await this.refreshCompleteProfile(crate)
         } catch (error) {
@@ -371,12 +376,82 @@ export class RoCrateLoaderContribution implements FrontendApplicationContributio
         metadataUri: URI,
     ): Promise<Record<string, any>> {
         const crate = await this.readRoCrateJson(metadataUri)
+        await this.ensureUniqueEntityIds(metadataUri, crate)
         const crateWithNormalizedIds = await this.ensureRelativeIdsIfNeeded(metadataUri, crate)
         return this.ensureEntityNames(metadataUri, crateWithNormalizedIds)
     }
 
     private async readRoCrateJson(metadataUri: URI): Promise<Record<string, any>> {
         return JSON.parse(await readUtf8TextFile(this.fileService, metadataUri))
+    }
+
+    protected async ensureUniqueEntityIds(metadataUri: URI, crate: Record<string, any>): Promise<void> {
+        const duplicates = findDuplicateRoCrateIds(crate)
+        if (!duplicates.length) {
+            this.clearDuplicateIdsPause()
+            return
+        }
+        await this.pauseForDuplicateIds(metadataUri, duplicates)
+        throw new RoCrateOpeningDeferredError()
+    }
+
+    protected async pauseForDuplicateIds(metadataUri: URI, duplicates: DuplicateEntityId[], showDialog = false): Promise<void> {
+        const firstDetection = !this.blockedMetadataUri
+        this.blockedMetadataUri = metadataUri
+        this.blockedDuplicateIds = duplicates
+        this.updateState(undefined, false)
+        this.appStateService.profileList = undefined
+        this.appStateService.completeProfile = undefined
+        this.duplicateIdsDialog?.setDuplicates(duplicates)
+        if ((firstDetection || showDialog) && !this.duplicateIdsDialog) {
+            // Let startup and the original key event finish before opening a modal.
+            setTimeout(() => { void this.showDuplicateIdsDialog().catch(error => {
+                console.error('Failed to show duplicate entity IDs:', error)
+            }) }, 0)
+        }
+    }
+
+    protected clearDuplicateIdsPause(): void {
+        this.blockedMetadataUri = undefined
+        this.blockedDuplicateIds = []
+        this.duplicateIdsDialog?.close()
+        this.duplicateIdsDialog?.dispose()
+        this.duplicateIdsDialog = undefined
+    }
+
+    protected async showDuplicateIdsDialog(): Promise<void> {
+        const metadataUri = this.blockedMetadataUri
+        if (!metadataUri || this.duplicateIdsDialog) return
+        const dialog = new RoCrateDuplicateIdsDialog(this.blockedDuplicateIds, () => this.recheckDuplicateIds())
+        this.duplicateIdsDialog = dialog
+        try {
+            await dialog.open()
+            if (this.blockedMetadataUri?.toString() !== metadataUri.toString()) return
+            await this.commandService.executeCommand(WorkspaceCommands.CLOSE.id)
+        } finally {
+            if (this.duplicateIdsDialog === dialog) this.duplicateIdsDialog = undefined
+        }
+    }
+
+    protected async recheckDuplicateIds(): Promise<void> {
+        const metadataUri = this.blockedMetadataUri
+        if (!metadataUri) return
+        let crate: Record<string, any>
+        try {
+            crate = await this.readRoCrateJson(metadataUri)
+        } catch {
+            const message = nls.localize('rockit/appState/duplicateIds/parseError', 'The metadata JSON could not be read or parsed. Correct the file and save it before checking again.')
+            this.duplicateIdsDialog?.showReadError(message)
+            this.messageService.error(message)
+            return
+        }
+        if (this.blockedMetadataUri?.toString() !== metadataUri.toString()) return
+        const duplicates = findDuplicateRoCrateIds(crate)
+        if (duplicates.length) {
+            await this.pauseForDuplicateIds(metadataUri, duplicates, true)
+        } else {
+            await this.refresh()
+        }
     }
 
     private async ensureEntityNames(
@@ -512,85 +587,38 @@ export class RoCrateLoaderContribution implements FrontendApplicationContributio
         }
 
         const dialog = new RoCrateIdConversionDialog()
+        const isCurrentMetadata = () =>
+            this.workspaceService.tryGetRoots()?.[0]?.resource
+                .resolve('ro-crate-metadata.json').toString() === metadataUri.toString()
 
-        try {
-            const maybePromise = dialog.open()
-            if (maybePromise && typeof (maybePromise as any).then === 'function') {
-                ;(maybePromise as Promise<boolean>)
-                    .then((shouldConvert) => {
-                        if (!shouldConvert) {
-                            return
-                        }
-                        void (async () => {
-                            try {
-                                await this.commandService.executeCommand(
-                                    REMOTE_RO_CRATE_CONVERSION_COMMAND_ID,
-                                )
-                                const converted = await this.readRoCrateJson(metadataUri)
-                                this.updateState(converted, false)
-                                try {
-                                    await this.refreshProfileList(converted)
-                                    await this.refreshCompleteProfile(converted)
-                                } catch (err) {
-                                    console.error('Error refreshing complete profile after conversion', err)
-                                }
-                                this.messageService.info(
-                                    nls.localize(
-                                        'rockit/appState/idConversion/completed',
-                                        'RO-Crate IDs converted to workspace-relative paths.',
-                                    ),
-                                )
-                            } catch (error) {
-                                console.error('RO-Crate conversion failed', error)
-                                this.messageService.error(
-                                    nls.localize(
-                                        'rockit/appState/idConversion/failed',
-                                        'Failed to update RO-Crate metadata to workspace-relative IDs.',
-                                    ),
-                                )
-                            }
-                        })()
-                    })
-                    .catch((err) => {
-                        console.error('RoCrateIdConversionDialog failed:', err)
-                    })
-            } else {
-                const shouldConvert = Boolean(maybePromise)
-                if (shouldConvert) {
-                    void (async () => {
-                        try {
-                            await this.commandService.executeCommand(
-                                REMOTE_RO_CRATE_CONVERSION_COMMAND_ID,
-                            )
-                            const converted = await this.readRoCrateJson(metadataUri)
-                            this.updateState(converted, false)
-                            try {
-                                await this.refreshProfileList(converted)
-                                await this.refreshCompleteProfile(converted)
-                            } catch (err) {
-                                console.error('Error refreshing complete profile after conversion', err)
-                            }
-                            this.messageService.info(
-                                nls.localize(
-                                    'rockit/appState/idConversion/completed',
-                                    'RO-Crate IDs converted to workspace-relative paths.',
-                                ),
-                            )
-                        } catch (error) {
-                            console.error('RO-Crate conversion failed', error)
-                            this.messageService.error(
-                                nls.localize(
-                                    'rockit/appState/idConversion/failed',
-                                    'Failed to update RO-Crate metadata to workspace-relative IDs.',
-                                ),
-                            )
-                        }
-                    })()
-                }
+        void dialog.open().then(async (shouldConvert) => {
+            if (!shouldConvert || !isCurrentMetadata()) {
+                return
             }
-        } catch (err) {
-            console.error('Failed to open RoCrateIdConversionDialog:', err)
-        }
+
+            const converted = await this.commandService.executeCommand<boolean>(
+                REMOTE_RO_CRATE_CONVERSION_COMMAND_ID,
+            )
+            if (!converted || !isCurrentMetadata()) {
+                return
+            }
+
+            const currentCrate = this.appStateService.roCrate
+            try {
+                await this.refreshProfileList(currentCrate)
+                await this.refreshCompleteProfile(currentCrate)
+            } catch (error) {
+                console.error('Error refreshing complete profile after conversion:', error)
+            }
+        }).catch((error) => {
+            console.error('RO-Crate conversion failed:', error)
+            void this.messageService.error(
+                nls.localize(
+                    'rockit/appState/idConversion/failed',
+                    'Failed to update RO-Crate metadata to workspace-relative IDs.',
+                ),
+            )
+        })
 
         return crate
     }
@@ -677,22 +705,27 @@ export class RoCrateLoaderContribution implements FrontendApplicationContributio
         content: Record<string, any> | undefined,
         isInvalid: boolean,
         roCrateApproval?: RoCrateApprovalFile,
+        metadataUri?: URI,
     ): void {
         this.roCrateHistoryService.clear()
         this.lastObservedConformsToKey = this.buildConformsToKey(content)
+        this.appStateService.roCrateMetadataUri = metadataUri?.toString()
         this.appStateService.roCrate = content
         this.appStateService.roCrateApproval = content ? roCrateApproval : undefined
         this.appStateService.isROCrateInvalid = isInvalid
         this.appStateService.setRoCrateSnapshot(content)
+        this.appStateService.setRoCrateApprovalSnapshot(content ? roCrateApproval : undefined)
         this.appStateService.dirty = false
         this.lastKnownMetadataJson = this.normalizeCrate(content)
     }
 
     private applyRevertedState(
         content: Record<string, any>,
-        roCrateApproval?: RoCrateApprovalFile,
+        roCrateApproval: RoCrateApprovalFile | undefined,
+        metadataUri: URI,
     ): boolean {
         this.lastObservedConformsToKey = this.buildConformsToKey(content)
+        this.appStateService.roCrateMetadataUri = metadataUri.toString()
         const changed = this.roCrateHistoryService.applyRoCrateChange(content, {
             label: nls.localize(
                 'rockit/appState/externalChanges/revertHistory',
@@ -711,6 +744,7 @@ export class RoCrateLoaderContribution implements FrontendApplicationContributio
         })
         this.appStateService.isROCrateInvalid = false
         this.appStateService.setRoCrateSnapshot(content)
+        this.appStateService.setRoCrateApprovalSnapshot(roCrateApproval)
         this.appStateService.dirty = false
         this.lastKnownMetadataJson = this.normalizeCrate(content)
         return changed
@@ -738,6 +772,7 @@ export class RoCrateLoaderContribution implements FrontendApplicationContributio
     }
 
     protected disposeMetadataWatch(): void {
+        this.clearDuplicateIdsPause()
         this.metadataWatchDisposable?.dispose()
         this.metadataChangeDisposable?.dispose()
         this.metadataWatchDisposable = undefined
@@ -757,6 +792,8 @@ export class RoCrateLoaderContribution implements FrontendApplicationContributio
 
     protected async handleExternalMetadataChange(): Promise<void> {
         this.pendingExternalCheck = undefined
+        // External repairs are checked explicitly by the duplicate-ID dialog.
+        if (this.blockedMetadataUri) return
         if (this.appStateService.wasRoCrateSavedRecently()) {
             return
         }
@@ -798,6 +835,11 @@ export class RoCrateLoaderContribution implements FrontendApplicationContributio
             return
         }
 
+        const duplicates = findDuplicateRoCrateIds(parsed)
+        if (duplicates.length) {
+            await this.pauseForDuplicateIds(metadataUri, duplicates)
+            return
+        }
         const normalized = this.normalizeCrate(parsed)
         if (!normalized) {
             return
@@ -969,7 +1011,7 @@ export class RoCrateLoaderContribution implements FrontendApplicationContributio
                 metadataUri,
                 crate,
             )
-            this.updateState(crate, false, approval)
+            this.updateState(crate, false, approval, metadataUri)
             await this.refreshProfileList(crate)
             await this.refreshCompleteProfile(crate)
         } catch (error) {
@@ -1352,7 +1394,7 @@ export class RoCrateLoaderContribution implements FrontendApplicationContributio
             }
         }
 
-        this.appStateService.updateState((prev) => ({
+        this.appStateService.updateState(() => ({
             profileList: nextList.length ? nextList : undefined,
         }))
     }
@@ -1420,7 +1462,7 @@ export class RoCrateLoaderContribution implements FrontendApplicationContributio
             profileListItems.push(loadedProfile)
         }
 
-        this.appStateService.updateState((prev) => ({
+        this.appStateService.updateState(() => ({
             profileList: profileListItems.length ? profileListItems : undefined,
         }))
     }

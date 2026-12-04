@@ -177,6 +177,7 @@ class ZenodoCreateOperation {
       pid: depositionId,
       target,
       repository: this.normalizeBaseUrl(repository.baseUrl),
+      repositoryId: repository.id,
       mappingFile,
       crosswalkFile: crosswalkId,
       syncType: 'create',

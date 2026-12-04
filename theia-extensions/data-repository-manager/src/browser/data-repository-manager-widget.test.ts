@@ -9,6 +9,22 @@ import 'reflect-metadata'
 const mockConfigDialogOpen = jest.fn()
 const mockConfigDialogConstructor = jest.fn()
 const mockDeleteDialogOpen = jest.fn()
+const mockLinkDialogOpen = jest.fn()
+const mockSelectorOpen = jest.fn()
+const mockSelectorConstructor = jest.fn()
+
+jest.mock('./components/arp-ro-crate-import-dialog', () => ({
+  ArpRoCrateImportDialog: class {
+    open = () => mockLinkDialogOpen()
+  },
+}))
+
+jest.mock('./components/data-repository-selector-dialog', () => ({
+  DataRepositorySelectorDialog: class {
+    constructor(...args: unknown[]) { mockSelectorConstructor(...args) }
+    open = () => mockSelectorOpen()
+  },
+}))
 
 jest.mock('./components/data-repository-config-dialog', () => ({
   DataRepositoryConfigDialog: class DataRepositoryConfigDialog {
@@ -119,8 +135,9 @@ const createWidget = () => {
   const providerService = {
     listProviders: jest.fn(() => providers),
     getProviderForRepository: jest.fn(),
-    supports: jest.fn(() => false),
     executeForRepository: jest.fn(),
+    supports: jest.fn(() => true),
+    beginOperationProgress: jest.fn(() => ({ cancel: jest.fn() })),
     withOperationProgress: jest.fn(async (
       _repository: DataRepositoryConfig,
       _operation: string,
@@ -176,6 +193,9 @@ describe('DataRepositoryManagerWidget', () => {
     mockConfigDialogOpen.mockReset()
     mockConfigDialogConstructor.mockClear()
     mockDeleteDialogOpen.mockReset()
+    mockLinkDialogOpen.mockReset()
+    mockSelectorOpen.mockReset()
+    mockSelectorConstructor.mockClear()
   })
 
   afterEach(() => {
@@ -229,6 +249,110 @@ describe('DataRepositoryManagerWidget', () => {
     const { widget } = createWidget()
     const targets = ['a', 'b'].map(id => ({ recordId: `rohub-import:${id}`, mappingFile: '' }))
     expect(widget.mergeExportTargets({ repo: targets }).repo).toHaveLength(2)
+  })
+
+  it('links a dataset URL automatically when exactly one repository matches', async () => {
+    const { widget, messageService } = createWidget()
+    const datasetUrl = 'https://demo.dataverse.org/dataset.xhtml?persistentId=hdl:21.15109/ARP/EXAMPLE'
+    mockLinkDialogOpen.mockResolvedValue({ datasetUrl })
+    widget.arpLinkService = {
+      previewDataverseLinkWithProvider: jest.fn().mockResolvedValue({ titleMismatch: false }),
+      linkDataverseWithProvider: jest.fn().mockResolvedValue({
+        target: 'https://hdl.handle.net/21.15109/ARP/EXAMPLE',
+        mappedEntityCount: 1,
+        mappingFileName: 'mapping.json',
+        unmappedEntityIds: [],
+      }),
+    }
+    widget.selectCrosswalkForUpload = jest.fn().mockResolvedValue(null)
+    widget.showTargetNotification = jest.fn()
+
+    await widget.handleLinkLocalToRemote()
+
+    expect(mockSelectorOpen).not.toHaveBeenCalled()
+    expect(widget.arpLinkService.previewDataverseLinkWithProvider)
+      .toHaveBeenCalledWith(repository, datasetUrl, expect.any(Function))
+    expect(widget.arpLinkService.linkDataverseWithProvider)
+      .toHaveBeenCalledWith(repository, datasetUrl, expect.any(Function), undefined)
+    expect(widget.showTargetNotification).toHaveBeenCalled()
+    expect(messageService.error).not.toHaveBeenCalled()
+  })
+
+  it('offers only accounts for the URL host and uses the chosen account', async () => {
+    const { widget, storeService } = createWidget()
+    const admin = { ...repository, id: 'admin', title: 'Admin', apiKey: 'admin-key' }
+    const unrelated = { ...repository, id: 'other', baseUrl: 'https://other.example.org' }
+    storeService.loadRepositories.mockResolvedValue([repository, admin, unrelated])
+    const datasetUrl = 'https://demo.dataverse.org/dataset.xhtml?persistentId=hdl:example'
+    mockLinkDialogOpen.mockResolvedValue({ datasetUrl })
+    mockSelectorOpen.mockResolvedValue({ repository: admin, action: 'link' })
+    widget.arpLinkService = {
+      previewDataverseLinkWithProvider: jest.fn().mockResolvedValue({ titleMismatch: false }),
+    }
+    widget.selectCrosswalkForUpload = jest.fn().mockResolvedValue(undefined)
+
+    await widget.handleLinkLocalToRemote()
+
+    expect(mockSelectorConstructor.mock.calls[0][0]).toEqual([repository, admin])
+    const repositoryFilter = mockSelectorConstructor.mock.calls[0].at(-1)
+    expect(repositoryFilter(repository)).toBe(true)
+    expect(repositoryFilter(unrelated)).toBe(false)
+    expect(widget.arpLinkService.previewDataverseLinkWithProvider)
+      .toHaveBeenCalledWith(admin, datasetUrl, expect.any(Function))
+  })
+
+  it.each([
+    'hdl:21.15109/ARP/EXAMPLE',
+    'https://demo.dataverse.org.attacker.example/record/1',
+    'https://other.example.org/record/1?repository=demo.dataverse.org',
+    'https://demo.dataverse.org@other.example.org/record/1',
+  ])('reports an unmatched dataset URL without choosing an unrelated repository: %s', async datasetUrl => {
+    const { widget, messageService, providerService } = createWidget()
+    mockLinkDialogOpen.mockResolvedValue({ datasetUrl })
+    jest.spyOn(console, 'error').mockImplementation(() => undefined)
+
+    await widget.handleLinkLocalToRemote()
+
+    expect(mockSelectorOpen).not.toHaveBeenCalled()
+    expect(providerService.executeForRepository).not.toHaveBeenCalled()
+    expect(messageService.error).toHaveBeenCalledWith(
+      expect.stringContaining('No registered repository matches this dataset URL.'),
+      expect.any(Object),
+    )
+  })
+
+  it('reports an unavailable link provider for an inferred repository URL', async () => {
+    const { widget, providerService, messageService } = createWidget()
+    mockLinkDialogOpen.mockResolvedValue({
+      datasetUrl: 'https://demo.dataverse.org/dataset.xhtml?persistentId=hdl:example',
+    })
+    providerService.supports.mockReturnValue(false)
+    jest.spyOn(console, 'error').mockImplementation(() => undefined)
+
+    await widget.handleLinkLocalToRemote()
+
+    expect(mockSelectorOpen).not.toHaveBeenCalled()
+    expect(messageService.error).toHaveBeenCalledWith(
+      expect.stringContaining('does not have an available provider that supports linking'),
+      expect.any(Object),
+    )
+  })
+
+  it('reports repository selection failures instead of silently abandoning the link', async () => {
+    const { widget, messageService, storeService } = createWidget()
+    storeService.loadRepositories.mockResolvedValue([
+      repository, { ...repository, id: 'admin', apiKey: 'admin-key' },
+    ])
+    mockLinkDialogOpen.mockResolvedValue({ datasetUrl: 'https://demo.dataverse.org/record/1' })
+    mockSelectorOpen.mockRejectedValue(new Error('Repository selection failed'))
+    jest.spyOn(console, 'error').mockImplementation(() => undefined)
+
+    await widget.handleLinkLocalToRemote()
+
+    expect(messageService.error).toHaveBeenCalledWith(
+      'Dataset link failed: Repository selection failed',
+      expect.any(Object),
+    )
   })
 
   it('loads repository connections and clears stale table selection', async () => {

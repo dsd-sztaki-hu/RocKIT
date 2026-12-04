@@ -182,9 +182,71 @@
     border-radius: 4px;
 }
 
-.data-repo-selector__item:hover {
+.data-repo-selector__item:not(.data-repo-selector__item--account):hover {
     border-color: var(--theia-focusBorder);
     background-color: var(--theia-list-hoverBackground);
+}
+
+.data-repo-selector--accounts .data-repo-selector__body {
+    flex: 0 1 auto;
+    max-height: 50vh;
+    padding-bottom: 4px;
+}
+
+.data-repo-selector__item--account {
+    position: relative;
+    padding-right: 115px;
+}
+
+.data-repo-selector__account-select {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    border: 0;
+    border-radius: inherit;
+    background: transparent;
+    color: var(--theia-textLink-foreground);
+    font: inherit;
+    cursor: pointer;
+}
+
+.data-repo-selector__account-select-label {
+    position: absolute;
+    right: 16px;
+    top: 50%;
+    transform: translateY(-50%);
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-weight: 600;
+}
+
+.data-repo-selector__account-select-label svg {
+    font-size: 18px;
+}
+
+.data-repo-selector__item--account .data-repo-selector__item-content {
+    position: relative;
+    pointer-events: none;
+}
+
+.data-repo-selector__item--account .data-repo-selector__edit-repository {
+    pointer-events: auto;
+}
+
+.data-repo-selector__item--account:has(.data-repo-selector__account-select:enabled:hover) {
+    border-color: var(--theia-focusBorder);
+    background-color: var(--theia-list-hoverBackground);
+}
+
+.data-repo-selector__account-select:focus-visible {
+    outline: 2px solid var(--theia-focusBorder);
+    outline-offset: -2px;
+}
+
+.data-repo-selector__account-select:disabled {
+    color: var(--theia-disabledForeground);
+    cursor: default;
 }
 
 .data-repo-selector__item-content {

@@ -15,6 +15,7 @@ interface ExportLogEvent {
 }
 
 export interface ExportLogEntry {
+    repositoryId?: string;
     target: string;
     repository: string;
     mappingFile: string;
@@ -52,7 +53,7 @@ export function normalizeExportLogEntries(value: unknown): ExportLogEntry[] {
             continue;
         }
         const { syncedAt: _syncedAt, ...normalizedRecord } = record;
-        const key = `${normalizeUrl(repository)}\n${recordId || mappingFile}`;
+        const key = `${optionalString(record.repositoryId) ? `id:${optionalString(record.repositoryId)}` : `url:${normalizeUrl(repository)}`}\n${recordId || mappingFile}`;
         const previous = grouped.get(key);
         const candidateLatest = events[events.length - 1];
         const latest = candidateLatest;
@@ -83,7 +84,11 @@ export function appendExportLogEvent(
     entries: ExportLogEntry[],
     entry: ExportLogEntry
 ): ExportLogEntry[] {
-    return normalizeExportLogEntries([...entries, entry]);
+    const assigned = entry.repositoryId ? entries.map(previous =>
+        !previous.repositoryId && normalizeUrl(previous.repository) === normalizeUrl(entry.repository) &&
+        previous.mappingFile === entry.mappingFile
+            ? { ...previous, repositoryId: entry.repositoryId } : previous) : entries;
+    return normalizeExportLogEntries([...assigned, entry]);
 }
 
 export function serializeExportLogEntries(entries: ExportLogEntry[]): object[] {
@@ -170,4 +175,14 @@ function readStatus(value: unknown): ExportLogStatus | undefined {
     return value === 'success' || value === 'failed' || value === 'cancelled'
         ? value
         : undefined;
+}
+
+/** Match the account ID when available; older records retain URL-based matching. */
+export function matchesExportRepository(
+    entry: { repository: string; repositoryId?: string },
+    repository: { id: string; baseUrl: string }
+): boolean {
+    return entry.repositoryId
+        ? entry.repositoryId === repository.id
+        : normalizeUrl(entry.repository) === normalizeUrl(repository.baseUrl);
 }

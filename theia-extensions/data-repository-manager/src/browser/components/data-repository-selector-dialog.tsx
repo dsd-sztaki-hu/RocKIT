@@ -13,6 +13,7 @@ import StorageIcon from '@mui/icons-material/Storage';
 import DatasetIcon from '@mui/icons-material/Dataset';
 import DeleteOutlineIcon from '@mui/icons-material/DeleteOutline';
 import LinkOffIcon from '@mui/icons-material/LinkOff';
+import LinkIcon from '@mui/icons-material/Link';
 import FileUploadOutlinedIcon from '@mui/icons-material/FileUploadOutlined';
 import FileDownloadOutlinedIcon from '@mui/icons-material/FileDownloadOutlined';
 import ErrorOutlineIcon from '@mui/icons-material/ErrorOutline';
@@ -62,15 +63,19 @@ export class DataRepositorySelectorDialog extends AbstractDialog<DataRepositoryS
         private readonly onEditExportTarget?: (
             repository: DataRepositoryConfig,
             target: DataRepositoryExportTarget
-        ) => Promise<boolean>
+        ) => Promise<boolean>,
+        private readonly selectionOperation?: 'link',
+        private readonly repositoryFilter?: (repository: DataRepositoryConfig) => boolean
     ) {
         super({
-            title: nls.localize('rockit/dataRepository/selectRepository', 'Select Data Repository')
+            title: selectionOperation === 'link'
+                ? nls.localize('rockit/dataRepository/selectRepositoryAccount', 'Select Repository Account')
+                : nls.localize('rockit/dataRepository/selectRepository', 'Select Data Repository')
         });
 
         this.contentNode.style.width = '720px';
         this.contentNode.style.maxWidth = '90vw';
-        this.contentNode.style.height = '560px';
+        this.contentNode.style.height = this.selectionOperation === 'link' ? 'auto' : '560px';
         this.contentNode.style.maxHeight = '85vh';
         this.contentNode.style.padding = '0';
 
@@ -79,16 +84,18 @@ export class DataRepositorySelectorDialog extends AbstractDialog<DataRepositoryS
             validationButton.classList.add('data-repo-selector__validation-error-button');
             validationButton.addEventListener('click', () => this.onShowRecentValidationResponse?.());
         }
-        const linkButton = this.appendButton(nls.localize('rockit/dataRepository/linkToRemoteShort', 'Link to Remote'), false);
-        linkButton.classList.add('data-repo-selector__link-button');
-        linkButton.disabled = !this.hasWorkspace;
-        if (!this.hasWorkspace) {
-            linkButton.title = nls.localize(
-                'rockit/dataRepository/workspaceRequiredForExportOrLink',
-                'Open a workspace before exporting or linking a local dataset.'
-            );
+        if (this.selectionOperation !== 'link') {
+            const linkButton = this.appendButton(nls.localize('rockit/dataRepository/linkToRemoteShort', 'Link to Remote'), false);
+            linkButton.classList.add('data-repo-selector__link-button');
+            linkButton.disabled = !this.hasWorkspace;
+            if (!this.hasWorkspace) {
+                linkButton.title = nls.localize(
+                    'rockit/dataRepository/workspaceRequiredForExportOrLink',
+                    'Open a workspace before exporting or linking a local dataset.'
+                );
+            }
+            linkButton.addEventListener('click', () => this.handleLinkLocalToRemote());
         }
-        linkButton.addEventListener('click', () => this.handleLinkLocalToRemote());
         const addButton = this.appendButton(nls.localize('rockit/dataRepository/addRepository', 'Add Repository'), true);
         addButton.addEventListener('click', () => void this.handleAddRepository());
         const cancelButton = this.appendCloseButton();
@@ -103,9 +110,16 @@ export class DataRepositorySelectorDialog extends AbstractDialog<DataRepositoryS
         return this.result;
     }
 
+    protected isValid(value: DataRepositorySelection | undefined): boolean {
+        return this.selectionOperation !== 'link' ||
+            !!(value?.repository && this.hasWorkspace &&
+                this.providerService.supports(value.repository, 'link'));
+    }
+
     protected async loadRepositories() {
         try {
-            this.repositories = await this.storeService.loadRepositories();
+            const repositories = await this.storeService.loadRepositories();
+            this.repositories = repositories.filter(repo => !this.repositoryFilter || this.repositoryFilter(repo));
             this.selectionError = undefined;
             this.render();
         } catch (error) {
@@ -116,7 +130,7 @@ export class DataRepositorySelectorDialog extends AbstractDialog<DataRepositoryS
     protected async handleSelect(
         repo: DataRepositoryConfig,
         exportTarget?: DataRepositoryExportTarget,
-        action: 'export' | 'sync' | 'import' = 'export',
+        action: 'export' | 'sync' | 'import' | 'link' = 'export',
         syncMode?: RepositorySyncMode
     ) {
         if (this.selectionPending) return;
@@ -223,7 +237,7 @@ export class DataRepositorySelectorDialog extends AbstractDialog<DataRepositoryS
 
         this.reactRoot.render(
             <div
-                className="data-repo-selector"
+                className={`data-repo-selector${this.selectionOperation === 'link' ? ' data-repo-selector--accounts' : ''}`}
                 onClick={() => {
                     if (this.openSyncMenuKey) {
                         this.openSyncMenuKey = undefined;
@@ -243,9 +257,16 @@ export class DataRepositorySelectorDialog extends AbstractDialog<DataRepositoryS
                             <DnsIcon className="data-repo-selector__header-icon" />
                         </div>
                         <div>
-                            <div className="data-repo-selector__title">{nls.localize('rockit/dataRepository/chooseRepository', 'Choose Repository')}</div>
+                            <div className="data-repo-selector__title">{this.selectionOperation === 'link'
+                                ? nls.localize('rockit/dataRepository/chooseAccount', 'Choose Account')
+                                : nls.localize('rockit/dataRepository/chooseRepository', 'Choose Repository')}</div>
                             <div className="data-repo-selector__description">
-                                {nls.localize('rockit/dataRepository/chooseRepositoryDescription', 'Select a remote repository to browse collections.')}
+                                {this.selectionOperation === 'link'
+                                    ? nls.localize(
+                                        'rockit/dataRepository/chooseLinkRepositoryDescription',
+                                        'Multiple accounts are configured for this repository. Select the account to use for linking.'
+                                    )
+                                    : nls.localize('rockit/dataRepository/chooseRepositoryDescription', 'Select a remote repository to browse collections.')}
                             </div>
                         </div>
                     </div>
@@ -274,6 +295,16 @@ export class DataRepositorySelectorDialog extends AbstractDialog<DataRepositoryS
                         </div>
                     )}
 
+                    {this.selectionOperation === 'link' &&
+                        !this.repositories.some(repo => this.providerService.supports(repo, 'link')) && (
+                        <div className="data-repo-selector__missing-type-warning" role="alert">
+                            {nls.localize(
+                                'rockit/dataRepository/noLinkRepository',
+                                'No configured repository supports linking. Add or edit a repository with an available provider that supports linking.'
+                            )}
+                        </div>
+                    )}
+
                     <div className="data-repo-selector__body">
                         {this.repositories.length === 0 ? (
                             <div className="data-repo-selector__state-msg">
@@ -295,7 +326,8 @@ export class DataRepositorySelectorDialog extends AbstractDialog<DataRepositoryS
     }
 
     protected renderRepository(repo: DataRepositoryConfig): React.ReactNode {
-        const exportTargets = this.exportTargetsByRepositoryId[repo.id] ?? [];
+        const exportTargets = this.selectionOperation === 'link'
+            ? [] : this.exportTargetsByRepositoryId[repo.id] ?? [];
         const provider = this.providerService.getProviderForRepository(repo);
         const isRepositoryTypeMissing = !repo.providerId?.trim();
         const supports = (operation: RepositoryOperation) =>
@@ -303,9 +335,23 @@ export class DataRepositorySelectorDialog extends AbstractDialog<DataRepositoryS
         return (
             <div key={repo.id} className="data-repo-selector__repo-group">
                 <div
-                    className="data-repo-selector__item"
+                    className={`data-repo-selector__item${this.selectionOperation === 'link' ? ' data-repo-selector__item--account' : ''}`}
                     title={repo.baseUrl}
                 >
+                    {this.selectionOperation === 'link' && <button
+                        className="data-repo-selector__account-select"
+                        aria-label={nls.localize('rockit/dataRepository/linkViaRepository', 'Link via {0}', repo.title)}
+                        title={!supports('link')
+                            ? nls.localize('rockit/dataRepository/linkUnavailable', 'This repository does not have an available provider that supports linking.')
+                            : undefined}
+                        disabled={!this.hasWorkspace || !supports('link')}
+                        onClick={() => void this.handleSelect(repo, undefined, 'link')}
+                    >
+                        <span className="data-repo-selector__account-select-label">
+                            {nls.localize('rockit/dataRepository/select', 'Select')}
+                            <LinkIcon aria-hidden="true" />
+                        </span>
+                    </button>}
                     <div className="data-repo-selector__item-content">
                         <div className="data-repo-selector__item-icon-box">
                             <StorageIcon className="data-repo-selector__item-icon" />
@@ -361,7 +407,7 @@ export class DataRepositorySelectorDialog extends AbstractDialog<DataRepositoryS
                     <div
                         className="data-repo-selector__export-actions data-repo-selector__repo-actions"
                     >
-                        {supports('import') && <button
+                        {this.selectionOperation !== 'link' && supports('import') && <button
                             className="data-repo-selector__export-action"
                             title={nls.localize('rockit/dataRepository/importFromRemote', 'Import from remote')}
                             aria-label={nls.localize(
@@ -373,7 +419,7 @@ export class DataRepositorySelectorDialog extends AbstractDialog<DataRepositoryS
                         >
                             <FileDownloadOutlinedIcon className="data-repo-selector__export-update-icon" />
                         </button>}
-                        {supports('create') && <button
+                        {this.selectionOperation !== 'link' && supports('create') && <button
                             className="data-repo-selector__export-action"
                             title={this.hasWorkspace
                                 ? nls.localize('rockit/dataRepository/newExport', 'New export')

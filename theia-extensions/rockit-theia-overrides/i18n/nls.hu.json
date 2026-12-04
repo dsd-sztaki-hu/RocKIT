@@ -1540,7 +1540,25 @@
         "failed": "A hiányzó RO-Crate-entitásnevek létrehozása sikertelen.",
         "generated": "{0} hiányzó entitásnév létrehozva."
       },
+      "duplicateIds": {
+        "title": "Ismétlődő entitásazonosítók",
+        "paused": "A metaadatok szerkesztése szünetel",
+        "explanation": "Az alábbi bejegyzések ugyanazt az @id azonosítót használják. A metaadat-kezelő felület nem működhet megbízhatóan, amíg ezek az ütközések nincsenek feloldva, ezért a metaadatok szerkesztése szünetel.",
+        "entry": "Bejegyzés",
+        "name": "Név",
+        "type": "Típus",
+        "unnamed": "(névtelen)",
+        "checkAgain": "Újraellenőrzés",
+        "help": "A RocKIT-en kívül javítsa az ismétlődő azonosítókat és a rájuk mutató hivatkozásokat a ro-crate-metadata.json fájlban, mentse a fájlt, majd válassza az Újraellenőrzés gombot. Be is zárhatja az RO-Crate-et, és a javítás után újra megnyithatja. A RocKIT nem módosítja Ön helyett a fájlt.",
+        "parseError": "A metaadat-JSON nem olvasható vagy nem dolgozható fel. Javítsa és mentse a fájlt az újraellenőrzés előtt."
+      },
       "recovery": {
+        "warningTitle": "A meglévő metaadatok felülírásra kerülnek",
+        "overwriteWarning": "Az új ro-crate-metadata.json létrehozása felülírja a meglévő fájlt. A korábbi tartalom teljes egészében elvész.",
+        "confirmTitle": "Metaadatok létrehozásának megerősítése",
+        "confirmGenerate": "Megerősítés",
+        "confirmQuestion": "Biztosan új metaadatfájlt szeretne létrehozni?",
+        "confirmDescription": "Ez felülírja a meglévő ro-crate-metadata.json fájlt. A korábbi tartalma véglegesen elvész.",
         "invalidTitle": "Érvénytelen ro-crate-metadata.json",
         "missingTitle": "A ro-crate-metadata.json nem található",
         "generateValid": "Érvényes JSON-fájl létrehozása",

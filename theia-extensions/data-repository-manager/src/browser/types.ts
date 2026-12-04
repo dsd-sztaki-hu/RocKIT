@@ -75,6 +75,7 @@ export type DataRepositoryKind = 'arp-dataverse' | 'dataverse' | 'unknown'
 export interface DataRepositoryExportTarget {
   recordId?: string
   importJobId?: string
+  repositoryId?: string
   pid: string
   target: string
   repository: string

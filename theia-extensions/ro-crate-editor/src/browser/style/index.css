@@ -14,3 +14,14 @@
     padding: 10px;
     text-transform: uppercase;
 }
+
+.theia-button.main.ro-crate-remove-profile-confirm {
+    background-color: #d32f2f !important;
+    border-color: #d32f2f !important;
+    color: #fff !important;
+}
+
+.theia-button.main.ro-crate-remove-profile-confirm:hover {
+    background-color: #b71c1c !important;
+    border-color: #b71c1c !important;
+}

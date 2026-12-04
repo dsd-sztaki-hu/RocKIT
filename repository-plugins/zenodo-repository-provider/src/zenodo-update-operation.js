@@ -219,6 +219,7 @@ class ZenodoUpdateOperation extends ZenodoCreateOperation {
       pid: depositionId,
       target,
       repository: this.normalizeBaseUrl(repository.baseUrl),
+      repositoryId: repository.id,
       mappingFile: exportTarget.mappingFile,
       crosswalkFile: crosswalkId,
       syncType: 'update',

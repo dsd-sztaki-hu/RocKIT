@@ -5,12 +5,11 @@
 // ******************************************************************************************
 
 import { FileService } from '@theia/filesystem/lib/browser/file-service'
-import { WorkspaceService } from '@theia/workspace/lib/browser'
+import type { URI } from '@theia/core/lib/common/uri'
 import { inject, injectable } from '@theia/core/shared/inversify'
 import { readUtf8TextFile, writeUtf8TextFile } from 'rockit-common/lib/browser'
 import {
     isSupportedGlobalEntityType,
-    SUPPORTED_GLOBAL_ENTITY_TYPES,
 } from './global-entity-library-store'
 import { parseGlobalEntityMappingJson } from './global-entity-mapping-json'
 import type { GlobalEntityMapping, GlobalEntityMappingEntry } from './global-entity-library-types'
@@ -21,15 +20,9 @@ const MAPPING_FILE_NAME = 'global-entity-mapping.json'
 export class GlobalEntityMappingStore {
     constructor(
         @inject(FileService) protected readonly fileService: FileService,
-        @inject(WorkspaceService) protected readonly workspaceService: WorkspaceService,
     ) {}
 
-    getRootKey(): string | undefined {
-        return this.workspaceService.tryGetRoots()?.[0]?.resource.toString()
-    }
-
-    async load(): Promise<GlobalEntityMapping> {
-        const root = this.workspaceService.tryGetRoots()?.[0]?.resource
+    async load(root: URI | undefined): Promise<GlobalEntityMapping> {
         if (!root) return {}
         const uri = root.resolve('.rockit').resolve(MAPPING_FILE_NAME)
         if (!await this.fileService.exists(uri)) return {}
@@ -39,9 +32,7 @@ export class GlobalEntityMappingStore {
         return this.normalize(parsed)
     }
 
-    async save(mapping: GlobalEntityMapping): Promise<void> {
-        const root = this.workspaceService.tryGetRoots()?.[0]?.resource
-        if (!root) return
+    async save(root: URI, mapping: GlobalEntityMapping): Promise<void> {
         const rockitUri = root.resolve('.rockit')
         if (!await this.fileService.exists(rockitUri)) {
             await this.fileService.createFolder(rockitUri)
@@ -56,8 +47,8 @@ export class GlobalEntityMappingStore {
     protected normalize(value: unknown): GlobalEntityMapping {
         if (!value || typeof value !== 'object' || Array.isArray(value)) return {}
         const normalized: GlobalEntityMapping = {}
-        for (const type of SUPPORTED_GLOBAL_ENTITY_TYPES) {
-            const rawGroup = (value as Record<string, unknown>)[type]
+        for (const [type, rawGroup] of Object.entries(value)) {
+            if (!isSupportedGlobalEntityType(type)) continue
             if (!rawGroup || typeof rawGroup !== 'object' || Array.isArray(rawGroup)) continue
             const group: Record<string, GlobalEntityMappingEntry> = {}
             for (const [recordId, rawEntry] of Object.entries(rawGroup)) {

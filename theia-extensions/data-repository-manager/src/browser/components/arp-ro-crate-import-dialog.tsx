@@ -21,6 +21,7 @@ export interface ArpRoCrateImportDialogOptions {
   description?: string
   placeholder?: string
   fieldLabel?: string
+  requireRepositoryUrl?: boolean
 }
 
 export class ArpRoCrateImportDialog extends AbstractDialog<ArpRoCrateImportInput | undefined> {
@@ -43,7 +44,14 @@ export class ArpRoCrateImportDialog extends AbstractDialog<ArpRoCrateImportInput
   }
 
   protected isValid(_value: ArpRoCrateImportInput | undefined): boolean {
-    return this.datasetUrl.trim().length > 0
+    if (!this.datasetUrl.trim()) return false
+    if (!this.options.requireRepositoryUrl) return true
+    try {
+      const url = new URL(this.datasetUrl.trim())
+      return ['https:', 'http:'].includes(url.protocol) && !!url.hostname
+    } catch {
+      return false
+    }
   }
 
   protected render(): void {
@@ -66,6 +74,7 @@ export class ArpRoCrateImportDialog extends AbstractDialog<ArpRoCrateImportInput
             value={this.datasetUrl}
             autoFocus
             placeholder={this.options.placeholder ?? 'https://hdl.handle.net/21.T15999/...'}
+            status={this.datasetUrl && !this.isValid(undefined) ? 'error' : undefined}
             onChange={(event: React.ChangeEvent<HTMLInputElement>) => {
               this.datasetUrl = event.target.value
               this.refresh()
@@ -76,6 +85,14 @@ export class ArpRoCrateImportDialog extends AbstractDialog<ArpRoCrateImportInput
               }
             }}
           />
+          {this.options.requireRepositoryUrl && this.datasetUrl && !this.isValid(undefined) && (
+            <span role="alert">
+              {nls.localize(
+                'rockit/dataRepository/fullDatasetUrlRequired',
+                'Paste the complete dataset URL from the repository website.',
+              )}
+            </span>
+          )}
         </label>
       </div>,
     )

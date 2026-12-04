@@ -1,0 +1,90 @@
+/********************************************************************************************
+ * Copyright (C) 2025-2026 SZTAKI, Department of Distributed Systems (https://dsd.sztaki.hu).
+ *
+ * SPDX-License-Identifier: Apache-2.0
+ *******************************************************************************************/
+
+/*
+ * Ant Design paginators are used by multiple RocKIT manager tables. Their
+ * default icons and selector text assume a light canvas, so theme them once at
+ * application level instead of fixing each table independently.
+ */
+:is(body.vs-dark, body.hc-black, .theia-dark, .theia-hc) .ant-pagination {
+  color: var(--theia-foreground) !important;
+}
+
+:is(body.vs-dark, body.hc-black, .theia-dark, .theia-hc)
+  .ant-pagination
+  .ant-pagination-item {
+  background: transparent !important;
+  border-color: var(--theia-panel-border) !important;
+}
+
+:is(body.vs-dark, body.hc-black, .theia-dark, .theia-hc)
+  .ant-pagination
+  .ant-pagination-item
+  a,
+:is(body.vs-dark, body.hc-black, .theia-dark, .theia-hc)
+  .ant-pagination
+  .ant-pagination-total-text,
+:is(body.vs-dark, body.hc-black, .theia-dark, .theia-hc)
+  .ant-pagination
+  .ant-pagination-options,
+:is(body.vs-dark, body.hc-black, .theia-dark, .theia-hc)
+  .ant-pagination
+  .ant-pagination-item-ellipsis {
+  color: var(--theia-foreground) !important;
+}
+
+:is(body.vs-dark, body.hc-black, .theia-dark, .theia-hc)
+  .ant-pagination
+  :is(.ant-pagination-prev, .ant-pagination-next)
+  .ant-pagination-item-link {
+  background: transparent !important;
+  border-color: var(--theia-panel-border) !important;
+  color: var(--theia-icon-foreground) !important;
+}
+
+:is(body.vs-dark, body.hc-black, .theia-dark, .theia-hc)
+  .ant-pagination
+  :is(.ant-pagination-prev, .ant-pagination-next):not(.ant-pagination-disabled)
+  .ant-pagination-item-link:hover {
+  border-color: var(--theia-focusBorder) !important;
+  color: var(--theia-focusBorder) !important;
+}
+
+:is(body.vs-dark, body.hc-black, .theia-dark, .theia-hc)
+  .ant-pagination
+  .ant-pagination-item-active {
+  background: var(--theia-list-activeSelectionBackground) !important;
+  border-color: var(--theia-focusBorder) !important;
+}
+
+:is(body.vs-dark, body.hc-black, .theia-dark, .theia-hc)
+  .ant-pagination
+  .ant-pagination-item-active
+  a {
+  color: var(--theia-list-activeSelectionForeground) !important;
+}
+
+:is(body.vs-dark, body.hc-black, .theia-dark, .theia-hc)
+  .ant-pagination
+  .ant-pagination-disabled
+  .ant-pagination-item-link {
+  color: var(--theia-disabledForeground, var(--theia-descriptionForeground)) !important;
+  opacity: 0.7;
+}
+
+:is(body.vs-dark, body.hc-black, .theia-dark, .theia-hc)
+  .ant-pagination
+  .ant-select-selector {
+  background: var(--theia-input-background) !important;
+  border-color: var(--theia-input-border, var(--theia-panel-border)) !important;
+  color: var(--theia-input-foreground) !important;
+}
+
+:is(body.vs-dark, body.hc-black, .theia-dark, .theia-hc)
+  .ant-pagination
+  :is(.ant-select-selection-item, .ant-select-arrow) {
+  color: var(--theia-input-foreground) !important;
+}

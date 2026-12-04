@@ -4,6 +4,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // ******************************************************************************************
 
+import { matchesExportRepository } from './services/export-log'
 import {
   BaseWidget,
   Message,
@@ -279,8 +280,10 @@ export class DataRepositoryManagerWidget extends BaseWidget implements StatefulW
       ),
       description: nls.localize(
         'rockit/dataRepository/linkLocalDescription',
-        'Enter the dataset PID or URL where this local RO-Crate already exists in a remote repository.',
+        'Paste the dataset’s URL from the repository website to link it to this local RO-Crate. If multiple accounts are configured for that repository, you will be asked which one to use.',
       ),
+      fieldLabel: nls.localize('rockit/dataRepository/datasetUrl', 'Dataset URL'),
+      requireRepositoryUrl: true,
       placeholder: '',
     })
     const linkInput = await linkDialog.open()
@@ -288,35 +291,55 @@ export class DataRepositoryManagerWidget extends BaseWidget implements StatefulW
       return
     }
 
-    let selectedRepo = this.inferRepositoryFromDatasetUrl(
-      repositories,
-      linkInput.datasetUrl,
-    )
-    if (!selectedRepo) {
-      const selector = new DataRepositorySelectorDialog(
+    try {
+      const matchingRepositories = this.findRepositoriesFromDatasetUrl(
         repositories,
-        this.storeService,
-        this.providerService,
-        this.hasOpenWorkspace(),
+        linkInput.datasetUrl,
       )
-      const repositorySelection = await selector.open()
-      if (!repositorySelection || !repositorySelection.repository) {
+      if (matchingRepositories.length === 0) {
+        throw new Error(nls.localize(
+          'rockit/dataRepository/noMatchingRepository',
+          'No registered repository matches this dataset URL. Add the repository in Data Repository Manager, then try linking again.',
+        ))
+      }
+      let selectedRepo = matchingRepositories[0]
+      if (matchingRepositories.length > 1) {
+        const selector = new DataRepositorySelectorDialog(
+          matchingRepositories,
+          this.storeService,
+          this.providerService,
+          this.hasOpenWorkspace(),
+          {},
+          undefined,
+          undefined,
+          undefined,
+          'link',
+          repository => this.findRepositoriesFromDatasetUrl([repository], linkInput.datasetUrl).length > 0,
+        )
+        const repositorySelection = await selector.open()
+        if (!repositorySelection || !repositorySelection.repository) {
+          return
+        }
+        selectedRepo = repositorySelection.repository
+      }
+      if (!selectedRepo.providerId) {
+        this.messageService.error(
+          nls.localize(
+            'rockit/dataRepository/providerNotConfigured',
+            "Repository '{0}' does not have a repository provider selected.",
+            selectedRepo.title,
+          ),
+        )
         return
       }
-      selectedRepo = repositorySelection.repository
-    }
-    if (!selectedRepo.providerId) {
-      this.messageService.error(
-        nls.localize(
-          'rockit/dataRepository/providerNotConfigured',
-          "Repository '{0}' does not have a repository provider selected.",
-          selectedRepo.title,
-        ),
-      )
-      return
-    }
 
-    try {
+      if (!this.providerService.supports(selectedRepo, 'link')) {
+        throw new Error(nls.localize(
+          'rockit/dataRepository/linkUnavailableNamed',
+          "Repository '{0}' does not have an available provider that supports linking.",
+          selectedRepo.title,
+        ))
+      }
       const previewProgress = this.providerService.beginOperationProgress(
         selectedRepo,
         'link',
@@ -904,31 +927,36 @@ export class DataRepositoryManagerWidget extends BaseWidget implements StatefulW
             >(repository, 'listTargets', { repository })) ?? []
         }),
     )
-    return this.mergeExportTargets(
+    const targets = this.mergeExportTargets(
       await this.arpExportService.listExportTargets(repositories.filter(
         repository => !repository.providerId || repository.providerId === 'arp')),
       await this.nativeExportService.listExportTargets(repositories.filter(
         repository => !repository.providerId || repository.providerId === 'dataverse')),
       pluginTargets,
     )
+    for (const repository of repositories) {
+      targets[repository.id] = (targets[repository.id] ?? []).filter(target =>
+        matchesExportRepository(target, repository))
+    }
+    return targets
   }
 
-  protected inferRepositoryFromDatasetUrl(
+  protected findRepositoriesFromDatasetUrl(
     repositories: DataRepositoryConfig[],
     datasetUrl: string,
-  ): DataRepositoryConfig | undefined {
+  ): DataRepositoryConfig[] {
     let inputHost: string | undefined
     try {
-      inputHost = new URL(datasetUrl.trim()).hostname.toLowerCase()
+      const url = new URL(datasetUrl.trim())
+      if (!['https:', 'http:'].includes(url.protocol)) return []
+      inputHost = url.host.toLowerCase()
     } catch {
-      return undefined
+      return []
     }
-    if (!inputHost || inputHost === 'hdl.handle.net' || inputHost === 'doi.org') {
-      return undefined
-    }
-    return repositories.find((repository) => {
+    return repositories.filter((repository) => {
       try {
-        return new URL(repository.baseUrl.trim()).hostname.toLowerCase() === inputHost
+        const url = new URL(repository.baseUrl.trim())
+        return ['https:', 'http:'].includes(url.protocol) && url.host.toLowerCase() === inputHost
       } catch {
         return false
       }

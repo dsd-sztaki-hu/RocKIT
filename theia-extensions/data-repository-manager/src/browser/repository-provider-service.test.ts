@@ -23,6 +23,23 @@ jest.mock('@theia/workspace/lib/browser/workspace-service', () => ({
 jest.mock('./services/repository-crosswalk-service', () => ({
   RepositoryCrosswalkService: class RepositoryCrosswalkService {},
 }))
+jest.mock('app-state/lib/browser/state/app-state-service', () => ({
+  AppStateService: class AppStateService {},
+}))
+jest.mock('save-ro-crate/lib/browser/ro-crate-persistence-service', () => ({
+  RoCratePersistenceService: class RoCratePersistenceService {},
+}))
+
+function attachSyncPersistence(service: RepositoryProviderService, crate: Record<string, unknown>) {
+  const appState = { roCrate: crate, dirty: false }
+  const persistCrate = jest.fn(async (_root: URI, nextCrate: Record<string, unknown>) => {
+    expect(appState.roCrate).toBe(nextCrate)
+    expect(appState.dirty).toBe(true)
+    appState.dirty = false
+  })
+  Object.assign(service, { appStateService: appState, roCratePersistenceService: { write: persistCrate } })
+  return { appState, persistCrate }
+}
 
 describe('RepositoryProviderService', () => {
   const createService = () => {
@@ -471,6 +488,7 @@ describe('RepositoryProviderService', () => {
       providerId: 'zenodo',
     }
 
+    const { appState, persistCrate } = attachSyncPersistence(service, localCrate)
     const result = await service.executeForRepository(repository, 'sync', {
       repository, crosswalkId: 'example',
     })
@@ -479,7 +497,10 @@ describe('RepositoryProviderService', () => {
       repositoryType: 'zenodo', crosswalkId: 'example', crate: remoteCrate,
       metadata: { title: 'Remote title' },
     })
-    const savedCrate = JSON.parse(writes[0])
+    expect(persistCrate).toHaveBeenCalledWith(new URI('file:///workspace'), appState.roCrate)
+    expect(appState.dirty).toBe(false)
+    expect(fileService.writeFile.mock.calls.every(([uri]) => uri.path.base !== 'ro-crate-metadata.json')).toBe(true)
+    const savedCrate = appState.roCrate
     expect(savedCrate['@graph']).toEqual([
       { '@id': './', name: 'Uploaded title', title: 'Remote title' },
       { '@id': '#local', name: 'Local only' },
@@ -512,10 +533,20 @@ describe('RepositoryProviderService', () => {
       id: 'zenodo-connection', title: 'Zenodo', baseUrl: 'https://zenodo.org', providerId: 'zenodo',
     }
 
+    const { appState, persistCrate } = attachSyncPersistence(service, localCrate)
     const result = await service.executeForRepository(repository, 'sync', { repository })
 
     expect(applyRepositoryMetadata).not.toHaveBeenCalled()
-    expect(JSON.parse(writeFile.mock.calls[0][1].toString())).toEqual(remoteCrate)
+    expect(appState.roCrate).toEqual(remoteCrate)
+    expect(persistCrate).toHaveBeenCalledWith(new URI('file:///workspace'), appState.roCrate)
     expect(result).toMatchObject({ updatedMetadataFields: [] })
+
+    const logWritesBeforeFailure = writeFile.mock.calls.length
+    persistCrate.mockRejectedValueOnce(new Error('Disk unavailable'))
+    await expect(service.executeForRepository(repository, 'sync', { repository }))
+      .rejects.toThrow('Disk unavailable')
+    expect(appState.dirty).toBe(true)
+    expect(appState.roCrate).toEqual(remoteCrate)
+    expect(writeFile).toHaveBeenCalledTimes(logWritesBeforeFailure)
   })
 })

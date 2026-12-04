@@ -4,7 +4,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // ******************************************************************************************
 
-import { cp, mkdtemp, rm, stat } from 'node:fs/promises'
+import { cp, mkdir, mkdtemp, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import * as path from 'node:path'
 import { test as base, expect } from '@playwright/test'
@@ -19,6 +19,7 @@ export interface TestWorkspace {
 
 interface WorkspaceOptions {
   workspaceFixtureName: string
+  globalEntityImport: 'ask' | 'disabled'
 }
 
 interface WorkspaceFixtures {
@@ -40,8 +41,9 @@ const fixturePathFor = (fixtureName: string): string => {
 
 export const test = base.extend<WorkspaceOptions & WorkspaceFixtures>({
   workspaceFixtureName: ['basic-ro-crate', { option: true }],
+  globalEntityImport: ['disabled', { option: true }],
 
-  testWorkspace: async ({ workspaceFixtureName }, use) => {
+  testWorkspace: async ({ workspaceFixtureName, globalEntityImport }, use) => {
     const sourcePath = fixturePathFor(workspaceFixtureName)
     const sourceStats = await stat(sourcePath).catch(() => undefined)
 
@@ -56,6 +58,17 @@ export const test = base.extend<WorkspaceOptions & WorkspaceFixtures>({
 
     try {
       await cp(sourcePath, workspacePath, { recursive: true })
+      if (globalEntityImport === 'disabled') {
+        const settingsDir = path.join(workspacePath, '.rockit')
+        await mkdir(settingsDir, { recursive: true })
+        await writeFile(
+          path.join(settingsDir, 'global-entity-settings.json'),
+          JSON.stringify({ autoImportGlobalEntities: false }),
+          { flag: 'wx' },
+        ).catch((error) => {
+          if (error.code !== 'EEXIST') throw error
+        })
+      }
       await use({
         fixtureName: workspaceFixtureName,
         metadataPath: path.join(workspacePath, 'ro-crate-metadata.json'),
