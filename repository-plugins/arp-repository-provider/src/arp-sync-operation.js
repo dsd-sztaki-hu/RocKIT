@@ -17,7 +17,7 @@ class ArpSyncOperation extends ArpCreateOperation {
     }
     const client = this.clientFactory(repository)
     if (input?.phase === 'loadRemote') {
-      progress.report({ message: 'Loading remote ARP RO-Crate...' })
+      progress.report({ messageKey: 'loadingRemoteArpCrate', message: 'Loading remote ARP RO-Crate...' })
       const response = await client.getRoCrate(pid)
       this.requireSuccess(response, 'ARP RO-Crate lookup')
       const remoteCrate = this.findCrate(response.payload)
@@ -41,7 +41,7 @@ class ArpSyncOperation extends ArpCreateOperation {
         throw new Error('ARP sync contains an invalid remote-file entry.')
       }
       progress.report({
-        message: `Downloading ${file.localPath}...`, completedSteps, totalSteps: files.length,
+        messageKey: 'downloadingItem', message: 'Downloading {0}...', messageArgs: [file.localPath], completedSteps, totalSteps: files.length,
       })
       const response = await client.downloadFile(file.remoteFileId)
       this.requireSuccess(response, `Dataverse download of '${file.remoteId}'`)
@@ -56,7 +56,7 @@ class ArpSyncOperation extends ArpCreateOperation {
       })
       completedSteps += 1
     }
-    progress.report({ message: 'Remote file download complete.', completedSteps, totalSteps: files.length })
+    progress.report({ messageKey: 'remoteDownloadComplete', message: 'Remote file download complete.', completedSteps, totalSteps: files.length })
     return { providerId: 'arp', pid, downloadedFiles: files }
   }
 }

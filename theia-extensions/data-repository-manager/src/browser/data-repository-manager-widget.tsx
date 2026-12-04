@@ -4,6 +4,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // ******************************************************************************************
 
+import { matchesExportRepository } from './services/export-log'
 import {
   BaseWidget,
   Message,
@@ -44,7 +45,11 @@ import { DataverseCollectionBrowserDialog } from './components/dataverse-collect
 import { NativeDataverseDatasetMetadataDialog } from './components/native-dataverse-dataset-metadata-dialog'
 import { RepositorySyncOptionsDialog } from './components/repository-sync-options-dialog'
 import { RepositoryRequiredMetadataDialog } from './components/repository-required-metadata-dialog'
-import { RepositoryOperation } from './repository-provider-registry'
+import {
+  RepositoryMetadataPromptField,
+  RepositoryOperation,
+  localizeRepositoryText,
+} from './repository-provider-registry'
 import { RepositoryProviderService } from './repository-provider-service'
 import { CrosswalkRegistry } from 'crosswalk-manager/lib/browser/crosswalk-registry'
 import type { CrosswalkRegistryEntry } from 'crosswalk-manager/lib/browser/crosswalk-manager-types'
@@ -240,13 +245,13 @@ export class DataRepositoryManagerWidget extends BaseWidget implements StatefulW
     const provider = this.providerService.getProviderForRepository(selectedRepo)
     const importInput = provider?.importInput
     const importDialog = new ArpRoCrateImportDialog({
-      title: importInput?.title ?? nls.localize(
+      title: localizeRepositoryText(importInput?.title) ?? nls.localize(
         'rockit/dataRepository/importRepositoryRecord', 'Import Repository Record'),
-      description: importInput?.description ?? nls.localize(
+      description: localizeRepositoryText(importInput?.description) ?? nls.localize(
         'rockit/dataRepository/importRepositoryRecordDescription',
         'Enter the URL of the remote repository record to import.'),
       placeholder: importInput?.placeholder,
-      fieldLabel: importInput?.fieldLabel ?? nls.localize(
+      fieldLabel: localizeRepositoryText(importInput?.fieldLabel) ?? nls.localize(
         'rockit/dataRepository/recordUrl', 'Record URL'),
     })
     const importDialogInput = await importDialog.open()
@@ -275,44 +280,66 @@ export class DataRepositoryManagerWidget extends BaseWidget implements StatefulW
       ),
       description: nls.localize(
         'rockit/dataRepository/linkLocalDescription',
-        'Enter the dataset PID or URL where this local RO-Crate already exists in a remote repository.',
+        'Paste the dataset’s URL from the repository website to link it to this local RO-Crate. If multiple accounts are configured for that repository, you will be asked which one to use.',
       ),
-      placeholder: 'https://repo.researchdata.hu/dataset.xhtml?persistentId=hdl:...',
+      fieldLabel: nls.localize('rockit/dataRepository/datasetUrl', 'Dataset URL'),
+      requireRepositoryUrl: true,
+      placeholder: '',
     })
     const linkInput = await linkDialog.open()
     if (!linkInput) {
       return
     }
 
-    let selectedRepo = this.inferRepositoryFromDatasetUrl(
-      repositories,
-      linkInput.datasetUrl,
-    )
-    if (!selectedRepo) {
-      const selector = new DataRepositorySelectorDialog(
+    try {
+      const matchingRepositories = this.findRepositoriesFromDatasetUrl(
         repositories,
-        this.storeService,
-        this.providerService,
-        this.hasOpenWorkspace(),
+        linkInput.datasetUrl,
       )
-      const repositorySelection = await selector.open()
-      if (!repositorySelection || !repositorySelection.repository) {
+      if (matchingRepositories.length === 0) {
+        throw new Error(nls.localize(
+          'rockit/dataRepository/noMatchingRepository',
+          'No registered repository matches this dataset URL. Add the repository in Data Repository Manager, then try linking again.',
+        ))
+      }
+      let selectedRepo = matchingRepositories[0]
+      if (matchingRepositories.length > 1) {
+        const selector = new DataRepositorySelectorDialog(
+          matchingRepositories,
+          this.storeService,
+          this.providerService,
+          this.hasOpenWorkspace(),
+          {},
+          undefined,
+          undefined,
+          undefined,
+          'link',
+          repository => this.findRepositoriesFromDatasetUrl([repository], linkInput.datasetUrl).length > 0,
+        )
+        const repositorySelection = await selector.open()
+        if (!repositorySelection || !repositorySelection.repository) {
+          return
+        }
+        selectedRepo = repositorySelection.repository
+      }
+      if (!selectedRepo.providerId) {
+        this.messageService.error(
+          nls.localize(
+            'rockit/dataRepository/providerNotConfigured',
+            "Repository '{0}' does not have a repository provider selected.",
+            selectedRepo.title,
+          ),
+        )
         return
       }
-      selectedRepo = repositorySelection.repository
-    }
-    if (!selectedRepo.providerId) {
-      this.messageService.error(
-        nls.localize(
-          'rockit/dataRepository/providerNotConfigured',
-          "Repository '{0}' does not have a repository provider selected.",
-          selectedRepo.title,
-        ),
-      )
-      return
-    }
 
-    try {
+      if (!this.providerService.supports(selectedRepo, 'link')) {
+        throw new Error(nls.localize(
+          'rockit/dataRepository/linkUnavailableNamed',
+          "Repository '{0}' does not have an available provider that supports linking.",
+          selectedRepo.title,
+        ))
+      }
       const previewProgress = this.providerService.beginOperationProgress(
         selectedRepo,
         'link',
@@ -659,16 +686,21 @@ export class DataRepositoryManagerWidget extends BaseWidget implements StatefulW
           selectedRepo, selectedExportTarget, syncOptions.metadataMode)
         return
       }
-      const crosswalkId = operation === 'create' && selectedRepo.providerId !== 'zenodo'
-        ? await this.selectCrosswalkForUpload(selectedRepo)
-        : selectedExportTarget?.crosswalkFile
-      if (operation === 'create' && selectedRepo.providerId !== 'zenodo' &&
-          crosswalkId === undefined) return
+      const selectCrosswalk = operation === 'create' && selectedRepo.providerId !== 'zenodo'
+      const uploadOptions: {
+        crosswalkId?: string | null
+        providerOptions?: Record<string, string | string[]>
+      } | undefined = selectCrosswalk
+        ? await this.selectUploadOptionsForCreate(selectedRepo)
+        : { crosswalkId: selectedExportTarget?.crosswalkFile }
+      if (selectCrosswalk && !uploadOptions) return
+      const crosswalkId = uploadOptions?.crosswalkId
       await this.executePluginRepositoryOperation(selectedRepo, operation, {
         repository: selectedRepo,
         exportTarget: selectedExportTarget,
         syncMode: repositorySelection.syncMode,
         ...(crosswalkId ? { crosswalkId } : {}),
+        ...uploadOptions?.providerOptions,
       })
       return
     }
@@ -778,8 +810,60 @@ export class DataRepositoryManagerWidget extends BaseWidget implements StatefulW
   protected async selectCrosswalkForUpload(
     repository: DataRepositoryConfig,
   ): Promise<string | null | undefined> {
+    const result = await this.openUploadOptions(repository)
+    return result?.crosswalkId
+  }
+
+  protected async selectUploadOptionsForCreate(
+    repository: DataRepositoryConfig,
+  ): Promise<{
+    crosswalkId: string | null
+    providerOptions: Record<string, string | string[]>
+  } | undefined> {
+    let providerFields: RepositoryMetadataPromptField[] = []
+    if (this.providerService.supports(repository, 'createOptions')) {
+      const result = await this.providerService.executeForRepository<
+        { repository: DataRepositoryConfig },
+        { fields?: RepositoryMetadataPromptField[] }
+      >(repository, 'createOptions', { repository })
+      if (!result || !Array.isArray(result.fields)) {
+        throw new Error('The repository provider returned invalid create options.')
+      }
+      providerFields = result.fields
+    }
+    return this.openUploadOptions(repository, providerFields)
+  }
+
+  protected async openUploadOptions(
+    repository: DataRepositoryConfig,
+    providerFields: RepositoryMetadataPromptField[] = [],
+  ): Promise<{
+    crosswalkId: string | null
+    providerOptions: Record<string, string | string[]>
+  } | undefined> {
     const crosswalks = await this.compatibleCrosswalks(repository.providerId)
     const noCrosswalkValue = '__rockit_no_crosswalk__'
+    const fields: RepositoryMetadataPromptField[] = [{
+      id: 'crosswalkId',
+      label: nls.localize('rockit/dataRepository/crosswalk', 'Metadata Crosswalk'),
+      type: 'select',
+      defaultValue: crosswalks.length === 1 ? crosswalks[0].id : noCrosswalkValue,
+      helpText: nls.localize(
+        'rockit/dataRepository/crosswalkHelp',
+        'A metadata crosswalk translates RO-Crate metadata into the fields expected by the repository. The selected crosswalk is saved with this export and reused for later updates and synchronization.',
+      ),
+      options: [
+        {
+          value: noCrosswalkValue,
+          label: nls.localize('rockit/dataRepository/noCrosswalk', 'No crosswalk'),
+        },
+        ...crosswalks.map((crosswalk) => ({
+          value: crosswalk.id,
+          label: crosswalk.name,
+        })),
+      ],
+    }]
+    fields.push(...providerFields)
     const result = await new RepositoryRequiredMetadataDialog({
       kind: 'form',
       title: nls.localize('rockit/dataRepository/uploadOptions', 'Upload Options'),
@@ -788,29 +872,16 @@ export class DataRepositoryManagerWidget extends BaseWidget implements StatefulW
         'Select the metadata crosswalk to use for this upload. The selection will be reused for later updates and synchronization.',
       ),
       acceptLabel: nls.localize('rockit/dataRepository/continue', 'Continue'),
-      fields: [{
-        id: 'crosswalkId',
-        label: nls.localize('rockit/dataRepository/crosswalk', 'Metadata Crosswalk'),
-        type: 'select',
-        defaultValue: crosswalks.length === 1 ? crosswalks[0].id : noCrosswalkValue,
-        helpText: nls.localize(
-          'rockit/dataRepository/crosswalkHelp',
-          'A metadata crosswalk translates RO-Crate metadata into the fields expected by the repository. The selected crosswalk is saved with this export and reused for later updates and synchronization.',
-        ),
-        options: [
-          {
-            value: noCrosswalkValue,
-            label: nls.localize('rockit/dataRepository/noCrosswalk', 'No crosswalk'),
-          },
-          ...crosswalks.map((crosswalk) => ({
-            value: crosswalk.id,
-            label: crosswalk.name,
-          })),
-        ],
-      }],
+      fields,
     }).open()
     if (!result) return undefined
-    return result.crosswalkId === noCrosswalkValue ? null : result.crosswalkId
+    const crosswalkId = result.crosswalkId === noCrosswalkValue ? null
+      : typeof result.crosswalkId === 'string' ? result.crosswalkId : null
+    const { crosswalkId: _ignored, ...providerOptions } = result
+    return {
+      crosswalkId,
+      providerOptions,
+    }
   }
 
   protected mergeExportTargets(
@@ -820,17 +891,17 @@ export class DataRepositoryManagerWidget extends BaseWidget implements StatefulW
     for (const targetMap of targetMaps) {
       for (const [repositoryId, targets] of Object.entries(targetMap)) {
         const latestByMappingFile = new Map(
-          (merged[repositoryId] ?? []).map((target) => [target.mappingFile, target]),
+          (merged[repositoryId] ?? []).map((target) => [target.recordId || target.mappingFile, target]),
         )
         for (const target of targets) {
-          const previous = latestByMappingFile.get(target.mappingFile)
+          const previous = latestByMappingFile.get(target.recordId || target.mappingFile)
           if (
             !previous ||
             (previous.lastSuccessfulActionAt ?? '').localeCompare(
               target.lastSuccessfulActionAt ?? '',
             ) < 0
           ) {
-            latestByMappingFile.set(target.mappingFile, target)
+            latestByMappingFile.set(target.recordId || target.mappingFile, target)
           }
         }
         merged[repositoryId] = Array.from(latestByMappingFile.values()).sort((a, b) =>
@@ -860,31 +931,36 @@ export class DataRepositoryManagerWidget extends BaseWidget implements StatefulW
             >(repository, 'listTargets', { repository })) ?? []
         }),
     )
-    return this.mergeExportTargets(
+    const targets = this.mergeExportTargets(
       await this.arpExportService.listExportTargets(repositories.filter(
         repository => !repository.providerId || repository.providerId === 'arp')),
       await this.nativeExportService.listExportTargets(repositories.filter(
         repository => !repository.providerId || repository.providerId === 'dataverse')),
       pluginTargets,
     )
+    for (const repository of repositories) {
+      targets[repository.id] = (targets[repository.id] ?? []).filter(target =>
+        matchesExportRepository(target, repository))
+    }
+    return targets
   }
 
-  protected inferRepositoryFromDatasetUrl(
+  protected findRepositoriesFromDatasetUrl(
     repositories: DataRepositoryConfig[],
     datasetUrl: string,
-  ): DataRepositoryConfig | undefined {
+  ): DataRepositoryConfig[] {
     let inputHost: string | undefined
     try {
-      inputHost = new URL(datasetUrl.trim()).hostname.toLowerCase()
+      const url = new URL(datasetUrl.trim())
+      if (!['https:', 'http:'].includes(url.protocol)) return []
+      inputHost = url.host.toLowerCase()
     } catch {
-      return undefined
+      return []
     }
-    if (!inputHost || inputHost === 'hdl.handle.net' || inputHost === 'doi.org') {
-      return undefined
-    }
-    return repositories.find((repository) => {
+    return repositories.filter((repository) => {
       try {
-        return new URL(repository.baseUrl.trim()).hostname.toLowerCase() === inputHost
+        const url = new URL(repository.baseUrl.trim())
+        return ['https:', 'http:'].includes(url.protocol) && url.host.toLowerCase() === inputHost
       } catch {
         return false
       }
@@ -1006,7 +1082,7 @@ export class DataRepositoryManagerWidget extends BaseWidget implements StatefulW
             'Refreshing local RO-Crate...',
           ),
         )
-        await this.roCrateLoader.refresh()
+        await this.providerService.withUserInput(() => this.roCrateLoader.refresh())
         await this.loadData()
       }
       return result
@@ -1675,6 +1751,7 @@ export class DataRepositoryManagerWidget extends BaseWidget implements StatefulW
           onDeleteSelected={this.handleDeleteSelected} // NEW
         />
         <DataRepositoryTable
+          providerService={this.providerService}
           repositories={this.repositories}
           isLoading={this.isLoading}
           onDelete={this.handleDelete}

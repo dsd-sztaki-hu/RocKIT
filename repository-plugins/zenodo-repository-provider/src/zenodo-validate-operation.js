@@ -15,7 +15,7 @@ class ZenodoValidateOperation {
       throw new Error('The Zenodo repository configuration is missing.')
     }
 
-    progress.report({ message: 'Validating the Zenodo connection and API token...' })
+    progress.report({ messageKey: 'validatingZenodoConnection', message: 'Validating the Zenodo connection and API token...' })
     await this.clientFactory(repository).listDepositions(1)
     return {
       providerId: 'zenodo',

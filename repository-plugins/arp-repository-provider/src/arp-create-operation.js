@@ -34,7 +34,7 @@ class ArpCreateOperation {
     const uploadCrate = JSON.parse(JSON.stringify(crate))
     const originalToUploadIds = this.object(plan.originalToUploadIds) || {}
 
-    progress.report({ message: 'Validating RO-Crate metadata with ARP...' })
+    progress.report({ messageKey: 'validatingMetadataWithArp', message: 'Validating RO-Crate metadata with ARP...' })
     const validation = await client.validateRoCrate(uploadCrate)
     const validationErrors = this.validationIssues(validation.payload)
     if (validationErrors.length) {
@@ -50,7 +50,7 @@ class ArpCreateOperation {
     }
     this.requireSuccess(validation, 'ARP RO-Crate validation', true)
 
-    progress.report({ message: 'Creating Dataverse dataset...' })
+    progress.report({ messageKey: 'creatingDataverseDataset', message: 'Creating Dataverse dataset...' })
     const creation = await client.createDataset(collectionId, payload)
     this.requireSuccess(creation, 'Dataverse dataset creation')
     const pid = this.findPid(creation.payload)
@@ -70,7 +70,7 @@ class ArpCreateOperation {
             typeof file.sourceUri !== 'string') {
           throw new Error('ARP export contains an invalid file source.')
         }
-        progress.report({ message: `Uploading ${file.entryPath}...` })
+        progress.report({ messageKey: 'uploadingItem', message: 'Uploading {0}...', messageArgs: [file.entryPath] })
         const content = await this.vscode.workspace.fs.readFile(this.vscode.Uri.parse(file.sourceUri))
         const uploaded = await client.uploadFile(pid, file.entryPath, content)
         this.requireSuccess(uploaded, `Dataverse upload of '${file.entryPath}'`)
@@ -99,7 +99,7 @@ class ArpCreateOperation {
         })
       }
 
-      progress.report({ message: 'Uploading ARP RO-Crate metadata...' })
+      progress.report({ messageKey: 'uploadingArpMetadata', message: 'Uploading ARP RO-Crate metadata...' })
       const metadataUpdateCrate = this.rewriteIds(uploadCrate, uploadIdMapping)
       const update = await client.updateRoCrate(pid, metadataUpdateCrate)
       this.requireSuccess(update, 'ARP RO-Crate metadata update')

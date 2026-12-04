@@ -130,4 +130,40 @@ describe('AppStateService', () => {
     expect(service.isRoCrateDirty(edited)).toBe(false)
     expect(service.isRoCrateDirty(original)).toBe(true)
   })
+
+  it('keeps approval changes dirty until the approval sidecar is saved', () => {
+    const container = new Container()
+    container.bind(StorageService).to(InMemoryStorageService).inSingletonScope()
+    container.bind(AppStateService).toSelf().inSingletonScope()
+    const service = container.get(AppStateService)
+    const crate = {
+      '@graph': [{ '@id': './', '@type': 'Dataset', name: 'Dataset' }],
+    }
+    const pendingApproval = [{
+      '@id': './',
+      approval: [{
+        propertyName: 'name',
+        previousValue: 'Original',
+        operation: 'update' as const,
+        approved: false,
+        timestamp: '2026-11-17T00:00:00.000Z',
+      }],
+    }]
+
+    service.roCrate = crate
+    service.roCrateApproval = pendingApproval
+    service.setRoCrateSnapshot(crate)
+    service.setRoCrateApprovalSnapshot(pendingApproval)
+    service.dirty = false
+
+    service.roCrateApproval = []
+    expect(service.isRoCrateDirty(crate)).toBe(true)
+
+    service.markRoCrateSaved(crate)
+    expect(service.dirty).toBe(true)
+
+    service.markRoCrateApprovalSaved([])
+    expect(service.dirty).toBe(false)
+    expect(service.isRoCrateDirty(crate)).toBe(false)
+  })
 })

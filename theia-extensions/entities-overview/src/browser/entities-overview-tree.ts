@@ -55,8 +55,4 @@ export class EntitiesOverviewTree extends TreeImpl {
         return child
       })
   }
-
-  notifyUpdated(nodes: TreeNode[]): void {
-    this.onDidUpdateEmitter.fire(nodes)
-  }
 }

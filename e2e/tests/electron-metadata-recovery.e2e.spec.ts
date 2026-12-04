@@ -87,6 +87,31 @@ const runRecovery = async (
 
   await rockit.shell.waitForReady()
   await rockit.metadataRecovery.waitFor(kind)
+  const warning =
+    'Generating a new ro-crate-metadata.json overwrites any existing file. All previous content will be lost.'
+  await expect(rockit.metadataRecovery.root.getByRole('alert')).toContainText(warning)
+
+  const originalMetadata =
+    kind === 'invalid' ? await readFile(testWorkspace.metadataPath, 'utf8') : undefined
+  await rockit.metadataRecovery.requestGeneration(kind)
+  await expect(
+    rockit.metadataRecovery.confirmation.getByText(
+      'This will replace any existing ro-crate-metadata.json file. Its previous content will be permanently lost.',
+      { exact: true },
+    ),
+  ).toBeVisible()
+  await rockit.metadataRecovery.confirmation
+    .getByRole('button', { name: 'Cancel', exact: true })
+    .click()
+  await expect(rockit.metadataRecovery.confirmation).toHaveCount(0)
+  await rockit.metadataRecovery.waitFor(kind)
+  if (kind === 'invalid') {
+    expect(await readFile(testWorkspace.metadataPath, 'utf8')).toBe(originalMetadata)
+  } else {
+    await expect(readFile(testWorkspace.metadataPath, 'utf8')).rejects.toMatchObject({
+      code: 'ENOENT',
+    })
+  }
   await rockit.metadataRecovery.generate(kind)
 
   await rockit.fileExplorer.waitForVisible()
@@ -94,7 +119,7 @@ const runRecovery = async (
   await expect(rockit.fileExplorer.fileNode(payloadName)).toBeVisible()
   await expect(rockit.fileExplorer.fileNode('ro-crate-metadata.json')).toBeVisible()
   await expect(rockit.editor.property('@id')).toContainText('./')
-  await expect(rockit.editor.propertyInput('name')).toHaveValue('workspace')
+  await expect(rockit.editor.propertyInput('name')).toHaveValue('./')
 
   await expect
     .poll(() => readRecoveredCrate(testWorkspace.metadataPath), {

@@ -8,6 +8,11 @@ jest.mock('rockit-common/lib/browser', () => ({
   MetadataProfileManager: Symbol('MetadataProfileManager'),
   SchemaValidatorManager: Symbol('SchemaValidatorManager'),
 }))
+jest.mock('@theia/filesystem/lib/browser/file-service', () => ({ FileService: class FileService {} }))
+jest.mock('@theia/workspace/lib/browser', () => ({ WorkspaceService: class WorkspaceService {} }))
+jest.mock('@theia/core/lib/common/file-uri', () => ({
+  FileUri: { create: (value: string) => ({ toString: () => `file:///${value.replace(/\\/g, '/')}` }) },
+}))
 
 const { SchemaValidatorService } = require('../src/browser/schema-validator-service')
 
@@ -53,6 +58,16 @@ describe('SchemaValidatorService', () => {
     }
     ;(service as any).appStateService = {
       profileList: [],
+    }
+    const root = {
+      resolve: jest.fn((id: string) => ({ id })),
+      isEqualOrParent: jest.fn(() => true),
+    }
+    ;(service as any).workspaceService = {
+      tryGetRoots: jest.fn(() => [{ resource: root }]),
+    }
+    ;(service as any).fileService = {
+      exists: jest.fn(async () => true),
     }
     return service
   }
@@ -249,5 +264,107 @@ describe('SchemaValidatorService', () => {
       }),
     ])
     expect((service as any).getLastRunMode()).toBe('full')
+  })
+
+  it('reports a relative File entity whose local payload is missing', async () => {
+    const service = createService()
+    ;(service as any).fileService.exists.mockImplementation(async (uri: { id: string }) =>
+      uri.id !== 'data/renamed.csv',
+    )
+
+    const errors = await service.validateEntities({
+      '@graph': [
+        { '@id': './', '@type': 'Dataset', name: 'Example dataset' },
+        { '@id': 'data/renamed.csv', '@type': 'File', name: 'Renamed data' },
+      ],
+    }, profile)
+
+    expect(errors).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        entityId: 'data/renamed.csv',
+        fieldName: '@id',
+        errorCode: 'LOCAL_PAYLOAD_NOT_FOUND',
+      }),
+    ]))
+  })
+
+  it('rechecks local payloads when metadata validation is cached', async () => {
+    const service = createService()
+    const crate = {
+      '@graph': [
+        { '@id': './', '@type': 'Dataset', name: 'Example dataset' },
+        { '@id': 'data.csv', '@type': 'File', name: 'Data' },
+      ],
+    }
+
+    expect(await service.validateEntities(crate, profile)).toBeUndefined()
+    ;(service as any).fileService.exists.mockImplementation(async (uri: { id: string }) =>
+      uri.id !== 'data.csv',
+    )
+
+    const errors = await service.validateEntities(crate, profile)
+
+    expect((service as any).getLastRunMode()).toBe('cached')
+    expect(errors).toEqual([
+      expect.objectContaining({
+        entityId: 'data.csv',
+        errorCode: 'LOCAL_PAYLOAD_NOT_FOUND',
+      }),
+    ])
+  })
+
+  it('checks relative Dataset folders but ignores remote and fragment entities', async () => {
+    const service = createService()
+    ;(service as any).fileService.exists.mockResolvedValue(false)
+
+    const errors = await service.validateEntities({
+      '@graph': [
+        { '@id': 'missing-folder/', '@type': 'Dataset', name: 'Folder' },
+        { '@id': 'https://example.test/data.csv', '@type': 'File', name: 'Remote file' },
+        { '@id': '#file', '@type': 'File', name: 'Contextual file' },
+      ],
+    }, profile)
+
+    expect(errors?.filter((error: any) => error.errorCode === 'LOCAL_PAYLOAD_NOT_FOUND')).toEqual([
+      expect.objectContaining({ entityId: 'missing-folder/' }),
+    ])
+  })
+
+  it('reports a missing absolute local File source', async () => {
+    const service = createService()
+    ;(service as any).fileService.exists.mockResolvedValue(false)
+
+    const errors = await service.validateEntities({
+      '@graph': [
+        { '@id': 'C:\\Pictures\\old-name.jpg', '@type': 'File', name: 'Old name' },
+      ],
+    }, profile)
+
+    expect(errors).toEqual([
+      expect.objectContaining({
+        entityId: 'C:\\Pictures\\old-name.jpg',
+        errorCode: 'LOCAL_PAYLOAD_NOT_FOUND',
+      }),
+    ])
+  })
+
+  it('accepts an existing absolute fallback when the relative File ID is absent', async () => {
+    const service = createService()
+    ;(service as any).fileService.exists.mockImplementation(async (uri: { id?: string; toString?: () => string }) =>
+      uri.toString?.().includes('Pictures/source.jpg') ?? false,
+    )
+
+    const errors = await service.validateEntities({
+      '@graph': [
+        {
+          '@id': 'imported_resources/source.jpg',
+          '@type': 'File',
+          name: 'Source',
+          contentUrl: 'C:\\Pictures\\source.jpg',
+        },
+      ],
+    }, profile)
+
+    expect(errors).toBeUndefined()
   })
 })

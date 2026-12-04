@@ -88,6 +88,7 @@ describe('Dataverse provider link completion', () => {
       expect.objectContaining({
         target: f.snapshot.target,
         repository: 'https://demo.dataverse.org',
+        repositoryId: f.repository.id,
         mappingFile: 'mapping.json',
         crosswalkFile: 'crosswalk-id',
         status: 'success',

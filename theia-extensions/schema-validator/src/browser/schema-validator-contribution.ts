@@ -15,6 +15,8 @@ import { inject } from '@theia/core/shared/inversify';
 import { AppStateService } from 'app-state/lib/browser/state/app-state-service';
 import { openRockitDocumentationPage, ROCKIT_DOCUMENTATION_PAGES } from 'rockit-common/lib/browser';
 import { nls } from '@theia/core/lib/common/nls';
+import { FileService } from '@theia/filesystem/lib/browser/file-service';
+import { SchemaValidator, SchemaValidatorManager, ValidationError } from 'rockit-common/lib/browser';
 
 export const SchemaValidatorCommand: Command = { id: 'validation-errors:command' };
 export const SchemaValidatorDocumentationCommand: Command = {
@@ -37,8 +39,13 @@ export class SchemaValidatorContribution
     protected readonly applicationServer!: ApplicationServer;
     @inject(OpenerService)
     protected readonly openerService!: OpenerService;
+    @inject(FileService)
+    protected readonly fileService!: FileService;
+    @inject(SchemaValidatorManager)
+    protected readonly schemaValidator!: SchemaValidator;
 
     protected previousValidationErrorCount = 0;
+    protected payloadValidationTimer?: ReturnType<typeof setTimeout>;
 
     /**
      * `AbstractViewContribution` handles the creation and registering
@@ -71,6 +78,43 @@ export class SchemaValidatorContribution
                 void super.openView({ activate: false, reveal: true });
             }
         });
+        this.fileService.onDidFilesChange(event => {
+            if (event.changes.length === 0) {
+                return;
+            }
+            if (this.payloadValidationTimer) {
+                clearTimeout(this.payloadValidationTimer);
+            }
+            this.payloadValidationTimer = setTimeout(() => {
+                this.payloadValidationTimer = undefined;
+                void this.refreshValidationAfterWorkspaceChange();
+            }, 300);
+        });
+        await this.refreshValidationAfterWorkspaceChange();
+    }
+
+    protected async refreshValidationAfterWorkspaceChange(): Promise<void> {
+        const crate = this.appStateService.roCrate;
+        const baseProfile = this.appStateService.getInitialProfileTemplate();
+        if (!crate || !Array.isArray(crate['@graph']) || !baseProfile) {
+            return;
+        }
+        try {
+            const fullValidator = this.schemaValidator as SchemaValidator & {
+                validateEntitiesFull?: (
+                    crate: Record<string, any>,
+                    profile: Record<string, any>,
+                ) => Promise<ValidationError[] | undefined>;
+            };
+            const errors = fullValidator.validateEntitiesFull
+                ? await fullValidator.validateEntitiesFull(crate, baseProfile)
+                : await this.schemaValidator.validateEntities(crate, baseProfile);
+            this.appStateService.validationErrors = errors ?? [];
+        } catch (error: any) {
+            if (error?.name !== 'AbortError') {
+                console.warn('SchemaValidatorContribution: payload validation refresh failed', error);
+            }
+        }
     }
 
     /**

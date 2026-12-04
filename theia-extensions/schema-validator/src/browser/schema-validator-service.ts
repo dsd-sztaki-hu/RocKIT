@@ -12,6 +12,10 @@ import {
   type CompiledInputRule,
 } from './ro-crate-validator';
 import { AppStateService } from 'app-state/lib/browser/state/app-state-service';
+import { FileService } from '@theia/filesystem/lib/browser/file-service';
+import { WorkspaceService } from '@theia/workspace/lib/browser';
+import URI from '@theia/core/lib/common/uri';
+import { FileUri } from '@theia/core/lib/common/file-uri';
 
 type ValidationMode = 'full' | 'incremental' | 'cached';
 
@@ -19,6 +23,8 @@ type ValidationMode = 'full' | 'incremental' | 'cached';
 export class SchemaValidatorService implements SchemaValidator {
   @inject(MetadataProfileManager) protected readonly profileManagerService: MetadataProfileManager;
   @inject(AppStateService) protected readonly appStateService: AppStateService;
+  @inject(FileService) protected readonly fileService: FileService;
+  @inject(WorkspaceService) protected readonly workspaceService: WorkspaceService;
 
   protected lastBaseProfileRef?: Record<string, any>;
   protected lastProfileListRef: any;
@@ -282,6 +288,125 @@ export class SchemaValidatorService implements SchemaValidator {
     return result;
   }
 
+  protected hasLocalPayloadType(entity: Record<string, any>): boolean {
+    const rawTypes = Array.isArray(entity?.['@type']) ? entity['@type'] : [entity?.['@type']];
+    return rawTypes.some((rawType: unknown) => {
+      const localName = String(rawType ?? '').split(/[\/#]/).pop()?.toLowerCase();
+      return localName === 'file' || localName === 'dataset';
+    });
+  }
+
+  protected collectStringReferences(value: unknown): string[] {
+    if (typeof value === 'string') {
+      return value.trim() ? [value.trim()] : [];
+    }
+    if (Array.isArray(value)) {
+      return value.flatMap(item => this.collectStringReferences(item));
+    }
+    if (value && typeof value === 'object') {
+      return this.collectStringReferences((value as Record<string, unknown>)['@id']);
+    }
+    return [];
+  }
+
+  protected toLocalPayloadUri(rootUri: URI, value: string): URI | undefined {
+    const trimmed = value.trim();
+    if (!trimmed || trimmed === '.' || trimmed === './' ||
+        trimmed.startsWith('#') || trimmed.startsWith('_:')) {
+      return trimmed === '.' || trimmed === './' ? rootUri : undefined;
+    }
+    if (/^file:\/\//i.test(trimmed)) {
+      return new URI(trimmed);
+    }
+    if (/^[a-zA-Z]:[\\/]/.test(trimmed) ||
+        /^[/\\]{2}[^/\\]/.test(trimmed) ||
+        /^\/[^/]/.test(trimmed)) {
+      return new URI(FileUri.create(trimmed).toString());
+    }
+    if (/^[a-z][a-z\d+.-]*:/i.test(trimmed)) {
+      return undefined;
+    }
+    const resolved = rootUri.resolve(trimmed);
+    return rootUri.isEqualOrParent(resolved) ? resolved : undefined;
+  }
+
+  protected payloadError(entity: Record<string, any>, id: string): ValidationError {
+    const rawType = Array.isArray(entity['@type']) ? entity['@type'][0] : entity['@type'];
+    const entityType = String(rawType ?? '').split(/[\/#]/).pop() || String(rawType ?? '');
+    return {
+      path: `$.@graph[${id}].@id`,
+      entityId: id,
+      entityType,
+      fieldName: '@id',
+      fieldLabel: 'Local path',
+      error: `The local file or folder referenced by “${id}” does not exist. It may have been moved, renamed, or deleted outside RocKIT.`,
+      error_hu: `A(z) „${id}” hivatkozásban megadott helyi fájl vagy mappa nem létezik. Lehetséges, hogy a RocKIT-en kívül áthelyezték, átnevezték vagy törölték.`,
+      errorCode: 'LOCAL_PAYLOAD_NOT_FOUND',
+    };
+  }
+
+  protected async validateLocalPayloads(
+    crate: Record<string, any>,
+    targetEntityIds?: Set<string>,
+  ): Promise<ValidationError[]> {
+    const rootUri: URI | undefined = this.workspaceService.tryGetRoots()?.[0]?.resource;
+    const graph = Array.isArray(crate?.['@graph']) ? crate['@graph'] : [];
+    if (!rootUri || !this.fileService || graph.length === 0) {
+      return [];
+    }
+
+    const errors: ValidationError[] = [];
+    await Promise.all(graph.map(async (entity: Record<string, any>) => {
+      const id = typeof entity?.['@id'] === 'string' ? entity['@id'].trim() : '';
+      if (!this.hasLocalPayloadType(entity) || !id ||
+          (targetEntityIds && !targetEntityIds.has(id))) {
+        return;
+      }
+
+      const values = [id];
+      const rawTypes = Array.isArray(entity['@type']) ? entity['@type'] : [entity['@type']];
+      const isFile = rawTypes.some((rawType: unknown) =>
+        String(rawType ?? '').split(/[\/#]/).pop()?.toLowerCase() === 'file');
+      if (isFile) {
+        for (const property of ['contentUrl', 'url', 'sameAs']) {
+          values.push(...this.collectStringReferences(entity[property]));
+        }
+      }
+
+      const seen = new Set<string>();
+      const payloadUris = values
+        .map(value => this.toLocalPayloadUri(rootUri, value))
+        .filter((uri): uri is URI => Boolean(uri))
+        .filter(uri => {
+          const key = uri.toString();
+          if (seen.has(key)) {
+            return false;
+          }
+          seen.add(key);
+          return true;
+        });
+      if (payloadUris.length === 0) {
+        return;
+      }
+
+      const existence = await Promise.all(payloadUris.map(uri => this.fileService.exists(uri)));
+      if (!existence.some(Boolean)) {
+        errors.push(this.payloadError(entity, id));
+      }
+    }));
+    return errors;
+  }
+
+  protected async withLocalPayloadErrors(
+    crate: Record<string, any>,
+    schemaErrors: ValidationError[] | undefined,
+    targetEntityIds?: Set<string>,
+  ): Promise<ValidationError[] | undefined> {
+    const payloadErrors = await this.validateLocalPayloads(crate, targetEntityIds);
+    const combined = [...(schemaErrors ?? []), ...payloadErrors];
+    return combined.length ? combined : undefined;
+  }
+
   protected applyFullResult(
     errors: ValidationError[] | undefined,
     currentHashes: Map<string, string>,
@@ -358,7 +483,7 @@ export class SchemaValidatorService implements SchemaValidator {
 
     if (!crate || !Array.isArray(crate['@graph']) || !baseProfile || targetEntityIds.size === 0) {
       this.lastRunMode = 'incremental';
-      return this.flattenErrorMap(this.previousErrorsByEntity);
+      return this.withLocalPayloadErrors(crate, this.flattenErrorMap(this.previousErrorsByEntity), targetEntityIds);
     }
 
     if (this.previousEntityHashes.size === 0) {
@@ -400,7 +525,7 @@ export class SchemaValidatorService implements SchemaValidator {
       this.lastRunMode = 'incremental';
       const result = this.applyTargetedResult(targetEntityIds, removedIds, partialErrors, targetHashes);
 
-      return result;
+      return this.withLocalPayloadErrors(crate, result);
     } finally {
       if (this.activeValidationController === controller) {
         this.activeValidationController = undefined;
@@ -439,7 +564,7 @@ export class SchemaValidatorService implements SchemaValidator {
     if (!contextChange.changed && hasPreviousState && changedIds.size === 0 && removedIds.size === 0) {
       this.lastRunMode = 'cached';
       const cached = this.flattenErrorMap(this.previousErrorsByEntity);
-      return cached.length ? cached : undefined;
+      return this.withLocalPayloadErrors(crate, cached.length ? cached : undefined);
     }
 
     this.abortActiveValidation();
@@ -475,7 +600,7 @@ export class SchemaValidatorService implements SchemaValidator {
         this.lastRunMode = 'full';
         const result = this.applyFullResult(fullErrors, currentHashes);
 
-        return result;
+        return this.withLocalPayloadErrors(crate, result);
       }
 
       const targetEntityIds = new Set<string>();
@@ -506,7 +631,7 @@ export class SchemaValidatorService implements SchemaValidator {
       this.lastRunMode = 'incremental';
       const result = this.applyIncrementalResult(invalidatedIds, removedIds, partialErrors, currentHashes);
 
-      return result;
+      return this.withLocalPayloadErrors(crate, result);
     } finally {
       if (this.activeValidationController === controller) {
         this.activeValidationController = undefined;
@@ -554,7 +679,7 @@ export class SchemaValidatorService implements SchemaValidator {
       this.lastRunMode = 'full';
       const result = this.applyFullResult(fullErrors, currentHashes);
 
-      return result;
+      return this.withLocalPayloadErrors(crate, result);
     } finally {
       if (this.activeFullSweepController === controller) {
         this.activeFullSweepController = undefined;

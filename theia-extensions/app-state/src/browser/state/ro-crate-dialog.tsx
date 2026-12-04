@@ -6,7 +6,7 @@
 
 import { CommandService } from '@theia/core/lib/common/command'
 import { MessageService } from '@theia/core/lib/common/message-service'
-import { DialogError } from '@theia/core/lib/browser/dialogs'
+import { ConfirmDialog, DialogError } from '@theia/core/lib/browser/dialogs'
 import { ReactDialog } from '@theia/core/lib/browser/dialogs/react-dialog'
 import type { URI } from '@theia/core/lib/common/uri'
 import { injectable } from '@theia/core/shared/inversify'
@@ -32,11 +32,13 @@ export interface RoCrateGenerationOptions {
   beforeGenerate?: () => Promise<void>
   beforeWrite?: () => Promise<void>
 }
+import './ro-crate-dialog.css'
 
 @injectable()
 export class ROCrateDialog extends ReactDialog<string> {
   protected closeRoCrateButton?: HTMLButtonElement
   protected generating = false
+  protected confirming = false
   protected scannedFileCount = 0
 
   constructor(
@@ -52,13 +54,22 @@ export class ROCrateDialog extends ReactDialog<string> {
       title: generationOptions.structuralError
         ? nls.localize('rockit/appState/recovery/structuralTitle', 'Incomplete RO-Crate metadata')
         : jsonExists
-        ? nls.localize('rockit/appState/recovery/invalidTitle', 'Invalid ro-crate-metadata.json')
-        : nls.localize('rockit/appState/recovery/missingTitle', 'ro-crate-metadata.json Not Found'),
+        ? nls.localize(
+            'rockit/appState/recovery/invalidTitle',
+            'Invalid ro-crate-metadata.json',
+          )
+        : nls.localize(
+            'rockit/appState/recovery/missingTitle',
+            'ro-crate-metadata.json Not Found',
+          ),
     })
     this.title.closable = false
     this.appendAcceptButton(
       this.jsonExists
-        ? nls.localize('rockit/appState/recovery/generateValid', 'Generate valid JSON file')
+        ? nls.localize(
+            'rockit/appState/recovery/generateValid',
+            'Generate valid JSON file',
+          )
         : nls.localize('rockit/appState/recovery/generate', 'Generate JSON file'),
     )
     this.closeRoCrateButton = this.appendButton(
@@ -71,9 +82,33 @@ export class ROCrateDialog extends ReactDialog<string> {
     return ''
   }
 
+  protected get overwriteWarning(): string {
+    return nls.localize(
+      'rockit/appState/recovery/overwriteWarning',
+      'Generating a new ro-crate-metadata.json overwrites any existing file. All previous content will be lost.',
+    )
+  }
+
   protected render(): React.ReactNode {
     return (
       <div style={{ padding: '20px', maxWidth: '450px' }}>
+        <div className="ro-crate-recovery-warning" role="alert">
+          <i
+            className="fa fa-exclamation-triangle ro-crate-recovery-warning__icon"
+            aria-hidden="true"
+          />
+          <div>
+            <div className="ro-crate-recovery-warning__title">
+              {nls.localize(
+                'rockit/appState/recovery/warningTitle',
+                'Existing metadata will be replaced',
+              )}
+            </div>
+            <div className="ro-crate-recovery-warning__description">
+              {this.overwriteWarning}
+            </div>
+          </div>
+        </div>
         <div
           style={{
             marginBottom: '20px',
@@ -90,7 +125,10 @@ export class ROCrateDialog extends ReactDialog<string> {
             {this.generationOptions.structuralError
               ? nls.localize('rockit/appState/recovery/structuralHeading', 'Structural metadata error')
               : this.jsonExists
-              ? nls.localize('rockit/appState/recovery/parsingError', 'Critical Parsing Error')
+              ? nls.localize(
+                  'rockit/appState/recovery/parsingError',
+                  'Critical Parsing Error',
+                )
               : nls.localize('rockit/appState/recovery/fileNotFound', 'File Not Found')}
           </span>
         </div>
@@ -128,8 +166,27 @@ export class ROCrateDialog extends ReactDialog<string> {
   }
 
   protected async accept(): Promise<void> {
-    if (this.generating) {
+    if (this.generating || this.confirming) {
       return
+    }
+
+    this.confirming = true
+    try {
+      const confirmed = await new ConfirmDialog({
+        title: nls.localize(
+          'rockit/appState/recovery/confirmTitle',
+          'Confirm metadata generation',
+        ),
+        maxWidth: 500,
+        msg: this.createConfirmationMessage(),
+        ok: nls.localize('rockit/appState/recovery/confirmGenerate', 'Confirm'),
+        cancel: nls.localizeByDefault('Cancel'),
+      }).open()
+      if (confirmed !== true) {
+        return
+      }
+    } finally {
+      this.confirming = false
     }
 
     this.generating = true
@@ -158,6 +215,28 @@ export class ROCrateDialog extends ReactDialog<string> {
     }
   }
 
+  protected createConfirmationMessage(): HTMLElement {
+    const message = this.node.ownerDocument.createElement('div')
+    message.className = 'ro-crate-generation-confirm'
+    const icon = this.node.ownerDocument.createElement('i')
+    icon.className = 'fa fa-file-text-o ro-crate-generation-confirm__icon'
+    icon.setAttribute('aria-hidden', 'true')
+    const content = this.node.ownerDocument.createElement('div')
+    const question = this.node.ownerDocument.createElement('h3')
+    question.textContent = nls.localize(
+      'rockit/appState/recovery/confirmQuestion',
+      'Are you sure you want to generate a new metadata file?',
+    )
+    const description = this.node.ownerDocument.createElement('p')
+    description.textContent = nls.localize(
+      'rockit/appState/recovery/confirmDescription',
+      'This will replace any existing ro-crate-metadata.json file. Its previous content will be permanently lost.',
+    )
+    content.append(question, description)
+    message.append(icon, content)
+    return message
+  }
+
   protected async dismiss(): Promise<void> {
     await this.commandService.executeCommand(WorkspaceCommands.CLOSE.id)
     super.close()
@@ -166,16 +245,22 @@ export class ROCrateDialog extends ReactDialog<string> {
   protected override onAfterAttach(msg: Message): void {
     super.onAfterAttach(msg)
     if (this.closeRoCrateButton) {
-      this.addAction(this.closeRoCrateButton, () => {
-        void this.dismiss()
-      }, 'click')
+      this.addAction(
+        this.closeRoCrateButton,
+        () => {
+          void this.dismiss()
+        },
+        'click',
+      )
     }
   }
 
   protected async createDefaultCrate(): Promise<void> {
     const roots = this.workspaceService.tryGetRoots()
     if (!roots || roots.length === 0) {
-      throw new Error(nls.localize('rockit/appState/recovery/noWorkspace', 'No workspace is open.'))
+      throw new Error(
+        nls.localize('rockit/appState/recovery/noWorkspace', 'No workspace is open.'),
+      )
     }
 
     const rootUri = roots[0].resource
@@ -184,13 +269,6 @@ export class ROCrateDialog extends ReactDialog<string> {
 
     const result = await createDefaultRoCrateWorkspace(
       this.createWorkspaceAdapter(rootUri),
-      {
-        rootDatasetDescription: nls.localize(
-          'rockit/appState/recovery/rootDatasetDescription',
-          'RO-Crate for the workspace: {0}',
-          rootUri.path.base,
-        ),
-      },
     )
     const roCrate = result.crate
 
@@ -209,7 +287,11 @@ export class ROCrateDialog extends ReactDialog<string> {
     }
 
     await this.generationOptions.beforeWrite?.()
-    await writeUtf8TextFile(this.fileService, metadataUri, JSON.stringify(roCrate, null, 2))
+    await writeUtf8TextFile(
+      this.fileService,
+      metadataUri,
+      JSON.stringify(roCrate, null, 2),
+    )
     await this.deleteStaleApprovalFiles(rootUri)
 
     try {
@@ -257,7 +339,10 @@ export class ROCrateDialog extends ReactDialog<string> {
         this.updateGenerationProgress()
       } else {
         this.acceptButton.textContent = this.jsonExists
-          ? nls.localize('rockit/appState/recovery/generateValid', 'Generate valid JSON file')
+          ? nls.localize(
+              'rockit/appState/recovery/generateValid',
+              'Generate valid JSON file',
+            )
           : nls.localize('rockit/appState/recovery/generate', 'Generate JSON file')
       }
     }
@@ -311,7 +396,7 @@ export class ROCrateDialog extends ReactDialog<string> {
           children.map(async (child) => ({
             name: child.name,
             relativePath: await relativePathFor(child.resource),
-            kind: child.isDirectory ? 'directory' as const : 'file' as const,
+            kind: child.isDirectory ? ('directory' as const) : ('file' as const),
             size: child.size,
             mtimeMs: child.mtime,
           })),
