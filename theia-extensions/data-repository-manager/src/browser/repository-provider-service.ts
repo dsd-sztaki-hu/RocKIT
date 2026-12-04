@@ -12,6 +12,8 @@ import { FileService } from '@theia/filesystem/lib/browser/file-service'
 import { WorkspaceService } from '@theia/workspace/lib/browser/workspace-service'
 import { inject, injectable } from 'inversify'
 import { CrosswalkRegistry } from 'crosswalk-manager/lib/browser/crosswalk-registry'
+import { AppStateService } from 'app-state/lib/browser/state/app-state-service'
+import { RoCratePersistenceService } from 'save-ro-crate/lib/browser/ro-crate-persistence-service'
 
 import {
   RepositoryOperation,
@@ -28,6 +30,8 @@ import {
   normalizeExportLogEntries,
   serializeExportLogEntries,
 } from './services/export-log'
+import { buildRohubAnnotation } from './services/rohub-crosswalk'
+import { applyRohubSyncMetadata } from './services/rohub-sync-crosswalk'
 
 type JsonObject = Record<string, unknown>
 
@@ -40,6 +44,12 @@ type JsonObject = Record<string, unknown>
  */
 @injectable()
 export class RepositoryProviderService {
+  @inject(AppStateService)
+  protected readonly appStateService: AppStateService
+
+  @inject(RoCratePersistenceService)
+  protected readonly roCratePersistenceService: RoCratePersistenceService
+
   @inject(RepositoryOperationProgressService)
   protected readonly operationProgressService: RepositoryOperationProgressService
 
@@ -155,6 +165,18 @@ export class RepositoryProviderService {
         repositoryMetadata: prepared.metadata,
       }
     }
+    if (repository.providerId === 'rohub' && operation === 'create') {
+      const crate = await this.readCrate(this.workspaceMetadataUri())
+      const crosswalk = crosswalkId
+        ? await this.crosswalkRegistryService.read(crosswalkId)
+        : undefined
+      const prepared = buildRohubAnnotation(crate, crosswalk)
+      operationInput = {
+        ...(operationInput as JsonObject),
+        ...(crosswalkId ? { crosswalkId } : {}),
+        annotationBody: prepared.annotationBody,
+      }
+    }
 
     const result = await this.execute<unknown, TResult>({
       providerId: repository.providerId,
@@ -168,7 +190,61 @@ export class RepositoryProviderService {
     if (repository.providerId === 'zenodo' && result && operation === 'sync') {
       return this.completeZenodoSync(repository, result as JsonObject, crosswalkId) as TResult
     }
+    if (repository.providerId === 'rohub' && result && operation === 'sync') {
+      return this.completeRohubSync(repository, result as JsonObject, crosswalkId) as TResult
+    }
     return result
+  }
+
+  protected async completeRohubSync(
+    repository: DataRepositoryConfig,
+    result: JsonObject,
+    crosswalkId?: string,
+  ): Promise<JsonObject> {
+    const metadataUri = this.workspaceMetadataUri()
+    const local = await this.readCrate(metadataUri)
+    const native = this.requireObject(result.nativeMetadata, 'ROHub native metadata')
+    const resources = result.resources
+    if (!Array.isArray(resources)) throw new Error('ROHub returned an invalid resource list for Sync.')
+    const mode = result.metadataSource
+    if (!['complete', 'remote-additions', 'local-additions'].includes(String(mode))) {
+      throw new Error('ROHub returned an invalid synchronization mode.')
+    }
+    const logUri = metadataUri.parent.resolve('.rockit/export-log.json')
+    const entries = normalizeExportLogEntries(JSON.parse((await this.fileService.readFile(logUri)).value.toString()))
+    const previous = entries.find(entry =>
+      (result.recordId ? entry.recordId === result.recordId : entry.mappingFile === result.mappingFile) &&
+      (entry.repositoryId ? entry.repositoryId === repository.id : entry.repository === repository.baseUrl.replace(/\/+$/, '')) &&
+      entry.pid === result.remoteId)
+    if (!previous) throw new Error('The selected ROHub export is missing from the local export log.')
+    const crosswalk = crosswalkId ? await this.crosswalkRegistryService.read(crosswalkId) : undefined
+    // ROHub generates a repository-native graph with its own IDs, types and
+    // predicates. It is not a round-trip representation of the uploaded crate.
+    // Project only supported native values onto the existing local graph so
+    // local entity identity and profile structure remain authoritative.
+    const synced = applyRohubSyncMetadata(
+      local,
+      native,
+      resources,
+      mode as RepositorySyncMode,
+      crosswalk,
+    )
+    await this.writeCrate(metadataUri, synced)
+    const root = Array.isArray(synced['@graph'])
+      ? synced['@graph'].find(entity => this.requireObject(entity, 'RO-Crate entity')['@id'] === './') as JsonObject | undefined
+      : undefined
+    const updated = appendExportLogEvent(entries, {
+      ...previous,
+      syncType: 'sync', status: 'success', errorMessage: '',
+      lastSuccessfulActionAt: new Date().toISOString(),
+      datasetName: typeof root?.title === 'string' ? root.title : typeof root?.name === 'string' ? root.name : previous.datasetName,
+      rohubFileState: result.rohubFileState,
+    })
+    await this.fileService.writeFile(logUri,
+      BinaryBuffer.fromString(`${JSON.stringify(serializeExportLogEntries(updated), null, 2)}\n`))
+    const { remoteCrate: _remote, nativeMetadata: _native, resources: _resources,
+      rohubFileState: _state, ...summary } = result
+    return summary
   }
 
   protected async completeZenodoImport(
@@ -216,7 +292,9 @@ export class RepositoryProviderService {
     }
     const merged = mergeRoCratesForSync(localCrate, mapped.crate, mode as RepositorySyncMode)
     const metadataUri = this.workspaceMetadataUri()
-    await this.writeCrate(metadataUri, merged)
+    this.appStateService.roCrate = merged
+    this.appStateService.dirty = true
+    await this.roCratePersistenceService.write(metadataUri.parent, merged)
     await this.completeZenodoLog(
       metadataUri.parent, repository, result, merged, 'sync', crosswalkId)
     const { localCrate: _local, remoteCrate: _remote, repositoryMetadata: _metadata, ...summary } = result
@@ -272,6 +350,7 @@ export class RepositoryProviderService {
       pid: String(result.remoteId || ''),
       target: String(result.landingPage || ''),
       repository: repository.baseUrl.replace(/\/+$/, ''),
+      repositoryId: repository.id,
       mappingFile: String(result.mappingFile || ''),
       crosswalkFile: crosswalkId,
       syncType: action,

@@ -108,6 +108,7 @@ export async function localizeExternalRoCrateFileReferences<TResolvedSource>(
     ].map((path) => path.toLowerCase()),
   )
   const importedSourcePaths = new Map<string, string>()
+  const localizedIds = new Map<string, string>()
   const localized: LocalizedExternalRoCrateFileReference<TResolvedSource>[] = []
   const importedResourcesPrefix = `${options.importedResourcesDirectoryName || 'imported_resources'}/`
 
@@ -130,7 +131,7 @@ export async function localizeExternalRoCrateFileReferences<TResolvedSource>(
       usedEntryPaths.add(importedPath.toLowerCase())
     }
 
-    rewriteEntityIdReferences(graph, reference.entityId, importedPath)
+    localizedIds.set(reference.entityId, importedPath)
     localized.push({
       reference,
       importedPath,
@@ -139,6 +140,7 @@ export async function localizeExternalRoCrateFileReferences<TResolvedSource>(
     })
   }
 
+  rewriteEntityIdReferences(graph, localizedIds)
   return localized
 }
 
@@ -349,10 +351,16 @@ function normalizeImportedSourceKey(value: string): string {
   return value.trim().replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()
 }
 
-function rewriteEntityIdReferences(value: unknown, oldId: string, newId: string): void {
+export function rewriteEntityIdReferences(
+  value: unknown,
+  ids: ReadonlyMap<string, string>,
+): void {
+  if (ids.size === 0) {
+    return
+  }
   if (Array.isArray(value)) {
     for (const item of value) {
-      rewriteEntityIdReferences(item, oldId, newId)
+      rewriteEntityIdReferences(item, ids)
     }
     return
   }
@@ -360,11 +368,14 @@ function rewriteEntityIdReferences(value: unknown, oldId: string, newId: string)
     return
   }
   for (const [key, child] of Object.entries(value)) {
-    if (key === '@id' && child === oldId) {
-      value[key] = newId
-      continue
+    if (key === '@id' && typeof child === 'string') {
+      const newId = ids.get(child)
+      if (newId !== undefined) {
+        value[key] = newId
+      }
+    } else {
+      rewriteEntityIdReferences(child, ids)
     }
-    rewriteEntityIdReferences(child, oldId, newId)
   }
 }
 

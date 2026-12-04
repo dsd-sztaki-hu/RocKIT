@@ -5,7 +5,11 @@
 // ******************************************************************************************
 
 function appendExportLogEvent(entries, entry) {
-  return normalizeExportLogEntries([...entries, entry])
+  const assigned = entry.repositoryId ? entries.map(previous =>
+    !previous.repositoryId && normalizeUrl(previous.repository) === normalizeUrl(entry.repository) &&
+    previous.mappingFile === entry.mappingFile
+      ? { ...previous, repositoryId: entry.repositoryId } : previous) : entries
+  return normalizeExportLogEntries([...assigned, entry])
 }
 
 function normalizeExportLogEntries(value) {
@@ -16,11 +20,12 @@ function normalizeExportLogEntries(value) {
     const target = text(candidate.target)
     const repository = text(candidate.repository)
     const mappingFile = text(candidate.mappingFile)
-    if (!target || !repository || !mappingFile) continue
+    const recordId = text(candidate.recordId)
+    if (!target || !repository || (!mappingFile && !recordId)) continue
     const events = readEvents(candidate)
     if (!events.length) continue
     const { syncedAt: _syncedAt, ...normalized } = candidate
-    const key = `${normalizeUrl(repository)}\n${mappingFile}`
+    const key = `${text(candidate.repositoryId) ? `id:${text(candidate.repositoryId)}` : `url:${normalizeUrl(repository)}`}\n${recordId || mappingFile}`
     const previous = grouped.get(key)
     const latest = events.at(-1)
     const lastSuccessfulActionAt =
@@ -49,6 +54,7 @@ function serializeExportLogEntries(entries) {
   return normalizeExportLogEntries(entries).map((entry) => {
     const {
       syncType,
+      mappingFile,
       log: _log,
       lastSuccessfulActionAt: _lastSuccessfulActionAt,
       syncedAt: _syncedAt,
@@ -56,6 +62,7 @@ function serializeExportLogEntries(entries) {
     } = entry
     return {
       ...recordValue,
+      ...(mappingFile ? { mappingFile } : {}),
       syncType,
       ...(entry.lastSuccessfulActionAt
         ? { lastSuccessfulActionAt: entry.lastSuccessfulActionAt }

@@ -5,6 +5,7 @@
 // ******************************************************************************************
 
 import { ApplicationShell, CommonCommands, CommonMenus } from '@theia/core/lib/browser'
+import type { Widget } from '@theia/core/lib/browser'
 import {
   Command,
   CommandContribution,
@@ -28,8 +29,13 @@ import {
 import { EditorWidget } from '@theia/editor/lib/browser'
 import { SaveableService } from '@theia/core/lib/browser/saveable-service'
 
-// Make sure this string matches exactly what is defined in your EditorWidget
 const RO_CRATE_EDITOR_ID = 'rocrate-editor-widget'
+const STRUCTURE_PANEL_ID = 'dataset-panel:widget'
+const RO_CRATE_SAVE_PANEL_IDS = new Set([
+  'theia-examples:treeview-example-view',
+  'files',
+  'explorer-view-container',
+])
 
 export const SaveRoCrateCommand: Command = {
   id: 'ro-crate.save',
@@ -66,52 +72,39 @@ export class SaveRoCrateContribution implements CommandContribution, MenuContrib
 
     registry.unregisterCommand(CommonCommands.SAVE.id)
     registry.registerCommand(CommonCommands.SAVE, {
-      execute: () => this.handleSaveKeybinding(),
-      isEnabled: () => this.isRoCrateEditorFocused() || this.isFileEditorFocused(),
+      execute: () => this.handleSave(),
+      isEnabled: () => {
+        const widget = this.getActiveWidget()
+        return widget instanceof EditorWidget || this.isRoCrateSaveTarget(widget)
+      },
     })
   }
 
-  private async handleSaveKeybinding(): Promise<void> {
-    if (this.isRoCrateEditorFocused()) {
-      await this.saveCurrentEditor()
+  private async handleSave(): Promise<void> {
+    const widget = this.getActiveWidget()
+    if (this.isRoCrateSaveTarget(widget)) {
+      await this.doSave(widget)
       return
     }
-    await this.saveCurrentEditor()
-  }
-
-  /**
-   * Checks if the active widget is one of your RO-Crate editors
-   */
-  private isRoCrateEditorFocused(): boolean {
-    const activeWidget = this.shell.activeWidget || this.shell.currentWidget
-
-    if (!activeWidget) {
-      return false
+    if (widget instanceof EditorWidget) {
+      await this.saveableService.save(widget)
     }
-
-    return activeWidget.id.startsWith(RO_CRATE_EDITOR_ID)
   }
 
-  private isFileEditorFocused(): boolean {
-    const activeWidget = this.shell.activeWidget || this.shell.currentWidget
-
-    if (!activeWidget) {
-      return false
-    }
-    return activeWidget instanceof EditorWidget
+  private getActiveWidget(): Widget | undefined {
+    return this.shell.activeWidget ?? this.shell.currentWidget
   }
 
-  private async saveCurrentEditor(): Promise<void> {
-    const widget = this.shell.activeWidget || this.shell.currentWidget
-    if (!widget) {
-      return
-    }
-    await this.saveableService.save(widget)
+  private isRoCrateSaveTarget(widget: Widget | undefined): boolean {
+    const id = widget?.id ?? ''
+    return id.startsWith(RO_CRATE_EDITOR_ID) ||
+      id.startsWith(`${STRUCTURE_PANEL_ID}:`) ||
+      RO_CRATE_SAVE_PANEL_IDS.has(id)
   }
 
-  private async doSave(): Promise<void> {
-    if (this.isRoCrateEditorFocused()) {
-      await this.saveCurrentEditor()
+  private async doSave(widget = this.getActiveWidget()): Promise<void> {
+    if (widget?.id.startsWith(RO_CRATE_EDITOR_ID)) {
+      await this.saveableService.save(widget)
       return
     }
 

@@ -170,13 +170,15 @@ describe('application-owned repository progress', () => {
         if (!context) throw new Error('Repository progress session was not created')
         service.report({
           ...context,
-          message: 'Uploading example.csv',
+          messageKey: 'uploadingItem',
+          message: 'Uploading {0}...',
+          messageArgs: ['example.csv'],
           completedSteps: 2,
           totalSteps: 5,
         })
         expect(masks.state).toMatchObject({
           visible: true,
-          message: 'Uploading example.csv',
+          message: 'Uploading example.csv...',
           progress: { worked: 2, total: 5 },
         })
         await localWork
