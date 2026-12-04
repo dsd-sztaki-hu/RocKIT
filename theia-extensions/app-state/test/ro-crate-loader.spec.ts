@@ -78,6 +78,31 @@ function createLoader(action: ROCrateExternalChangeActionValue = 'prompt'): any 
   return loader
 }
 
+describe('RoCrateLoaderContribution remote ID detection', () => {
+  it('detects remote file and dataset IDs without ARP metadata', () => {
+    const loader = createLoader()
+    const root = { '@id': './', '@type': 'Dataset' }
+    expect(loader.needsIdConversion({ '@graph': [
+      root,
+      { '@id': 'https://example.org/files/42', '@type': 'File', name: 'data.txt' },
+    ] })).toBe(true)
+    expect(loader.needsIdConversion({ '@graph': [
+      root,
+      { '@id': 'urn:example:dataset:42', '@type': 'Dataset', name: 'data' },
+    ] })).toBe(true)
+  })
+
+  it('ignores already-local file and dataset IDs and unrelated remote entities', () => {
+    const loader = createLoader()
+    expect(loader.needsIdConversion({ '@graph': [
+      { '@id': './', '@type': 'Dataset' },
+      { '@id': 'data/data.txt', '@type': 'File' },
+      { '@id': 'data/', '@type': 'Dataset' },
+      { '@id': 'https://example.org/person/42', '@type': 'Person' },
+    ] })).toBe(false)
+  })
+})
+
 describe('RoCrateLoaderContribution duplicate IDs', () => {
   const uri = new URI('file:///workspace/ro-crate-metadata.json')
   const duplicateCrate = { '@graph': [

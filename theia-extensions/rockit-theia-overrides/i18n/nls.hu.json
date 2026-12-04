@@ -1517,9 +1517,9 @@
         "title": "RO-Crate-metaadatok átalakítása",
         "convert": "Átalakítás munkaterület-relatív azonosítókra",
         "keep": "Meglévő metaadatok megtartása",
-        "identifierExplanation": "Az RO-Crate-metaadatok olyan entitásazonosítókat használnak, mint a(z) {0}, a(z) {1} elérési utak helyett.",
+        "identifierExplanation": "Az RO-Crate egyes fájl- vagy adathalmaz-azonosítói nem munkaterület-relatív elérési utak.",
         "rewriteExplanation": "Az átalakítás átírja az entitásokat, hogy a(z) {0} értékeik megfeleljenek a jelenlegi munkaterület szerkezetének.",
-        "mappingExplanation": "Az ARP-fájlazonosítók bekerülnek a munkaterület export-hozzárendelésébe, így a későbbi frissítések az eredeti távoli adatcsomagot célozhatják.",
+        "mappingExplanation": "Ha ez egy ARP RO-Crate, az eredeti fájlazonosítókat a későbbi repozitóriumi frissítésekhez is eltároljuk.",
         "question": "Ez biztosítja a fájlkezelő és a többi eszköz szinkronját. Szeretné most elvégezni az átalakítást?",
         "completed": "Az RO-Crate-azonosítók munkaterület-relatív elérési utakra lettek alakítva.",
         "failed": "Az RO-Crate-metaadatok munkaterület-relatív azonosítókra frissítése sikertelen."
@@ -1600,11 +1600,11 @@
       "metadataNotFound": "Nem található ro-crate-metadata.json a munkaterület gyökerében: {0}",
       "readFailed": "A ro-crate-metadata.json olvasása vagy feldolgozása sikertelen: {0}",
       "noGraph": "A ro-crate-metadata.json nem tartalmaz átalakítható @graph tömböt.",
-      "arpOnly": "Az azonosítók helyivé alakítása csak az ARP adatrepozitóriumból származó RO-Crate-eknél támogatott.",
       "nonUniquePath": "Az azonosítók helyivé alakítása nem folytatható, mert a létrehozott „{0}” helyi elérési út nem lenne egyedi.",
-      "nothingEligible": "Nincs átalakítható entitás. (Kihagyva – gyökér-adatcsomag: {0}, hiányzó @id: {1}, nem átalakítható típus: {2}, nem helyi azonosító: {3}, hiányzó név vagy elérésiút-metaadat: {4})",
+      "nothingEligible": "Nincs átalakítható entitás. (Kihagyva – gyökér-adatcsomag: {0}, hiányzó @id: {1}, nem átalakítható típus: {2}, már helyi azonosító: {3}, hiányzó név vagy elérésiút-metaadat: {4})",
       "historyLabel": "Távoli RO-Crate-azonosítók helyivé alakítása",
-      "completed": "{0} entitás átalakítva és a hivatkozások frissítve. {1} ARP-fájlhozzárendelés mentve ide: .rockit/{2}.",
+      "completed": "{0} entitás átalakítva és a hivatkozások frissítve.",
+      "completedWithArpMapping": "{0} entitás átalakítva és a hivatkozások frissítve. {1} ARP-fájlhozzárendelés mentve ide: .rockit/{2}.",
       "writeFailed": "A ro-crate-metadata.json írása sikertelen: {0}"
     }
   },

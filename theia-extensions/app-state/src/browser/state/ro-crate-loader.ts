@@ -28,6 +28,7 @@ import {
     findMissingRoCrateEntityNames,
     repairMissingRoCrateEntityNames,
 } from 'rockit-common/lib/common/ro-crate-entity-name'
+import { isWorkspaceFileReference } from 'rockit-common/lib/common/ro-crate-export-file-references'
 import {
     ROCKIT_IGNORE_DIR,
     ROCKIT_IGNORE_FILE,
@@ -624,11 +625,6 @@ export class RoCrateLoaderContribution implements FrontendApplicationContributio
     }
 
     private needsIdConversion(crate: Record<string, any>): boolean {
-        const arpPid = this.getRootArpPid(crate)
-        if (!arpPid) {
-            return false
-        }
-
         const graph = Array.isArray(crate?.['@graph']) ? crate['@graph'] : []
         for (const entry of graph) {
             if (!entry || typeof entry !== 'object') continue
@@ -653,52 +649,11 @@ export class RoCrateLoaderContribution implements FrontendApplicationContributio
                 continue
             }
 
-            if (this.isArpLocalEntityId(id, arpPid)) {
+            if (!isWorkspaceFileReference(id)) {
                 return true
             }
         }
         return false
-    }
-
-    private getRootArpPid(crate: Record<string, any>): string | undefined {
-        const rootDataset = this.getRootDataset(crate)
-        const arpPid =
-            rootDataset && typeof rootDataset['@arpPid'] === 'string'
-                ? rootDataset['@arpPid'].trim()
-                : ''
-        return arpPid || undefined
-    }
-
-    private isArpLocalEntityId(id: string, arpPid: string): boolean {
-        const trimmedId = id.trim()
-        if (!trimmedId || !arpPid) {
-            return false
-        }
-
-        const prefixes = [
-            `https://w3id.org/arp/ro-id/${arpPid}/file/`,
-            `https://w3id.org/arp/dev/ro-id/${arpPid}/file/`,
-        ]
-        return prefixes.some((prefix) => trimmedId.startsWith(prefix) && trimmedId.length > prefix.length)
-    }
-
-    private getRootDataset(crate: Record<string, any>): Record<string, any> | undefined {
-        const graph = Array.isArray(crate?.['@graph']) ? crate['@graph'] : []
-        return graph.find((entry) => {
-            if (!entry || typeof entry !== 'object') {
-                return false
-            }
-
-            const id = typeof (entry as any)['@id'] === 'string' ? (entry as any)['@id'].trim() : ''
-            const rawType = (entry as any)['@type']
-            const types: string[] = Array.isArray(rawType)
-                ? rawType.filter((t): t is string => typeof t === 'string')
-                : typeof rawType === 'string'
-                    ? [rawType]
-                    : []
-
-            return (id === './' || id === '.') && types.includes('Dataset')
-        }) as Record<string, any> | undefined
     }
 
     private updateState(
