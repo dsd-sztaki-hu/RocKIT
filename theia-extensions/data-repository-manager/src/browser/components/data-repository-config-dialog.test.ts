@@ -98,6 +98,69 @@ describe('DataRepositoryConfigDialog', () => {
     act(() => dialog.reactRoot.unmount())
   })
 
+  it('autodetects a provider-managed connection and delegates its authentication UI', async () => {
+    const execute = jest.fn().mockResolvedValue({ supported: true })
+    const executeForRepository = jest.fn().mockResolvedValue({
+      authenticated: true,
+      accountLabel: 'Ada Researcher',
+      expirationDate: '2026-11-03T12:00:00.000Z',
+      refreshExpirationDate: '2026-11-03T12:30:00.000Z',
+    })
+    const dialog = new DataRepositoryConfigDialog(
+      { ...repository, providerId: 'arp', apiKey: undefined },
+      [{
+        id: 'rohub',
+        displayName: 'ROHub',
+        extensionId: 'SZTAKI-DSD.rohub-repository-provider',
+        protocolVersion: '1.0',
+        operations: {
+          detect: 'rockit.rohub.detect',
+          validate: 'rockit.rohub.validate',
+          authenticate: 'rockit.rohub.authenticate',
+          authenticationStatus: 'rockit.rohub.authenticationStatus',
+          disconnect: 'rockit.rohub.disconnect',
+        },
+        connection: {
+          authentication: 'provider',
+          authenticationLabel: 'ROHub account',
+          authenticationDescription: 'Sign in through ROHub Keycloak.',
+        },
+      }],
+      { execute, executeForRepository } as any,
+    ) as any
+
+    await act(async () => {
+      dialog.render()
+      await dialog.handleAutoDetect()
+    })
+    expect(execute).toHaveBeenCalledWith(expect.objectContaining({
+      providerId: 'rohub', operation: 'detect',
+    }))
+    expect(dialog.contentNode.textContent).toContain('ROHub account')
+    expect(dialog.contentNode.textContent).toContain('Sign in through ROHub Keycloak.')
+    expect(dialog.contentNode.textContent).not.toContain('API Token')
+
+    await act(async () => dialog.handleAuthenticate())
+
+    expect(executeForRepository).toHaveBeenCalledWith(
+      expect.objectContaining({ providerId: 'rohub' }),
+      'authenticate',
+      expect.objectContaining({ repository: expect.objectContaining({ providerId: 'rohub' }) }),
+    )
+    expect(dialog.contentNode.textContent).toContain('Signed in as Ada Researcher')
+    expect(dialog.contentNode.textContent).toContain(
+      'RocKIT refreshes the access token automatically.',
+    )
+    expect(dialog.contentNode.textContent).not.toContain('Access token expires')
+    expect(dialog.contentNode.textContent).not.toContain('Sign-in session can refresh until')
+    expect(dialog.contentNode.textContent).toContain('Reconnect')
+    expect(dialog.contentNode.textContent).toContain('Sign out')
+    expect(dialog.contentNode.querySelector('.data-repo-config__auth-btn--connect')).not.toBeNull()
+    expect(dialog.contentNode.querySelector('.data-repo-config__auth-btn--disconnect')).not.toBeNull()
+
+    act(() => dialog.reactRoot.unmount())
+  })
+
   it('renders Base URL before Repository Type and enables autodetection when a URL is set', () => {
     const dialog = renderDialog([provider('arp')])
     const labels = Array.from(dialog.contentNode.querySelectorAll('label'))
@@ -160,12 +223,12 @@ describe('DataRepositoryConfigDialog', () => {
     act(() => dialog.reactRoot.unmount())
   })
 
-  it('notifies when no provider recognizes the URL', async () => {
+  it.each([false, 'false', undefined])('clears a previous choice and notifies when no provider recognizes the URL (%s)', async supported => {
     const info = jest.fn().mockResolvedValue(undefined)
     const dialog = new DataRepositoryConfigDialog(
       repository,
       [provider('arp')],
-      { execute: jest.fn().mockResolvedValue({ supported: false }) } as any,
+      { execute: jest.fn().mockResolvedValue({ supported }) } as any,
       { info } as any,
     ) as any
 
@@ -177,6 +240,10 @@ describe('DataRepositoryConfigDialog', () => {
     expect(info).toHaveBeenCalledWith(
       'None of the installed repository providers could identify this URL.',
     )
+    const select = dialog.contentNode.querySelector('select') as HTMLSelectElement
+    expect(select.value).toBe('')
+    expect(select.selectedOptions[0].textContent).toBe('Select a repository type')
+    expect((dialog.contentNode.querySelector('.data-repo-config__btn-save') as HTMLButtonElement).disabled).toBe(true)
 
     act(() => dialog.reactRoot.unmount())
   })

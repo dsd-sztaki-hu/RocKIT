@@ -28,11 +28,15 @@ describe('Zenodo delete operation', () => {
         repository: { baseUrl: 'https://zenodo.org', apiKey: 'secret' },
         exportTarget: { pid: '42' },
       },
-      { report: (update) => progress.push(update.message) },
+      { report: (update) => progress.push(update) },
     )
 
     assert.deepEqual(deleted, ['42'])
-    assert.deepEqual(progress, ['Deleting Zenodo deposition 42...'])
+    assert.deepEqual(progress, [{
+      messageKey: 'deletingZenodoDeposition',
+      message: 'Deleting Zenodo deposition {0}...',
+      messageArgs: ['42'],
+    }])
     assert.deepEqual(result, {
       providerId: 'zenodo',
       remoteId: '42',

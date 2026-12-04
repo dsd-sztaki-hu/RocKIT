@@ -19,6 +19,10 @@
     color: var(--theia-descriptionForeground);
 }
 
+.native-dv-metadata__field-description {
+    margin-bottom: 0;
+}
+
 .native-dv-metadata__form {
     display: flex;
     flex-direction: column;

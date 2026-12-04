@@ -1,6 +1,6 @@
 // Copyright (C) 2026 SZTAKI. SPDX-License-Identifier: Apache-2.0
 
-describe.each(['arp', 'dataverse', 'zenodo'])('%s progress transport', (providerId) => {
+describe.each(['arp', 'dataverse', 'zenodo', 'rohub'])('%s progress transport', (providerId) => {
   const { withRepositoryProgress, withRepositoryInput } = require(
     `../../${providerId}-repository-provider/src/repository-progress`,
   )
@@ -43,15 +43,26 @@ describe.each(['arp', 'dataverse', 'zenodo'])('%s progress transport', (provider
   })
 
   it('keeps notification progress for callers without the application bridge', async () => {
-    const withProgress = jest.fn(async (_options, task) => task({ report() {} }))
+    const report = jest.fn()
+    const withProgress = jest.fn(async (_options, task) => task({ report }))
     await withRepositoryProgress(
       { window: { withProgress } },
       providerId,
       {},
       {},
-      async () => 'done',
+      async (progress) => {
+        progress.report({
+          messageKey: 'uploadingItem',
+          message: 'Uploading {0}...',
+          messageArgs: ['example.txt'],
+        })
+        return 'done'
+      },
     )
     expect(withProgress).toHaveBeenCalledTimes(1)
+    expect(report).toHaveBeenCalledWith(expect.objectContaining({
+      message: 'Uploading example.txt...',
+    }))
   })
 
   it('does not fail repository work if the reporting channel fails', async () => {

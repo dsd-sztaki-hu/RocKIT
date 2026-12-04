@@ -1,0 +1,53 @@
+/* Copyright (C) 2026 SZTAKI. SPDX-License-Identifier: Apache-2.0 */
+.duplicate-ids-dialog {
+  width: 590px;
+  max-width: 80vw;
+  line-height: 1.5;
+}
+.duplicate-ids-dialog__notice {
+  display: flex;
+  gap: 12px;
+  padding: 12px;
+  border-radius: 4px;
+  border: 1px solid var(--theia-inputValidation-warningBorder, #b89500);
+  background: var(--theia-inputValidation-warningBackground, #fff9dc);
+}
+.duplicate-ids-dialog__notice i {
+  font-size: 22px;
+  margin-top: 3px;
+}
+.duplicate-ids-dialog__notice p {
+  margin: 4px 0 0;
+}
+.duplicate-ids-dialog__groups {
+  max-height: 300px;
+  overflow: auto;
+}
+.duplicate-ids-dialog h3 {
+  font-size: 13px;
+  overflow-wrap: anywhere;
+  margin: 16px 0 8px;
+}
+.duplicate-ids-dialog table {
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+}
+.duplicate-ids-dialog th,
+.duplicate-ids-dialog td {
+  padding: 7px 10px;
+  text-align: left;
+  border-bottom: 1px solid var(--theia-panel-border, #ddd);
+  overflow-wrap: anywhere;
+}
+.duplicate-ids-dialog th:first-child {
+  width: 48px;
+}
+.duplicate-ids-dialog th {
+  color: var(--theia-descriptionForeground);
+  font-weight: 600;
+}
+.duplicate-ids-dialog__help {
+  margin: 16px 0 0;
+  color: var(--theia-descriptionForeground);
+}

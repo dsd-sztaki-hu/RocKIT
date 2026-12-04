@@ -6,6 +6,7 @@
 
 import 'reflect-metadata'
 import URI from '@theia/core/lib/common/uri'
+import { DataRepositoryExportDeleteService } from './data-repository-export-delete-service'
 import { DataRepositoryExportRecordService } from './data-repository-export-record-service'
 import { normalizeExportLogEntries, serializeExportLogEntries } from './export-log'
 
@@ -15,6 +16,7 @@ const normalizers = [
   { normalizeExportLogEntries, serializeExportLogEntries },
   require('../../../../../repository-plugins/arp-repository-provider/src/export-log'),
   require('../../../../../repository-plugins/zenodo-repository-provider/src/export-log'),
+  require('../../../../../repository-plugins/rohub-repository-provider/src/export-log'),
 ]
 
 function fixture() {
@@ -70,4 +72,34 @@ describe('Export record editing', () => {
       .rejects.toThrow('This export record no longer exists.')
     expect(f.writeFile).not.toHaveBeenCalled()
   })
+})
+
+it('preserves separate mapping-free import records through every provider log serializer', () => {
+  const records = ['a', 'b'].map(id => ({ recordId: `rohub-import:${id}`, importJobId: id,
+    target: `https://api.rohub.org/api/jobs/${id}/`, repository: 'https://api.rohub.org',
+    syncType: 'create', status: 'success', lastSuccessfulActionAt: '2026-11-19T12:00:00Z',
+  }))
+  for (const normalizer of normalizers) {
+    const saved = normalizer.serializeExportLogEntries(normalizer.normalizeExportLogEntries(records))
+    expect(saved).toHaveLength(2)
+    expect(saved.map((entry: any) => entry.recordId)).toEqual(['rohub-import:a', 'rohub-import:b'])
+    expect(saved.every((entry: any) => !Object.prototype.hasOwnProperty.call(entry, 'mappingFile'))).toBe(true)
+  }
+})
+
+it('unlinks only the selected mapping-free export and does not delete a mapping file', async () => {
+  let records = ['a', 'b'].map(id => ({ recordId: `rohub-import:${id}`, importJobId: id,
+    target: `https://api.rohub.org/api/jobs/${id}/`, repository: 'https://api.rohub.org',
+    syncType: 'create' as const, status: 'success' as const, lastSuccessfulActionAt: '2026-11-19T12:00:00Z',
+  }))
+  const deleteFile = jest.fn()
+  const service = new DataRepositoryExportDeleteService({
+    exists: async () => true,
+    readFile: async () => ({ value: { toString: () => JSON.stringify(records) } }),
+    writeFile: async (_uri: unknown, buffer: { toString(): string }) => { records = JSON.parse(buffer.toString()) },
+    delete: deleteFile,
+  } as never, { tryGetRoots: () => [{ resource: new URI('file:///workspace') }] } as never)
+  await service.unlinkExport({ ...records[0], pid: '', mappingFile: '' })
+  expect(records.map(entry => entry.recordId)).toEqual(['rohub-import:b'])
+  expect(deleteFile).not.toHaveBeenCalled()
 })

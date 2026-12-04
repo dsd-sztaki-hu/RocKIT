@@ -5,6 +5,7 @@
 // ******************************************************************************************
 
 import type { Navigatable } from '@theia/core/lib/browser'
+import { ConfirmDialog } from '@theia/core/lib/browser/dialogs'
 import type { SaveOptions } from '@theia/core/lib/browser/saveable'
 import { SaveReason, setDirty } from '@theia/core/lib/browser/saveable'
 import { ReactWidget } from '@theia/core/lib/browser/widgets/react-widget'
@@ -47,6 +48,14 @@ import { RecrateCrateBuilderWrapper } from './recrate-wrapper'
 interface RoCrateEditorWidgetOptions {
   instanceId?: string
   entityId?: string
+}
+
+class RemoveProfileConfirmDialog extends ConfirmDialog {
+  protected override appendAcceptButton(text?: string): HTMLButtonElement {
+    const button = super.appendAcceptButton(text)
+    button.classList.add('ro-crate-remove-profile-confirm')
+    return button
+  }
 }
 
 type NavigationEntity = { ['@id']?: string } & Record<string, unknown>
@@ -539,7 +548,9 @@ export class RoCrateEditorWidget extends ReactWidget implements Navigatable {
           (s) => s.roCrateApproval,
       )((approval) => {
           this.localRoCrateApproval = approval as RoCrateApprovalFile | undefined
-          void this.writeRoCrateApprovalFile(this.localRoCrateApproval)
+          const isDirty = this.appStateService.isRoCrateDirty(this.appStateService.roCrate)
+          this.appStateService.dirty = isDirty
+          this.setDirtyState(isDirty)
           this.update()
       })
 
@@ -777,7 +788,10 @@ export class RoCrateEditorWidget extends ReactWidget implements Navigatable {
             mergeWithPrevious: shouldMergeWithCrateChange,
             mergeWithNext: shouldMergeWithCrateChange,
         })
-        await this.writeRoCrateApprovalFile(approval)
+        const isDirty = this.appStateService.isRoCrateDirty(this.appStateService.roCrate)
+        this.appStateService.dirty = isDirty
+        this.setDirtyState(isDirty)
+        this.onContentChangedEmitter.fire()
         this.update()
     }
 
@@ -985,6 +999,19 @@ export class RoCrateEditorWidget extends ReactWidget implements Navigatable {
       return
     }
 
+    const confirmed = await new RemoveProfileConfirmDialog({
+      title: nls.localize('rockit/roCrateEditor/removeProfileConfirmTitle', 'Remove profile?'),
+      msg: nls.localize(
+        'rockit/roCrateEditor/removeProfileConfirmMessage',
+        'Removing this profile also removes its metadata values and may remove linked entities from the RO-Crate. You can restore the change with Undo. Continue?',
+      ),
+      ok: nls.localize('rockit/roCrateEditor/removeProfileConfirmButton', 'Remove profile'),
+      cancel: nls.localize('rockit/common/cancel', 'Cancel'),
+    }).open()
+    if (!confirmed) {
+      return
+    }
+
     const loadMask = this.loadMaskService.show({
       message: nls.localize('rockit/roCrateEditor/removingSchema', 'Removing profile…'),
       delay: 0,
@@ -1035,10 +1062,9 @@ export class RoCrateEditorWidget extends ReactWidget implements Navigatable {
 
       const updatedGraph = [...graph]
       updatedGraph[index] = entity
-      const updatedCrate = { ...crate, '@graph': updatedGraph }
-
-      this.appStateService.roCrate = updatedCrate
-      this.localCrate = updatedCrate
+      const updatedCrate = JSON.parse(
+        JSON.stringify({ ...crate, '@graph': updatedGraph }),
+      )
 
       const schemaName = this.profileManagerService.nameWithoutMetadataSuffix(
         payload?.tab?.name,
@@ -1055,8 +1081,6 @@ export class RoCrateEditorWidget extends ReactWidget implements Navigatable {
         updatedCrate,
         nls.localize('rockit/roCrateEditor/removeProfileHistory', 'Remove profile'),
       )
-      this.update()
-      await this.updateProfileWithEntitySchemas(this.baseProfile!, entityId, 'none')
 
       this.messageService.info(
         nls.localize('rockit/roCrateEditor/profileRemoved', 'Profile removed.'),
@@ -1951,9 +1975,6 @@ export class RoCrateEditorWidget extends ReactWidget implements Navigatable {
         delete (entity as any)[inputName]
       }
     }
-
-    await this.updateProfileWithEntitySchemas(this.baseProfile!, entityId, 'none')
-    this.update()
   }
 
   protected removeEntityFromGraph(
@@ -2064,6 +2085,7 @@ export class RoCrateEditorWidget extends ReactWidget implements Navigatable {
       await this.writeRoCrateApprovalFile(
         this.appStateService.roCrateApproval as RoCrateApprovalFile | undefined,
       )
+      this.appStateService.markRoCrateApprovalSaved(this.appStateService.roCrateApproval)
     } catch (error) {
       console.warn('Failed to persist RO-Crate approval sidecar:', error)
     }
@@ -2084,22 +2106,18 @@ export class RoCrateEditorWidget extends ReactWidget implements Navigatable {
     }
 
     const approvalUri = rootUri.resolve(RO_CRATE_APPROVAL_FILE)
-    try {
-      const approvalDirUri = approvalUri.parent
-      if (!(await this.fileService.exists(approvalDirUri))) {
-        await this.fileService.createFolder(approvalDirUri)
-      }
-      await writeUtf8TextFile(
-        this.fileService,
-        approvalUri,
-        JSON.stringify(approval ?? [], null, 2),
-      )
-      const legacyApprovalUri = rootUri.resolve(RO_CRATE_APPROVAL_FILE_NAME)
-      if (await this.fileService.exists(legacyApprovalUri)) {
-        await this.fileService.delete(legacyApprovalUri)
-      }
-    } catch (error) {
-      console.error('Failed to persist RO-Crate approval metadata:', error)
+    const approvalDirUri = approvalUri.parent
+    if (!(await this.fileService.exists(approvalDirUri))) {
+      await this.fileService.createFolder(approvalDirUri)
+    }
+    await writeUtf8TextFile(
+      this.fileService,
+      approvalUri,
+      JSON.stringify(approval ?? [], null, 2),
+    )
+    const legacyApprovalUri = rootUri.resolve(RO_CRATE_APPROVAL_FILE_NAME)
+    if (await this.fileService.exists(legacyApprovalUri)) {
+      await this.fileService.delete(legacyApprovalUri)
     }
   }
 

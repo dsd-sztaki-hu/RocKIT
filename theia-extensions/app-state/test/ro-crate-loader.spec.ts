@@ -6,6 +6,10 @@
 
 import 'reflect-metadata'
 
+jest.mock('../src/browser/state/ro-crate-duplicate-ids-dialog', () => ({
+  RoCrateDuplicateIdsDialog: class { open = jest.fn(); dispose = jest.fn(); close = jest.fn(); setDuplicates = jest.fn(); showReadError = jest.fn() },
+}))
+
 jest.mock('@theia/workspace/lib/browser', () => ({
   WorkspaceCommands: { CLOSE: { id: 'workspace.close' } },
   WorkspaceService: class WorkspaceService {},
@@ -53,6 +57,7 @@ function createLoader(action: ROCrateExternalChangeActionValue = 'prompt'): any 
     roCrate: currentCrate,
     wasRoCrateSavedRecently: jest.fn().mockReturnValue(false),
     isRoCrateDirty: jest.fn().mockReturnValue(true),
+    setRoCrateApprovalSnapshot: jest.fn(),
   }
   loader.workspaceService = {
     tryGetRoots: jest.fn().mockReturnValue([
@@ -72,6 +77,65 @@ function createLoader(action: ROCrateExternalChangeActionValue = 'prompt'): any 
   loader.lastKnownMetadataJson = JSON.stringify(currentCrate)
   return loader
 }
+
+describe('RoCrateLoaderContribution duplicate IDs', () => {
+  const uri = new URI('file:///workspace/ro-crate-metadata.json')
+  const duplicateCrate = { '@graph': [
+    { '@id': '#a', name: 'Entity A', '@type': 'Person' },
+    { '@id': '#a', name: 'Entity B', '@type': 'Organization' },
+  ] }
+  const pausedLoader = () => {
+    const loader = createLoader()
+    loader.roCrateHistoryService = { clear: jest.fn() }
+    loader.appStateService.setRoCrateSnapshot = jest.fn()
+    loader.readRoCrateJson.mockResolvedValue(duplicateCrate)
+    return loader
+  }
+
+  beforeEach(() => jest.useFakeTimers())
+  afterEach(() => { jest.clearAllTimers(); jest.useRealTimers() })
+
+  it('pauses before ID conversion or missing-name repair and leaves the file untouched', async () => {
+    const loader = pausedLoader()
+    loader.ensureRelativeIdsIfNeeded = jest.fn()
+    loader.ensureEntityNames = jest.fn()
+    await expect(loader.loadRoCrateWithNormalization(uri)).rejects.toThrow('deferred')
+    expect(loader.appStateService.roCrate).toBeUndefined()
+    expect(loader.blockedDuplicateIds[0].entries.map((entry: any) => entry.name)).toEqual(['Entity A', 'Entity B'])
+    expect(loader.blockedMetadataUri).toEqual(uri)
+    expect(loader.ensureRelativeIdsIfNeeded).not.toHaveBeenCalled()
+    expect(loader.ensureEntityNames).not.toHaveBeenCalled()
+  })
+
+  it('blocks externally introduced duplicates before any reload-or-ignore prompt', async () => {
+    const loader = pausedLoader()
+    await loader.handleExternalMetadataChange()
+    expect(loader.appStateService.roCrate).toBeUndefined()
+    expect(loader.messageService.info).not.toHaveBeenCalled()
+    expect(loader.reloadExternalCrate).not.toHaveBeenCalled()
+  })
+
+  it('keeps the pause for malformed JSON and resumes only after duplicates are corrected', async () => {
+    const loader = pausedLoader()
+    await expect(loader.ensureUniqueEntityIds(uri, duplicateCrate)).rejects.toThrow('deferred')
+    const dialog = { dispose: jest.fn(), close: jest.fn(), setDuplicates: jest.fn(), showReadError: jest.fn() }
+    loader.duplicateIdsDialog = dialog
+    loader.readRoCrateJson.mockRejectedValueOnce(new Error('Invalid JSON'))
+    loader.messageService.error = jest.fn()
+    loader.refresh = jest.fn(async () => loader.ensureUniqueEntityIds(uri, currentCrate))
+    await loader.recheckDuplicateIds()
+    expect(loader.refresh).not.toHaveBeenCalled()
+    expect(loader.messageService.error).toHaveBeenCalledTimes(1)
+    await loader.recheckDuplicateIds()
+    expect(loader.refresh).not.toHaveBeenCalled()
+    loader.readRoCrateJson.mockResolvedValue(currentCrate)
+    await loader.recheckDuplicateIds()
+    expect(loader.refresh).toHaveBeenCalledTimes(1)
+    expect(loader.blockedMetadataUri).toBeUndefined()
+    expect(dialog.dispose).toHaveBeenCalled()
+    expect(dialog.setDuplicates).toHaveBeenCalledTimes(1)
+  })
+})
 
 describe('RoCrateLoaderContribution external metadata changes', () => {
   it.each([

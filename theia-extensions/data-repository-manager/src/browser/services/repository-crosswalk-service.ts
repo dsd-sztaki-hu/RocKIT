@@ -189,14 +189,24 @@ export class RepositoryCrosswalkService {
         : zenodoMetadataOptions('license', crosswalk),
     )
     if (!licenses.some(option => option.value === defaultLicense)) {
-      licenses.unshift({ value: defaultLicense, label: `${defaultLicense} (current value)` })
+      licenses.unshift({
+        value: defaultLicense,
+        label: nls.localize(
+          'rockit/dataRepository/currentValue',
+          '{0} (current value)',
+          defaultLicense,
+        ),
+      })
     }
 
     const supplied = await new RepositoryRequiredMetadataDialog({
       kind: 'form',
-      title: 'Required Zenodo Metadata',
-      description: 'Complete the repository-required values that could not be mapped from the RO-Crate.',
-      acceptLabel: 'Export',
+      title: nls.localize('rockit/dataRepository/requiredZenodoMetadata', 'Required Zenodo Metadata'),
+      description: nls.localize(
+        'rockit/dataRepository/requiredZenodoMetadataDescription',
+        'Complete the repository-required values that could not be mapped from the RO-Crate.',
+      ),
+      acceptLabel: nls.localize('rockit/dataRepository/export', 'Export'),
       fields: [
         ...(crosswalkOptions.length ? [{
           id: 'crosswalkId',
@@ -214,7 +224,7 @@ export class RepositoryCrosswalkService {
         }] : []),
         {
           id: 'access_right',
-          label: 'Access right',
+          label: nls.localize('rockit/dataRepository/accessRight', 'Access right'),
           type: 'select',
           required: true,
           defaultValue: this.text(metadata.access_right) || 'open',
@@ -222,18 +232,21 @@ export class RepositoryCrosswalkService {
         },
         {
           id: 'license',
-          label: 'License',
+          label: nls.localize('rockit/dataRepository/license', 'License'),
           type: 'select',
           required: true,
           searchable: true,
           defaultValue: defaultLicense,
           options: licenses,
           visibleWhen: { field: 'access_right', values: ['open', 'embargoed'] },
-          description: 'The selected license applies to all files in this deposition. Zenodo licenses the metadata separately under Creative Commons Zero.',
+          description: nls.localize(
+            'rockit/dataRepository/zenodoLicenseDescription',
+            'The selected license applies to all files in this deposition. Zenodo licenses the metadata separately under Creative Commons Zero.',
+          ),
         },
         {
           id: 'embargo_date',
-          label: 'Embargo end date',
+          label: nls.localize('rockit/dataRepository/embargoEndDate', 'Embargo end date'),
           type: 'date',
           required: true,
           defaultValue: this.text(metadata.embargo_date) || '',
@@ -241,7 +254,7 @@ export class RepositoryCrosswalkService {
         },
         {
           id: 'access_conditions',
-          label: 'Access conditions',
+          label: nls.localize('rockit/dataRepository/accessConditions', 'Access conditions'),
           type: 'textarea',
           required: true,
           defaultValue: this.text(metadata.access_conditions) || '',
@@ -250,7 +263,10 @@ export class RepositoryCrosswalkService {
       ],
     }).open()
     if (!supplied) {
-      throw new Error('Zenodo export was cancelled while completing required metadata.')
+      throw new Error(nls.localize(
+        'rockit/dataRepository/zenodoMetadataCancelled',
+        'Zenodo export was cancelled while completing required metadata.',
+      ))
     }
     return supplied
   }

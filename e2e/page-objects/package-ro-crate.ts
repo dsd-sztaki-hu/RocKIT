@@ -15,14 +15,23 @@ export class RocKitPackageRoCrate {
   }
 
   async createNormalPackage(): Promise<void> {
+    await this.createPackage('Normal Package')
+  }
+
+  async createPackage(
+    mode: 'Normal Package' | 'Clean RO-Crate Package',
+    includeReferencedLocalFiles = false,
+  ): Promise<void> {
     await this.shell.runCommand('Package RO-Crate')
     await this.root.waitFor({ state: 'visible' })
     await this.root
       .locator('.dialogTitle')
       .getByText('Package RO-Crate', { exact: true })
       .waitFor()
-    await this.root.getByText('Normal Package', { exact: true }).waitFor()
-    await this.root.getByText('Clean RO-Crate Package', { exact: true }).waitFor()
+    await this.root.getByText(mode, { exact: true }).click()
+    if (includeReferencedLocalFiles) {
+      await this.root.getByRole('checkbox', { name: /include referenced local files/i }).check()
+    }
     await this.root.getByRole('button', { name: 'Package', exact: true }).click()
     await this.root.waitFor({ state: 'detached' })
   }

@@ -13,6 +13,13 @@ class ZenodoDetectOperation {
   async execute(input) {
     const baseUrl = normalizeBaseUrl(input?.baseUrl)
     if (!baseUrl || typeof this.fetchImpl !== 'function') return { supported: false }
+    // A generic website can return a SPA page (200) or deny all unknown paths
+    // (401/403). Neither identifies Zenodo. Until custom installations have a
+    // reliable signature, detect only the public Zenodo services; other hosts
+    // can still be configured manually.
+    if (!['zenodo.org', 'www.zenodo.org', 'sandbox.zenodo.org'].includes(new URL(baseUrl).hostname.toLowerCase())) {
+      return { supported: false }
+    }
 
     const controller = new AbortController()
     const timeout = setTimeout(() => controller.abort(), this.timeoutMs)
@@ -23,11 +30,12 @@ class ZenodoDetectOperation {
         redirect: 'follow',
         signal: controller.signal,
       })
+      const contentType = response.headers?.get('content-type') || ''
       return {
-        // Zenodo protects this endpoint. A successful response or an explicit
-        // authentication/authorization rejection proves that the endpoint
-        // exists without requiring or exposing the user's API token.
-        supported: [200, 401, 403].includes(response.status),
+        // Status alone is insufficient, even on a known host: reject HTML
+        // login/error pages instead of interpreting them as API responses.
+        supported: [200, 401, 403].includes(response.status) &&
+          /^application\/(?:[\w.-]+\+)?json(?:;|$)/i.test(contentType),
       }
     } catch {
       return { supported: false }
