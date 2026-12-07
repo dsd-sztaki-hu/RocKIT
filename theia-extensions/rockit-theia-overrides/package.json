@@ -19,6 +19,7 @@
     "@theia/core": "1.76.0",
     "@theia/preferences": "1.76.0",
     "@theia/request": "1.76.0",
+    "electron-updater": "^6.6.2",
     "save-ro-crate": "1.0.0",
     "entities-overview": "1.0.0",
     "global-entity-library": "1.0.0",
@@ -42,6 +43,9 @@
       "backend": "lib/node/rockit-localization-backend-module",
       "frontend": "lib/browser/rockit-theia-overrides-frontend-module",
       "electronMain": "lib/electron-main/renderer-failure-module"
+    },
+    {
+      "frontendElectron": "lib/electron-browser/rockit-updater-frontend-module"
     }
   ],
   "contributors": [

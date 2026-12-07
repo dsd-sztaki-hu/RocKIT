@@ -76,8 +76,8 @@
     "bundle": "yarn run stage:rocrate-mcp-standalone && yarn run rebuild && theia build --mode development",
     "fetch:darwin-native": "node ../scripts/fetch-darwin-native.js",
     "stage:rocrate-mcp-standalone": "yarn workspace @arpproject/rocrate-mcp-server build:standalone",
-    "dist:mac:arm64": "yarn run fetch:darwin-native arm64 && electron-builder --mac dmg --arm64",
-    "dist:mac:x64": "yarn run fetch:darwin-native x64 && electron-builder --mac dmg --x64",
+    "dist:mac:arm64": "yarn run fetch:darwin-native arm64 && electron-builder --mac dmg zip --arm64 --publish never",
+    "dist:mac:x64": "yarn run fetch:darwin-native x64 && electron-builder --mac dmg zip --x64 --publish never",
     "dist:mac": "yarn run dist:mac:x64 && yarn run dist:mac:arm64",
     "rebuild": "node ../scripts/ensure-electron-runtime.js && theia rebuild:electron --cacheRoot ..",
     "prestart": "node ../scripts/ensure-electron-runtime.js",
@@ -143,7 +143,13 @@
       "icon": "../resources/icon.ico"
     },
     "mac": {
-      "icon": "../resources/icon.icns"
+      "icon": "../resources/icon.icns",
+      "target": ["dmg", "zip"]
+    },
+    "publish": {
+      "provider": "github",
+      "owner": "dsd-sztaki-hu",
+      "repo": "RocKIT"
     },
     "linux": {
       "icon": "../resources/icon.png",

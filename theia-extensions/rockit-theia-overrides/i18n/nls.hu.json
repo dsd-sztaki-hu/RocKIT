@@ -483,8 +483,19 @@
       "availableTitle": "Új verzió érhető el",
       "availableDescription": "Elérhető a RocKIT {0} verziója. Jelenleg a {1} verziót használja.",
       "availableRecommendation": "A legújabb fejlesztések és javítások használatához javasolt a frissítés.",
+      "installButton": "Frissítés telepítése és újraindítás",
+      "saveBeforeInstall": "A RocKIT a letöltés után újraindul. A folytatás előtt mentse el a munkáját.",
+      "installingTitle": "Frissítés telepítése",
+      "preparingInstall": "A frissítés előkészítése…",
+      "downloading": "Frissítés letöltése: {0}%",
+      "restarting": "A RocKIT újraindul a frissítés befejezéséhez…",
+      "installErrorTitle": "Nem sikerült telepíteni a frissítést",
+      "installErrorDescription": "A RocKIT nem tudta automatikusan telepíteni a frissítést. A telepítő letölthető a GitHub kiadási oldaláról.",
+      "noInstallableUpdate": "Ehhez a platformhoz nem található telepíthető frissítés.",
       "currentTitle": "A RocKIT naprakész",
       "currentDescription": "A RocKIT {0} verzióját használja, amely a legújabb elérhető verzió.",
+      "updatedTitle": "A RocKIT frissült",
+      "updatedDescription": "A RocKIT jelenleg a {0} verziót futtatja (korábban {1}).",
       "errorTitle": "Nem sikerült frissítéseket keresni",
       "errorDescription": "A RocKIT nem tudta lekérni a legújabb kiadás adatait a GitHubról.",
       "releaseLinkPrefix": "Az elérhető kiadásokat a következő oldalon tekintheti meg:",
@@ -492,7 +503,7 @@
       "doNotRemind": "Ne értesítsen automatikusan az elérhető frissítésekről",
       "dialogTitle": "RocKIT-frissítés",
       "close": "Bezárás",
-      "notifyAtStartupDescription": "Meghatározza, hogy a RocKIT megjelenítsen-e automatikus frissítési értesítéseket indításkor."
+      "notifyAtStartupDescription": "Meghatározza, hogy a RocKIT megjelenítsen-e értesítéseket az elérhető frissítésekről indításkor."
     },
     "connection": {
       "restored": "A kapcsolat az alkalmazás háttérfolyamatával helyreállt.",
