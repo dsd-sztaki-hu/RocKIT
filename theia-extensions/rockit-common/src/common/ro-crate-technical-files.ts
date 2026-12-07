@@ -9,6 +9,7 @@ export const ROCKIT_IGNORE_FILE = 'ignored.txt'
 
 export const RO_CRATE_METADATA_FILE = 'ro-crate-metadata.json'
 export const RO_CRATE_PREVIEW_FILE = 'ro-crate-preview.html'
+export const RO_CRATE_PREVIEW_FILES_DIR = 'ro-crate-preview_files'
 export const RO_CRATE_APPROVAL_FILE_NAME = 'ro-crate-approval.json'
 export const RO_CRATE_APPROVAL_FILE = `${ROCKIT_IGNORE_DIR}/${RO_CRATE_APPROVAL_FILE_NAME}`
 

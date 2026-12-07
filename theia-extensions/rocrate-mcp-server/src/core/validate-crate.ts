@@ -281,10 +281,14 @@ export function validateCrate(
       conforms && typeof conforms === 'object'
         ? (conforms as Record<string, unknown>)['@id']
         : undefined
-    if (conformsId !== 'https://w3id.org/ro/crate/1.1') {
+    if (
+      conformsId !== 'https://w3id.org/ro/crate/1.1' &&
+      conformsId !== 'https://w3id.org/ro/crate/1.2' &&
+      conformsId !== 'https://w3id.org/ro/crate/1.3'
+    ) {
       warnings.push({
         code: 'metadata_conforms_to',
-        message: 'Metadata descriptor should conform to RO-Crate 1.1.',
+        message: 'Metadata descriptor should conform to a supported RO-Crate version (1.1, 1.2, or 1.3).',
         path: 'metadataDescriptor.conformsTo',
       })
     }

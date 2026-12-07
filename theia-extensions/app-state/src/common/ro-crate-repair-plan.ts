@@ -7,7 +7,7 @@
 import { KNOWN_CONTEXTS } from 'rocrate-context-core'
 import { detectRoCrateStructuralErrors } from './ro-crate-structural-errors'
 
-type Version = '1.1' | '1.2'
+type Version = '1.1' | '1.2' | '1.3'
 type VersionSource = 'metadata-descriptor' | 'context' | 'rockit-default'
 
 export interface ContextRepairProposal {
@@ -55,7 +55,7 @@ function isDescriptor(value: unknown): boolean {
 
 function versionFromUrl(value: unknown): Version | undefined {
     if (typeof value !== 'string') return undefined
-    const match = /^https:\/\/w3id\.org\/ro\/crate\/(1\.[12])(?:\/context)?\/?$/.exec(value)
+    const match = /^https:\/\/w3id\.org\/ro\/crate\/(1\.[123])(?:\/context)?\/?$/.exec(value)
     return match?.[1] as Version | undefined
 }
 

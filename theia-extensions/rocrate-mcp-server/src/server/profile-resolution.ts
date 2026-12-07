@@ -22,6 +22,7 @@ import type {
   SchemaIndexProfile,
 } from './types'
 import type { RoCrate } from '../core/types'
+import { isRoCrateSpecificationUrl } from '../core/ro-crate-version'
 
 type ProfileContextStoreLike = {
   parseProfileContextId: (value: unknown) => string | undefined
@@ -42,7 +43,6 @@ type ProfileContextStoreLike = {
 }
 
 type ProfileResolutionDeps = {
-  rocrateConformsToUrl: string
   uniqueStrings: (values: string[]) => string[]
   profileContext: ProfileContextStoreLike
   loadCrateFromParams: (params: Record<string, unknown>) => {
@@ -526,7 +526,7 @@ export function createProfileResolutionHelpers(deps: ProfileResolutionDeps) {
       params.profileUrls
         .filter((item): item is string => typeof item === 'string')
         .map((item) => item.trim())
-        .filter((item) => item !== '' && item !== deps.rocrateConformsToUrl),
+        .filter((item) => item !== '' && !isRoCrateSpecificationUrl(item)),
     )
   }
 

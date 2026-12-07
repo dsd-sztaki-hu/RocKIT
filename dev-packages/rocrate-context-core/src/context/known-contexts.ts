@@ -1,5 +1,6 @@
 import context11 from '../assets/context-1.1.json'
 import context12 from '../assets/context-1.2.json'
+import context13 from '../assets/context-1.3.json'
 import { RO_CRATE_VERSION } from '../constants'
 
 /**
@@ -27,6 +28,12 @@ export const KNOWN_CONTEXTS: KnownContext[] = [
     name: 'RO-Crate JSON-LD Context',
     version: RO_CRATE_VERSION.V1_2_0,
     context: context12['@context'] as Record<string, string>
+  },
+  {
+    '@id': 'https://w3id.org/ro/crate/1.3/context',
+    name: 'RO-Crate JSON-LD Context',
+    version: RO_CRATE_VERSION.V1_3_0,
+    context: context13['@context'] as Record<string, string>
   }
 ]
 

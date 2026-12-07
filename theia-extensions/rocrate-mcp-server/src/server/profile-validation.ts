@@ -5,6 +5,7 @@
 // ******************************************************************************************
 
 import type { RoCrate, RoCrateEntity } from '../core/types'
+import { isRoCrateSpecificationUrl } from '../core/ro-crate-version'
 import type {
   AccessMode,
   ProfileConstraints,
@@ -18,7 +19,6 @@ type ProfileValidationDeps = {
   baseAllowedProperties: Set<string>
   defaultContextKnownTerms: Set<string>
   externalContextCoverageUrls: Set<string>
-  rocrateConformsToUrl: string
   entityTypes: (entity: RoCrateEntity) => string[]
   extractConformsToUrls: (value: unknown) => string[]
   collectProfileTargetsByUrl: (crate: RoCrate) => Record<string, string[]>
@@ -92,7 +92,7 @@ export function createProfileValidationHelpers(deps: ProfileValidationDeps) {
         continue
       }
       const profileUrls = deps.extractConformsToUrls(entity.conformsTo).filter(
-        (url) => url !== deps.rocrateConformsToUrl,
+        (url) => !isRoCrateSpecificationUrl(url),
       )
       const scope: 'profiled' | 'unprofiled' =
         profileUrls.length > 0 ? 'profiled' : 'unprofiled'
@@ -697,7 +697,7 @@ export function createProfileValidationHelpers(deps: ProfileValidationDeps) {
       const isDatasetOrFile = types.includes('Dataset') || types.includes('File')
 
       const entityProfileUrls = deps.extractConformsToUrls(entity.conformsTo).filter(
-        (url) => url !== deps.rocrateConformsToUrl,
+        (url) => !isRoCrateSpecificationUrl(url),
       )
       const entityId = typeof entity['@id'] === 'string' ? entity['@id'] : '<unknown>'
 

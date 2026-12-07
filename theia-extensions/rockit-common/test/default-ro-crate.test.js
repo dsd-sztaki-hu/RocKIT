@@ -22,9 +22,10 @@ async function main() {
     ['data/example.txt', { content: 'hello\n', size: 6, mtimeMs: 1700000000000 }],
     ['data/nested/table.csv', { content: 'a,b\n1,2\n', size: 8, mtimeMs: 1700000001000 }],
     ['ro-crate-preview.html', { content: '<html></html>', size: 13, mtimeMs: 1700000002000 }],
+    ['ro-crate-preview_files/style.css', { content: 'body {}', size: 7, mtimeMs: 1700000002000 }],
     ['.hidden', { content: 'secret', size: 6, mtimeMs: 1700000003000 }],
   ])
-  const directories = new Set(['data', 'data/nested', '.rockit'])
+  const directories = new Set(['data', 'data/nested', '.rockit', 'ro-crate-preview_files'])
 
   const adapter = {
     rootName: 'sample-workspace',
@@ -64,8 +65,13 @@ async function main() {
   }
 
   const result = await createDefaultRoCrateWorkspace(adapter)
+  assert.equal(result.crate['@context'][0], 'https://w3id.org/ro/crate/1.3/context')
   const graph = result.crate['@graph']
   assert.ok(Array.isArray(graph), 'Expected @graph array')
+  assert.equal(
+    graph.find((entity) => entity['@id'] === 'ro-crate-metadata.json').conformsTo['@id'],
+    'https://w3id.org/ro/crate/1.3',
+  )
   for (const entity of graph) {
     for (const property of ['datePublished', 'dateCreated', 'creationDate', 'dateModified', 'description']) {
       assert.equal(
@@ -76,7 +82,7 @@ async function main() {
     }
   }
   assert.ok(graph.some((entity) => entity['@id'] === './'), 'Expected root dataset')
-  assert.equal(graph.find((entity) => entity['@id'] === './').name, './')
+  assert.equal(graph.find((entity) => entity['@id'] === './').name, 'sample workspace')
   assert.ok(graph.some((entity) => entity['@id'] === 'data/'), 'Expected data directory')
   for (const id of ['./', 'ro-crate-metadata.json', 'data/', 'readme.txt']) {
     const entity = graph.find((entry) => entry['@id'] === id)
@@ -106,6 +112,10 @@ async function main() {
   assert.ok(
     !graph.some((entity) => entity['@id'] === 'ro-crate-preview.html'),
     'Technical preview file is skipped',
+  )
+  assert.ok(
+    !graph.some((entity) => String(entity['@id']).startsWith('ro-crate-preview_files/')),
+    'Preview resources are not linked as dataset payload',
   )
   assert.deepEqual(result.summary, {
     directoriesSeen: 2,

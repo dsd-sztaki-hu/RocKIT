@@ -28,6 +28,18 @@ describe('RO-Crate structural repair planning', () => {
     expect(JSON.stringify(crate)).toBe(before)
   })
 
+  it('recovers the declared 1.3 version without upgrading an existing crate', () => {
+    const crate = validCrate() as Record<string, any>
+    delete crate['@context']
+    crate['@graph'][0].conformsTo = { '@id': 'https://w3id.org/ro/crate/1.3' }
+    const before = JSON.stringify(crate)
+    expect(planRoCrateStructuralRepair(crate)).toEqual([expect.objectContaining({
+      kind: 'add-context', version: '1.3', versionSource: 'metadata-descriptor',
+      value: 'https://w3id.org/ro/crate/1.3/context', unresolvedTerms: [],
+    })])
+    expect(JSON.stringify(crate)).toBe(before)
+  })
+
   it('includes known RocKIT mappings and flags unknown terms', () => {
     const crate = validCrate() as Record<string, any>
     delete crate['@context']

@@ -42,6 +42,11 @@ function main() {
   assert.ok(delta.summary.newHasPartEdges >= 2, 'Expected at least two new edges')
 
   const updated = core.applyChangeSet(crate, delta)
+  assert.equal(updated['@context'], 'https://w3id.org/ro/crate/1.1/context')
+  assert.equal(
+    updated['@graph'].find((entity) => entity['@id'] === 'ro-crate-metadata.json').conformsTo['@id'],
+    'https://w3id.org/ro/crate/1.1',
+  )
   const report = core.validateCrate(updated, { strict: true })
   assert.equal(report.summary.errors, 0, 'Expected no validation errors')
 

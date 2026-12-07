@@ -12,6 +12,7 @@ import {
   RO_CRATE_APPROVAL_FILE_NAME,
   RO_CRATE_METADATA_FILE,
   RO_CRATE_PREVIEW_FILE,
+  RO_CRATE_PREVIEW_FILES_DIR,
 } from './ro-crate-technical-files'
 
 export type DefaultRoCrateFileContent = string | Uint8Array
@@ -78,14 +79,14 @@ export async function createDefaultRoCrateWorkspace(
   graph.push({
     '@id': './',
     '@type': 'Dataset',
-    name: './',
+    name: adapter.rootName.replace(/[-_]+/g, ' ').replace(/\s+/g, ' ').trim() || 'RO-Crate',
     hasPart: rootHasPart,
   })
 
   graph.push({
     '@id': RO_CRATE_METADATA_FILE,
     '@type': 'CreativeWork',
-    conformsTo: { '@id': 'https://w3id.org/ro/crate/1.1' },
+    conformsTo: { '@id': 'https://w3id.org/ro/crate/1.3' },
     about: { '@id': './' },
     name: RO_CRATE_METADATA_FILE,
   })
@@ -101,7 +102,7 @@ export async function createDefaultRoCrateWorkspace(
 
   const crate = {
     '@context': [
-      'https://w3id.org/ro/crate/1.1/context',
+      'https://w3id.org/ro/crate/1.3/context',
       {
         directoryLabel: 'https://dataverse.org/schema/file/directoryLabel',
         hash: 'https://dataverse.org/schema/file/hash',
@@ -211,6 +212,7 @@ export function shouldIncludeDefaultRoCratePath(
     if (
       rootName === RO_CRATE_METADATA_FILE ||
       rootName === RO_CRATE_PREVIEW_FILE ||
+      rootName === RO_CRATE_PREVIEW_FILES_DIR ||
       rootName === RO_CRATE_APPROVAL_FILE_NAME ||
       rootName === 'AGENTS.md' ||
       rootName === 'CLAUDE.md' ||
