@@ -27,6 +27,49 @@ const readDescriptions = async (
 }
 
 test.describe('Electron Multi Edit', () => {
+  test('uses the highlighted entity after switching selection in the Entities sidebar', async ({
+    appPage,
+    rockit,
+  }) => {
+    await rockit.shell.waitForReady()
+    await rockit.editor.waitForVisible()
+
+    const sidebar = appPage.locator('.entities-overview-panel')
+    if (!(await sidebar.isVisible())) {
+      await rockit.shell.runCommand('View: Toggle Entities')
+    }
+
+    const row = (name: string) =>
+      sidebar.locator('.theia-TreeNode').filter({
+        has: appPage.getByText(name, { exact: true }),
+      })
+    const file = row(fileName)
+    if (!(await file.isVisible())) {
+      await row('File').click()
+    }
+
+    const highlighted = sidebar.locator('.theia-TreeNode.theia-mod-selected')
+    await file.click()
+    await expect(highlighted).toHaveText(fileName)
+
+    const search = sidebar.getByPlaceholder('Search entity name', { exact: true })
+    await search.fill('no matching entity')
+    await expect(row('File')).toBeHidden()
+    await search.clear()
+
+    await row('Dataset').click()
+    await row('./').click()
+    await row('File').click()
+    await expect(file).toBeVisible()
+    await expect(highlighted).toHaveText('./')
+
+    await sidebar.getByRole('button', { name: 'Edit', exact: true }).click()
+    await rockit.multiEdit.waitForSelectedEntities(1)
+    await rockit.multiEdit.root.getByRole('button', { name: 'Show entities' }).click()
+    await expect(rockit.multiEdit.root.locator('tbody tr')).toHaveAttribute('title', './')
+    await rockit.multiEdit.close()
+  })
+
   test('bulk-edits two entities as one undoable and persistent change', async ({
     electronDiagnostics,
     electronRuntime,

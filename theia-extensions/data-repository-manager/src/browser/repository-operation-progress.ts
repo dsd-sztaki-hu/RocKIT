@@ -24,6 +24,8 @@ export interface RepositoryProgressReport {
   operationId: string
   providerId: string
   message?: string
+  messageKey?: string
+  messageArgs?: Array<string | number>
   completedSteps?: number
   totalSteps?: number
   awaitingInput?: boolean
@@ -165,8 +167,16 @@ export class RepositoryOperationProgressService {
     if (!value || typeof value.operationId !== 'string') return
     const active = this.operations.get(value.operationId)
     if (!active || active.context.providerId !== value.providerId) return
-    if (typeof value.message === 'string' && value.message.trim())
+    if (typeof value.messageKey === 'string' && /^[a-z][a-zA-Z0-9]*$/.test(value.messageKey)) {
+      active.state.message = nls.localize(
+        `rockit/dataRepository/progress/plugin/${value.messageKey}`,
+        typeof value.message === 'string' && value.message.trim() ? value.message : value.messageKey,
+        ...(Array.isArray(value.messageArgs) ? value.messageArgs : []),
+      )
+    } else if (typeof value.message === 'string' && value.message.trim()) {
+      // Backward compatibility for third-party providers using protocol 1.0.
       active.state.message = value.message
+    }
     active.state.progress =
       typeof value.totalSteps === 'number' &&
       Number.isFinite(value.totalSteps) &&

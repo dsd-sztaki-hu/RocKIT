@@ -11,6 +11,7 @@ import { bindViewContribution, FrontendApplicationContribution, WidgetFactory } 
 import { GlobalEntityLibraryStore } from './global-entity-library-store';
 import { GlobalEntityMappingStore } from './global-entity-mapping-store';
 import { GlobalEntityLibraryService } from './global-entity-library-service';
+import { GlobalEntityImportSettings } from './global-entity-import-settings';
 
 import '../../src/browser/style/index.css';
 
@@ -20,6 +21,7 @@ export default new ContainerModule(bind => {
     bind(GlobalEntityLibraryWidget).toSelf();
     bind(GlobalEntityLibraryStore).toSelf().inSingletonScope();
     bind(GlobalEntityMappingStore).toSelf().inSingletonScope();
+    bind(GlobalEntityImportSettings).toSelf().inSingletonScope();
     bind(GlobalEntityLibraryService).toSelf().inSingletonScope();
     bind(FrontendApplicationContribution).toService(GlobalEntityLibraryService);
     bind(WidgetFactory).toDynamicValue(ctx => ({

@@ -222,6 +222,7 @@ export class ArpRoCrateImportService {
     const mappingFileName = await this.createUniqueMappingFileName(rootUri)
     await this.saveEntityIdMapping(rootUri, mappingFileName, mapping)
     await this.appendExportLog(rootUri, {
+      repositoryId: repository.id,
       target: this.buildDataverseDatasetUrl(repository.baseUrl, datasetPid) ||
         this.buildDatasetPidTarget(datasetPid),
       repository: this.normalizeBaseUrl(repository.baseUrl),

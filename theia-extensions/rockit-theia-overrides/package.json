@@ -21,6 +21,7 @@
     "@theia/request": "1.76.0",
     "save-ro-crate": "1.0.0",
     "entities-overview": "1.0.0",
+    "global-entity-library": "1.0.0",
     "ro-crate-editor": "1.0.0",
     "ro-crate-structure-panel": "1.0.0",
     "rockit-common": "1.0.0",

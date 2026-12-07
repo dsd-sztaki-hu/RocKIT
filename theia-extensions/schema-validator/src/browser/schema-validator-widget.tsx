@@ -27,6 +27,7 @@ type ValidationError = {
     fieldLabel?: string
     error?: string
     error_hu?: string
+    errorCode?: string
 }
 
 const ERROR_ROW_HEIGHT = 94;
@@ -108,7 +109,10 @@ const ValidationErrorList = ({
                         const entityType = error.entityType
                             ? localizeRoCrateEntityType(error.entityType)
                             : nls.localize('rockit/validation/unknown', 'Unknown');
-                        const entityId = error.entityId || nls.localize('rockit/validation/unknown', 'Unknown');
+                        const isStructural = error.errorCode?.startsWith('RO_CRATE_') ?? false;
+                        const entityId = error.entityId || (isStructural
+                            ? nls.localize('rockit/validation/metadataFile', 'Metadata file')
+                            : nls.localize('rockit/validation/unknown', 'Unknown'));
                         const field = error.fieldLabel || error.fieldName || nls.localize('rockit/validation/unknownField', 'Unknown field');
                         const message = localizeValidationErrorMessage(error)
                             || nls.localize('rockit/validation/unknownError', 'Unknown error');
@@ -116,7 +120,7 @@ const ValidationErrorList = ({
                             <button
                                 key={getErrorKey(error, index)}
                                 type="button"
-                                className="schema-validator-error-row"
+                                className={`schema-validator-error-row${isStructural ? ' schema-validator-error-row-structural' : ''}`}
                                 style={{
                                     height: ERROR_ROW_HEIGHT - ERROR_ROW_GAP,
                                     transform: `translateY(${index * ERROR_ROW_HEIGHT}px)`,

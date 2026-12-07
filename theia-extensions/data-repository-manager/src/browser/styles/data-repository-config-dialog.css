@@ -177,6 +177,78 @@
     background-color: var(--theia-button-hoverBackground);
 }
 
+.data-repo-config__provider-authentication {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 10px;
+    border: 1px solid var(--theia-input-border, #ccc);
+    border-radius: 2px;
+    background-color: var(--theia-input-background);
+}
+
+.data-repo-config__provider-authentication-details {
+    flex: 1;
+    min-width: 0;
+}
+
+.data-repo-config__authentication-status {
+    margin: 6px 0;
+    font-size: var(--theia-ui-font-size0);
+    font-weight: 600;
+}
+
+.data-repo-config__authentication-status--connected {
+    color: var(--theia-testing-iconPassed, #2e7d32);
+}
+
+.data-repo-config__authentication-status--disconnected {
+    color: var(--theia-descriptionForeground);
+}
+
+.data-repo-config__authentication-refresh-note {
+    margin: 0;
+    color: var(--theia-descriptionForeground);
+    font-size: var(--theia-ui-font-size0);
+    line-height: 1.35;
+}
+
+.data-repo-config__auth-btn {
+    font-weight: 600;
+    transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+.data-repo-config__auth-btn--connect {
+    border: none;
+    background-color: var(--theia-textLink-foreground, #3794ff);
+    color: var(--theia-button-foreground, #ffffff);
+}
+
+.data-repo-config__auth-btn--connect:hover:not(:disabled) {
+    background-color: var(--theia-textLink-activeForeground, #4da3ff);
+}
+
+.data-repo-config .theia-button.data-repo-config__auth-btn--disconnect {
+    border: none;
+    background: #c62828;
+    color: #ffffff;
+}
+
+.data-repo-config .theia-button.data-repo-config__auth-btn--disconnect:hover:not(:disabled) {
+    background: #e53935;
+    color: #ffffff;
+}
+
+.data-repo-config .theia-button.data-repo-config__auth-btn--disconnect:active:not(:disabled) {
+    background: #b71c1c;
+    color: #ffffff;
+}
+
+.data-repo-config__auth-btn:disabled {
+    cursor: default;
+    opacity: 0.55;
+}
+
 /* Footer */
 .data-repo-config__footer {
     display: flex;

@@ -20,8 +20,10 @@ import { nls } from '@theia/core/lib/common/nls';
 import { DataRepositoryConfig } from '../types';
 import { DataRepositorySuccessDialog } from './data-repository-success-dialog';
 import {
+    RepositoryAuthenticationResult,
     RepositoryDetectionResult,
-    RepositoryProviderRegistration
+    RepositoryProviderRegistration,
+    localizeRepositoryText
 } from '../repository-provider-registry';
 import { RepositoryProviderService } from '../repository-provider-service';
 import '../styles/data-repository-config-dialog.css';
@@ -35,10 +37,13 @@ export class DataRepositoryConfigDialog extends AbstractDialog<DataRepositoryCon
     private baseUrlValue: string = '';
     private apiKeyValue: string = '';
     private providerIdValue: string = '';
+    private readonly repositoryId: string;
     
     private isEditingKey = true; 
     private showKey = false; 
     private isTesting = false; 
+    private isAuthenticating = false;
+    private authenticationResult: RepositoryAuthenticationResult | undefined;
     private isDetecting = false;
     private errorMsg: string | null = null;
     private result: DataRepositoryConfig | undefined;
@@ -54,6 +59,7 @@ export class DataRepositoryConfigDialog extends AbstractDialog<DataRepositoryCon
                 ? nls.localize('rockit/dataRepository/editRepository', 'Edit Repository')
                 : nls.localize('rockit/dataRepository/addRepository', 'Add Repository')
         });
+        this.repositoryId = repoToEdit?.id || Date.now().toString();
         
         this.contentNode.style.width = '500px';
         this.contentNode.style.maxWidth = '90vw';
@@ -95,7 +101,8 @@ export class DataRepositoryConfigDialog extends AbstractDialog<DataRepositoryCon
             this.errorMsg = nls.localize('rockit/dataRepository/providerRequired', 'Repository Type is required.');
             this.render(); return;
         }
-        if (!cleanApiKey && selectedProvider?.connection?.requiresApiKey) {
+        const authentication = this.authenticationMode(selectedProvider);
+        if (!cleanApiKey && authentication === 'apiKey' && selectedProvider.connection?.requiresApiKey) {
             this.errorMsg = nls.localize('rockit/dataRepository/tokenRequired', 'API Token is required.');
             this.render(); return;
         }
@@ -117,16 +124,32 @@ export class DataRepositoryConfigDialog extends AbstractDialog<DataRepositoryCon
 
         let expirationDate: string | undefined = undefined;
         const repository: DataRepositoryConfig = {
-            id: this.repoToEdit ? this.repoToEdit.id : Date.now().toString(),
+            id: this.repositoryId,
             title: cleanTitle,
             baseUrl: cleanBaseUrl,
-            apiKey: cleanApiKey,
+            apiKey: authentication === 'apiKey' ? cleanApiKey : undefined,
             providerId: this.providerIdValue,
         };
 
         try {
             if (!this.providerService) {
                 throw new Error('The repository provider service is unavailable.');
+            }
+            if (authentication === 'provider') {
+                const authenticationStatus = await this.providerService.executeForRepository<
+                    { repository: DataRepositoryConfig },
+                    RepositoryAuthenticationResult
+                >(repository, 'authenticationStatus', { repository });
+                this.authenticationResult = authenticationStatus;
+                if (!authenticationStatus?.authenticated) {
+                    throw new Error(
+                        nls.localize(
+                            'rockit/dataRepository/signInRequired',
+                            'Sign in to the repository before saving this connection.'
+                        )
+                    );
+                }
+                expirationDate = authenticationStatus.expirationDate;
             }
             const result = await this.providerService.executeForRepository<
                 { repository: DataRepositoryConfig },
@@ -135,7 +158,7 @@ export class DataRepositoryConfigDialog extends AbstractDialog<DataRepositoryCon
             if (!result?.valid) {
                 throw new Error('The repository provider did not validate the connection.');
             }
-            expirationDate = result.expirationDate;
+            expirationDate = result.expirationDate || expirationDate;
 
             const successDialog = new DataRepositorySuccessDialog(cleanTitle, expirationDate);
             const confirmed = await successDialog.open();
@@ -160,9 +183,118 @@ export class DataRepositoryConfigDialog extends AbstractDialog<DataRepositoryCon
         }
     }
 
-    private handleCancel() {
+    private async handleCancel(): Promise<void> {
+        const selectedProvider = this.providers.find(provider => provider.id === this.providerIdValue);
+        if (
+            !this.repoToEdit &&
+            this.authenticationResult?.authenticated &&
+            selectedProvider?.operations.disconnect &&
+            this.providerService
+        ) {
+            const repository = this.repositoryDraft();
+            if (repository) {
+                try {
+                    await this.providerService.executeForRepository(repository, 'disconnect', { repository });
+                } catch (error) {
+                    console.warn('Failed to clean up authentication for a cancelled repository connection.', error);
+                }
+            }
+        }
         this.result = undefined;
         this.close();
+    }
+
+    private authenticationMode(provider?: RepositoryProviderRegistration): 'none' | 'apiKey' | 'provider' {
+        return provider?.connection?.authentication || 'apiKey';
+    }
+
+    private repositoryDraft(): DataRepositoryConfig | undefined {
+        const selectedProvider = this.providers.find(provider => provider.id === this.providerIdValue);
+        if (!selectedProvider) {
+            this.errorMsg = nls.localize('rockit/dataRepository/providerRequired', 'Repository Type is required.');
+            return undefined;
+        }
+        const cleanBaseUrl = this.baseUrlValue.trim().replace(/\/+$/, '');
+        try {
+            const parsedUrl = new URL(cleanBaseUrl);
+            if (!['http:', 'https:'].includes(parsedUrl.protocol)) throw new Error('Invalid protocol');
+        } catch {
+            this.errorMsg = nls.localize('rockit/dataRepository/validBaseUrlRequired', 'Please enter a valid HTTP or HTTPS Base URL.');
+            return undefined;
+        }
+        return {
+            id: this.repositoryId,
+            title: this.titleValue.trim() || selectedProvider.displayName,
+            baseUrl: cleanBaseUrl,
+            providerId: selectedProvider.id,
+        };
+    }
+
+    private async handleAuthenticate(): Promise<void> {
+        const repository = this.repositoryDraft();
+        if (!repository || !this.providerService) {
+            this.render();
+            return;
+        }
+        this.isAuthenticating = true;
+        this.errorMsg = null;
+        this.render();
+        try {
+            const result = await this.providerService.executeForRepository<
+                { repository: DataRepositoryConfig },
+                RepositoryAuthenticationResult
+            >(repository, 'authenticate', { repository });
+            if (!result?.authenticated) {
+                throw new Error(nls.localize('rockit/dataRepository/signInFailed', 'Repository sign-in did not complete.'));
+            }
+            this.authenticationResult = result;
+        } catch (error: any) {
+            this.errorMsg = error?.message || nls.localize('rockit/dataRepository/signInFailed', 'Repository sign-in did not complete.');
+        } finally {
+            this.isAuthenticating = false;
+            this.render();
+        }
+    }
+
+    private async refreshAuthenticationStatus(): Promise<void> {
+        const selectedProvider = this.providers.find(provider => provider.id === this.providerIdValue);
+        if (
+            this.authenticationMode(selectedProvider) !== 'provider' ||
+            !this.providerService
+        ) return;
+        const repository = this.repositoryDraft();
+        if (!repository) return;
+        try {
+            this.authenticationResult = await this.providerService.executeForRepository<
+                { repository: DataRepositoryConfig },
+                RepositoryAuthenticationResult
+            >(repository, 'authenticationStatus', { repository });
+            this.errorMsg = null;
+            this.render();
+        } catch {
+            // A disconnected provider may not have credentials yet. The explicit
+            // sign-in action will surface actionable authentication errors.
+        }
+    }
+
+    private async handleDisconnect(): Promise<void> {
+        const repository = this.repositoryDraft();
+        if (!repository || !this.providerService) {
+            this.render();
+            return;
+        }
+        this.isAuthenticating = true;
+        this.errorMsg = null;
+        this.render();
+        try {
+            await this.providerService.executeForRepository(repository, 'disconnect', { repository });
+            this.authenticationResult = { authenticated: false };
+        } catch (error: any) {
+            this.errorMsg = error?.message || nls.localize('rockit/dataRepository/signOutFailed', 'Repository sign-out failed.');
+        } finally {
+            this.isAuthenticating = false;
+            this.render();
+        }
     }
 
     private async handleAutoDetect(): Promise<void> {
@@ -182,6 +314,8 @@ export class DataRepositoryConfigDialog extends AbstractDialog<DataRepositoryCon
         }
 
         this.isDetecting = true;
+        this.providerIdValue = '';
+        this.authenticationResult = undefined;
         this.errorMsg = null;
         this.render();
         try {
@@ -203,7 +337,7 @@ export class DataRepositoryConfigDialog extends AbstractDialog<DataRepositoryCon
                         operation: 'detect',
                         input: { baseUrl: baseUrl.replace(/\/+$/, '') }
                     });
-                    if (result?.supported) {
+                    if (result?.supported === true) {
                         this.changeProvider(provider.id);
                         return;
                     }
@@ -229,6 +363,7 @@ export class DataRepositoryConfigDialog extends AbstractDialog<DataRepositoryCon
 
     private changeProvider(providerId: string): void {
         this.providerIdValue = providerId;
+        this.authenticationResult = undefined;
         this.render();
     }
 
@@ -239,6 +374,8 @@ export class DataRepositoryConfigDialog extends AbstractDialog<DataRepositoryCon
         const selectedProviderAvailable = this.providers.some(
             provider => provider.id === this.providerIdValue
         );
+        const selectedProvider = this.providers.find(provider => provider.id === this.providerIdValue);
+        const authentication = this.authenticationMode(selectedProvider);
         const providerAvailabilityMessage = this.providers.length === 0
             ? nls.localize(
                 'rockit/dataRepository/noProvidersInstalledMessage',
@@ -385,7 +522,7 @@ export class DataRepositoryConfigDialog extends AbstractDialog<DataRepositoryCon
                             </select>
                         </div>
 
-                        <div>
+                        {authentication === 'apiKey' && <div>
                             <label className="data-repo-config__label">
                                 <VpnKeyIcon style={{ fontSize: '16px', opacity: 0.7 }}/> {nls.localize('rockit/dataRepository/apiToken', 'API Token')}
                             </label>
@@ -431,15 +568,72 @@ export class DataRepositoryConfigDialog extends AbstractDialog<DataRepositoryCon
                                     </button>
                                 )}
                             </div>
-                        </div>
+                        </div>}
+
+                        {authentication === 'provider' && selectedProvider && <div>
+                            <label className="data-repo-config__label">
+                                <VpnKeyIcon style={{ fontSize: '16px', opacity: 0.7 }}/>{' '}
+                                {localizeRepositoryText(selectedProvider.connection?.authenticationLabel) ||
+                                    nls.localize('rockit/dataRepository/accountAuthentication', 'Repository Account')}
+                            </label>
+                            <div className="data-repo-config__provider-authentication">
+                                <div className="data-repo-config__provider-authentication-details">
+                                    <div className="data-repo-config__field-hint">
+                                        {localizeRepositoryText(selectedProvider.connection?.authenticationDescription) || nls.localize(
+                                            'rockit/dataRepository/providerAuthenticationHint',
+                                            'Sign-in and credential renewal are managed securely by the repository provider.'
+                                        )}
+                                    </div>
+                                    {this.authenticationResult && <div
+                                        className={`data-repo-config__authentication-status data-repo-config__authentication-status--${this.authenticationResult.authenticated ? 'connected' : 'disconnected'}`}
+                                    >
+                                        {this.authenticationResult.authenticated
+                                            ? this.authenticationResult.accountLabel
+                                                ? nls.localize(
+                                                    'rockit/dataRepository/signedInAccount',
+                                                    'Signed in as {0}',
+                                                    this.authenticationResult.accountLabel
+                                                )
+                                                : nls.localize('rockit/dataRepository/signedIn', 'Signed in')
+                                            : nls.localize('rockit/dataRepository/notSignedIn', 'Not signed in')}
+                                    </div>}
+                                    {this.authenticationResult?.authenticated && <div
+                                        className="data-repo-config__authentication-refresh-note"
+                                    >
+                                        {nls.localize(
+                                            'rockit/dataRepository/accessTokenAutomaticRefresh',
+                                            'RocKIT refreshes the access token automatically.',
+                                        )}
+                                    </div>}
+                                </div>
+                                <button
+                                    className="theia-button data-repo-config__change-btn data-repo-config__auth-btn data-repo-config__auth-btn--connect"
+                                    disabled={this.isTesting || this.isAuthenticating || this.isDetecting}
+                                    onClick={() => void this.handleAuthenticate()}
+                                >
+                                    {this.isAuthenticating
+                                        ? nls.localize('rockit/dataRepository/signingIn', 'Signing in...')
+                                        : this.authenticationResult?.authenticated
+                                            ? nls.localize('rockit/dataRepository/reconnect', 'Reconnect')
+                                            : nls.localize('rockit/dataRepository/signIn', 'Sign in')}
+                                </button>
+                                {this.authenticationResult?.authenticated && selectedProvider.operations.disconnect && <button
+                                    className="theia-button data-repo-config__change-btn data-repo-config__auth-btn data-repo-config__auth-btn--disconnect"
+                                    disabled={this.isTesting || this.isAuthenticating || this.isDetecting}
+                                    onClick={() => void this.handleDisconnect()}
+                                >
+                                    {nls.localize('rockit/dataRepository/signOut', 'Sign out')}
+                                </button>}
+                            </div>
+                        </div>}
                     </div>
                 </div>
 
                 <div className="data-repo-config__footer">
                     <button 
                         className="theia-button secondary data-repo-config__btn-cancel"
-                        onClick={() => this.handleCancel()}
-                        disabled={this.isTesting || this.isDetecting}
+                        onClick={() => void this.handleCancel()}
+                        disabled={this.isTesting || this.isDetecting || this.isAuthenticating}
                     >
                         {nls.localize('rockit/common/cancel', 'Cancel')}
                     </button>
@@ -468,6 +662,7 @@ export class DataRepositoryConfigDialog extends AbstractDialog<DataRepositoryCon
     protected onAfterAttach(msg: Message): void {
         super.onAfterAttach(msg);
         this.render();
+        void this.refreshAuthenticationStatus();
     }
 
     protected onBeforeDetach(msg: Message): void {

@@ -17,6 +17,19 @@
     font-size: var(--theia-ui-font-size1);
 }
 
+.global-entity-library-error {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    margin: 12px;
+    padding: 12px;
+    border: 1px solid var(--theia-inputValidation-errorBorder, var(--theia-errorForeground));
+    border-radius: 3px;
+    color: var(--theia-inputValidation-errorForeground, var(--theia-errorForeground));
+    background: var(--theia-inputValidation-errorBackground, var(--theia-editor-background));
+    overflow-wrap: anywhere;
+}
+
 .global-entity-library-table {
     box-sizing: border-box;
     display: flex;
@@ -78,8 +91,8 @@
 }
 
 .global-entity-library-table-container colgroup col:nth-child(3) {
-    width: var(--global-entity-name-width) !important;
-    min-width: var(--global-entity-name-width) !important;
+    width: var(--global-entity-display-name-width) !important;
+    min-width: var(--global-entity-display-name-width) !important;
 }
 
 .global-entity-library-table-container colgroup col:nth-child(4) {
@@ -153,6 +166,17 @@
 .global-entity-library-table-container .ant-table-column-sorter-inner {
     color: var(--theia-foreground) !important;
     opacity: 0.5;
+}
+
+.global-entity-library-table-container .ant-table-filter-trigger {
+    color: var(--theia-icon-foreground) !important;
+    opacity: 0.82;
+}
+
+.global-entity-library-table-container .ant-table-filter-trigger:hover,
+.global-entity-library-table-container .ant-table-filter-trigger.active {
+    color: var(--theia-focusBorder) !important;
+    opacity: 1;
 }
 
 .global-entity-library-table-container .ant-table-tbody > tr > td {

@@ -59,6 +59,7 @@ import {
 } from './navigator-tree'
 import { RoCrateIgnoredFilesService } from './ro-crate-ignored-files-service'
 import { findWorkspaceFiles } from './workspace-file-search'
+import { buildRoCrateEntityPathIndex } from './ro-crate-path-index'
 
 export const FILE_NAVIGATOR_ID = 'files'
 export const LABEL = nls.localize('rockit/fileExplorer/workspace', 'Workspace')
@@ -108,6 +109,9 @@ export class FileNavigatorWidget extends AbstractNavigatorTreeWidget {
   protected workspaceFilesWatchRoot?: string
   protected workspaceFilesWatchRootUri?: URI
   protected pendingOrphanRefresh?: number
+  protected dataSourceWatchDisposables: Disposable[] = []
+  protected dataSourceFilesChangeDisposable?: Disposable
+  protected pendingDataSourceRefresh?: number
 
   constructor(
     @inject(TreeProps) props: TreeProps,
@@ -147,7 +151,7 @@ export class FileNavigatorWidget extends AbstractNavigatorTreeWidget {
       }),
       // refresh when crate changes (highlighting depends on it)
       this.appStateService.onDidChangeSelector((state) => state.roCrate)((_) => {
-        this.roCratePathIndex = this.buildRoCrateEntityPathIndex(this.appStateService.roCrate)
+        this.roCratePathIndex = buildRoCrateEntityPathIndex(this.appStateService.roCrate)
         void this.refreshOrphanHighlights()
         void this.model.refresh()
         this.update()
@@ -162,6 +166,9 @@ export class FileNavigatorWidget extends AbstractNavigatorTreeWidget {
         void this.refreshOrphanHighlights()
         void this.model.refresh()
       }),
+      this.dataSourceService.onDidChange(() => {
+        this.ensureDataSourceFileWatches()
+      }),
     ])
     this.toDispose.push({
       dispose: () => this.detachFilterKeydownInterceptor(),
@@ -173,10 +180,58 @@ export class FileNavigatorWidget extends AbstractNavigatorTreeWidget {
     this.toDispose.push({
       dispose: () => this.disposeWorkspaceFileWatch(),
     })
-    this.roCratePathIndex = this.buildRoCrateEntityPathIndex(this.appStateService.roCrate)
+    this.toDispose.push({
+      dispose: () => this.disposeDataSourceFileWatches(),
+    })
+    this.roCratePathIndex = buildRoCrateEntityPathIndex(this.appStateService.roCrate)
     this.ensureWorkspaceFileWatch()
+    void this.dataSourceService.ready.then(() => this.ensureDataSourceFileWatches())
     void this.refreshOrphanHighlights()
     this.updateSearchVisibilityClass()
+  }
+
+  protected ensureDataSourceFileWatches(): void {
+    this.disposeDataSourceFileWatches()
+    const sourceRoots = [...this.dataSourceService.getAll()]
+    if (sourceRoots.length === 0) {
+      return
+    }
+
+    this.dataSourceWatchDisposables = sourceRoots.map(root => this.fileService.watch(root))
+    this.dataSourceFilesChangeDisposable = this.fileService.onDidFilesChange(event => {
+      const changedRoots = sourceRoots.filter(root =>
+        event.changes.some(change => root.isEqualOrParent(change.resource)),
+      )
+      if (changedRoots.length === 0) {
+        return
+      }
+      if (this.pendingDataSourceRefresh) {
+        clearTimeout(this.pendingDataSourceRefresh)
+      }
+      this.pendingDataSourceRefresh = window.setTimeout(() => {
+        this.pendingDataSourceRefresh = undefined
+        for (const root of changedRoots) {
+          for (const node of this.model.getNodesByUri(root)) {
+            if (CompositeTreeNode.is(node)) {
+              void this.model.refresh(node)
+            }
+          }
+        }
+      }, 200)
+    })
+  }
+
+  protected disposeDataSourceFileWatches(): void {
+    for (const disposable of this.dataSourceWatchDisposables) {
+      disposable.dispose()
+    }
+    this.dataSourceWatchDisposables = []
+    this.dataSourceFilesChangeDisposable?.dispose()
+    this.dataSourceFilesChangeDisposable = undefined
+    if (this.pendingDataSourceRefresh) {
+      clearTimeout(this.pendingDataSourceRefresh)
+      this.pendingDataSourceRefresh = undefined
+    }
   }
 
   protected ensureWorkspaceFileWatch(): void {
@@ -737,117 +792,6 @@ export class FileNavigatorWidget extends AbstractNavigatorTreeWidget {
     }
     const normalized = this.normalizeRelativePath(relative.toString())
     return normalized ? normalized.toLowerCase() : undefined
-  }
-
-  private buildRoCrateEntityPathIndex(
-    crate: Record<string, any> | undefined,
-  ): { files: Set<string>; directories: Set<string> } {
-    if (!crate) {
-      return { files: new Set(), directories: new Set() }
-    }
-
-    const graph = Array.isArray(crate['@graph']) ? crate['@graph'] : []
-    const files = new Set<string>()
-    const directories = new Set<string>()
-    let hasSupportedLocalId = false
-    let hasUnsupportedSchemeId = false
-
-    for (const entry of graph) {
-      if (!entry || typeof entry !== 'object') {
-        continue
-      }
-
-      const rawType = (entry as any)['@type']
-      const types: string[] = Array.isArray(rawType)
-        ? rawType.filter((t): t is string => typeof t === 'string')
-        : typeof rawType === 'string'
-          ? [rawType]
-          : []
-
-      const relevant = types.some((t) => t === 'File' || t === 'Dataset')
-      if (!relevant) {
-        continue
-      }
-
-      const rawId =
-        typeof (entry as any)['@id'] === 'string' ? (entry as any)['@id'].trim() : ''
-      if (!rawId) {
-        continue
-      }
-
-      const derived = this.deriveRelativePathFromEntityId(rawId)
-      if (!derived || derived.path === '') {
-        if (this.hasUnsupportedEntityIdScheme(rawId)) {
-          hasUnsupportedSchemeId = true
-        }
-        continue
-      }
-
-      hasSupportedLocalId = true
-      if (derived.isDirectory) {
-        directories.add(derived.path.toLowerCase())
-      } else {
-        files.add(derived.path.toLowerCase())
-      }
-    }
-
-    // Only enable orphan highlighting for crates with a consistent local-path ID style.
-    // Mixed/foreign scheme styles should not produce orphan decorations.
-    if (!hasSupportedLocalId || hasUnsupportedSchemeId) {
-      return { files: new Set(), directories: new Set() }
-    }
-
-    return { files, directories }
-  }
-
-  private hasUnsupportedEntityIdScheme(id: string): boolean {
-    const candidate = id.trim()
-    if (!candidate) {
-      return false
-    }
-
-    if (candidate.startsWith('./')) {
-      return false
-    }
-
-    return /^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(candidate)
-  }
-
-  private deriveRelativePathFromEntityId(
-    id: string,
-  ): { path: string; isDirectory: boolean } | undefined {
-    let candidate = id.trim()
-    if (!candidate) {
-      return undefined
-    }
-
-    const isDirectory = candidate.endsWith('/')
-
-    if (/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(candidate)) {
-      return undefined
-    }
-
-    if (candidate.startsWith('./')) {
-      candidate = candidate.slice(2)
-    }
-
-    candidate = candidate.trim()
-    if (!candidate) {
-      if (isDirectory) {
-        return { path: '', isDirectory }
-      }
-      return undefined
-    }
-
-    const normalized = this.normalizeRelativePath(candidate)
-    if (!normalized) {
-      if (isDirectory) {
-        return { path: '', isDirectory }
-      }
-      return undefined
-    }
-
-    return { path: normalized, isDirectory }
   }
 
   private normalizeRelativePath(path: string): string {

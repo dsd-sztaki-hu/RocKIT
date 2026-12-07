@@ -24,9 +24,14 @@ import { inject, injectable } from '@theia/core/shared/inversify'
 import { FileDialogService } from '@theia/filesystem/lib/browser/file-dialog'
 import { FileService } from '@theia/filesystem/lib/browser/file-service'
 import { FileDownloadService } from '@theia/filesystem/lib/common/download/file-download'
+import type { FileContent } from '@theia/filesystem/lib/common/files'
 import { WorkspaceService } from '@theia/workspace/lib/browser'
 import { minimatch, MinimatchOptions } from 'minimatch'
-import { collectRoCrateExportFileReferences } from 'rockit-common/lib/common/ro-crate-export-file-references'
+import {
+  collectRoCrateExportFileReferences,
+  isLocalFileReference,
+  rewriteEntityIdReferences,
+} from 'rockit-common/lib/common/ro-crate-export-file-references'
 import type { RoCrateExportFileSource } from 'rockit-common/lib/common/ro-crate-export-file-references'
 import {
   ROCKIT_IGNORE_DIR,
@@ -85,7 +90,12 @@ export class PackageRoCrateCommandContribution implements CommandContribution {
 
   registerCommands(registry: CommandRegistry): void {
     registry.registerCommand(PackageRoCrateCommand, {
+      isEnabled: () => this.appStateService.roCrateStructuralErrors.length === 0,
       execute: async () => {
+        if (this.appStateService.roCrateStructuralErrors.length > 0) {
+          this.messageService.warn('Repair RO-Crate structural errors before packaging.')
+          return
+        }
         const dialog = new PackageRoCrateDialog({
           hasUnsavedChanges: () => this.hasUnsavedRoCrateChanges(),
           saveChanges: () => this.saveRoCrateBeforePackaging(),
@@ -280,10 +290,31 @@ export class PackageRoCrateCommandContribution implements CommandContribution {
     try {
       const content = await this.fileService.readFile(fileUri)
       const entryPath = `${prefix}${relativePath}`
-      zip.file(entryPath, content.value.buffer)
+      zip.file(entryPath, content.value.buffer, { date: this.toZipDate(content.mtime) })
     } catch (error) {
       console.warn('Skipping unreadable file', fileUri.toString(), error)
     }
+  }
+
+  private toZipDate(mtime: number): Date {
+    const sourceDate = new Date(mtime)
+    const date = Number.isNaN(sourceDate.getTime()) ? new Date() : sourceDate
+    const year = date.getFullYear()
+    if (year < 1980) {
+      return new Date(Date.UTC(1980, 0, 1))
+    }
+    if (year > 2107) {
+      return new Date(Date.UTC(2107, 11, 31, 23, 59, 58))
+    }
+    // JSZip writes UTC components into the ZIP's timezone-less DOS timestamp.
+    return new Date(Date.UTC(
+      year,
+      date.getMonth(),
+      date.getDate(),
+      date.getHours(),
+      date.getMinutes(),
+      date.getSeconds(),
+    ))
   }
 
   protected toRelativePath(rootUri: URI, resourceUri: URI): string | undefined {
@@ -476,18 +507,27 @@ export class PackageRoCrateCommandContribution implements CommandContribution {
       includeWorkspaceSources?: boolean
       includeLocalSources?: boolean
     } = {},
-  ): Promise<number> {
-    const roCrate = options.crate ?? (await this.readMetadataCrate(rootUri))
+  ): Promise<void> {
+    const metadataPath = `${prefix}ro-crate-metadata.json`
+    const metadata = zip.file(metadataPath)
+    const roCrate = options.crate ?? (metadata &&
+      this.parseCrate(BinaryBuffer.wrap(await metadata.async('uint8array'))))
     if (!roCrate) {
-      return 0
+      return
     }
     const includeWorkspaceSources = options.includeWorkspaceSources !== false
     const includeLocalSources = options.includeLocalSources === true
     const usedEntryPaths = this.collectZipEntryPaths(zip)
-    const importedSourcePaths = new Map<string, string>()
+    const localizedIds = new Map<string, string>()
+    const graph = Array.isArray(roCrate['@graph']) ? roCrate['@graph'] : []
+    const reservedImportPaths = new Set(usedEntryPaths)
+    for (const entity of graph) {
+      if (typeof entity?.['@id'] === 'string') {
+        reservedImportPaths.add(`${prefix}${entity['@id']}`.toLowerCase())
+      }
+    }
     let importedResourcesPrefix: string | undefined
 
-    let added = 0
     for (const reference of collectRoCrateExportFileReferences(roCrate)) {
       if (
         shouldOmit(reference.entryPath, false) &&
@@ -505,7 +545,13 @@ export class PackageRoCrateCommandContribution implements CommandContribution {
         continue
       }
 
-      const resolved = await this.readReferencedFile(rootUri, sources)
+      const localIdSource = sources.find((source) =>
+        source.kind === 'local' && source.value === reference.entityId,
+      )
+      const orderedSources = localIdSource
+        ? [localIdSource, ...sources.filter((source) => source !== localIdSource)]
+        : sources
+      const resolved = await this.readReferencedFile(rootUri, orderedSources)
       if (!resolved) {
         console.warn(
           'Skipping unresolved file referenced in RO-Crate metadata',
@@ -517,12 +563,6 @@ export class PackageRoCrateCommandContribution implements CommandContribution {
 
       let zipEntryPath = `${prefix}${reference.entryPath}`
       if (resolved.source.kind === 'local') {
-        const sourceKey = this.normalizeImportedSourceKey(resolved.source.value)
-        const existingImportedPath = importedSourcePaths.get(sourceKey)
-        if (existingImportedPath) {
-          continue
-        }
-
         importedResourcesPrefix ??= await this.resolveImportedResourcesPrefix(
           zip,
           rootUri,
@@ -532,21 +572,59 @@ export class PackageRoCrateCommandContribution implements CommandContribution {
           importedResourcesPrefix,
           reference,
           resolved.source,
-          usedEntryPaths,
+          reservedImportPaths,
         )
-        importedSourcePaths.set(sourceKey, zipEntryPath)
       }
 
       if (usedEntryPaths.has(zipEntryPath.toLowerCase()) || zip.file(zipEntryPath)) {
         continue
       }
 
-      zip.file(zipEntryPath, resolved.content)
+      zip.file(zipEntryPath, resolved.content.value.buffer, {
+        date: this.toZipDate(resolved.content.mtime),
+      })
       usedEntryPaths.add(zipEntryPath.toLowerCase())
-      added += 1
+      reservedImportPaths.add(zipEntryPath.toLowerCase())
+      if (resolved.source.kind === 'local') {
+        // Each metadata file resolves IDs relative to its own folder in a multi-root ZIP.
+        localizedIds.set(reference.entityId, zipEntryPath.slice(prefix.length))
+      }
     }
 
-    return added
+    if (localizedIds.size === 0) {
+      return
+    }
+
+    for (const entity of graph) {
+      const importedPath = localizedIds.get(entity?.['@id'])
+      if (importedPath) {
+        for (const property of ['contentUrl', 'url', 'sameAs']) {
+          if (property in entity) {
+            entity[property] = this.localizeFileLocator(entity[property], importedPath, localizedIds)
+          }
+        }
+      }
+    }
+    rewriteEntityIdReferences(roCrate, localizedIds)
+    zip.file(metadataPath, JSON.stringify(roCrate, null, 2) + '\n', { date: metadata?.date })
+  }
+
+  private localizeFileLocator(
+    value: unknown,
+    importedPath: string,
+    localizedIds: ReadonlyMap<string, string>,
+  ): unknown {
+    if (typeof value === 'string' && isLocalFileReference(value)) {
+      return localizedIds.get(value) ?? importedPath
+    }
+    if (Array.isArray(value)) {
+      return value.map((item) => this.localizeFileLocator(item, importedPath, localizedIds))
+    }
+    if (value && typeof value === 'object' && '@id' in value &&
+        typeof value['@id'] === 'string' && isLocalFileReference(value['@id'])) {
+      return { ...value, '@id': localizedIds.get(value['@id']) ?? importedPath }
+    }
+    return value
   }
 
   protected collectZipEntryPaths(zip: JSZip): Set<string> {
@@ -622,24 +700,10 @@ export class PackageRoCrateCommandContribution implements CommandContribution {
     }
   }
 
-  protected normalizeImportedSourceKey(value: string): string {
-    return value.trim().replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()
-  }
-
-  protected async readMetadataCrate(rootUri: URI): Promise<Record<string, any> | undefined> {
-    const metadataUri = rootUri.resolve('ro-crate-metadata.json')
-    try {
-      const metadataContent = await this.fileService.readFile(metadataUri)
-      return this.parseCrate(metadataContent.value)
-    } catch {
-      return undefined
-    }
-  }
-
   protected async readReferencedFile(
     rootUri: URI,
     sources: readonly RoCrateExportFileSource[],
-  ): Promise<{ content: Uint8Array; source: RoCrateExportFileSource } | undefined> {
+  ): Promise<{ content: FileContent; source: RoCrateExportFileSource } | undefined> {
     for (const source of sources) {
       try {
         const uri =
@@ -656,7 +720,7 @@ export class PackageRoCrateCommandContribution implements CommandContribution {
         }
 
         const content = await this.fileService.readFile(uri)
-        return { content: content.value.buffer, source }
+        return { content, source }
       } catch (error) {
         console.warn('Failed to read referenced RO-Crate file', source.value, error)
       }
@@ -742,7 +806,9 @@ export class PackageRoCrateCommandContribution implements CommandContribution {
     }
 
     const zip = new JSZip()
-    zip.file('ro-crate-metadata.json', metadataContent.value.buffer)
+    zip.file('ro-crate-metadata.json', metadataContent.value.buffer, {
+      date: this.toZipDate(metadataContent.mtime),
+    })
 
     await this.addOptionalFileToZip(zip, rootUri, 'ro-crate-preview.html')
     const shouldOmit = await this.createIgnoreMatcher(rootUri)
@@ -790,7 +856,7 @@ export class PackageRoCrateCommandContribution implements CommandContribution {
         return
       }
       const content = await this.fileService.readFile(uri)
-      zip.file(normalized, content.value.buffer)
+      zip.file(normalized, content.value.buffer, { date: this.toZipDate(content.mtime) })
     } catch {
       // File not present -> silently ignore
     }

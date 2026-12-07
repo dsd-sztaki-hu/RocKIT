@@ -15,6 +15,7 @@ import { RepositoryProviderService } from './repository-provider-service'
 import { RepositoryCrosswalkService } from './services/repository-crosswalk-service'
 import { RepositoryOperationProgressService } from './repository-operation-progress'
 import { LoadMaskService } from 'rockit-loadmask/lib/browser/loadmask-service'
+import arpRohubCrosswalk = require('./crosswalks/arp-rohub-crosswalk.json')
 
 jest.mock('@theia/workspace/lib/browser/workspace-service', () => ({
   WorkspaceService: class WorkspaceService {},
@@ -22,6 +23,23 @@ jest.mock('@theia/workspace/lib/browser/workspace-service', () => ({
 jest.mock('./services/repository-crosswalk-service', () => ({
   RepositoryCrosswalkService: class RepositoryCrosswalkService {},
 }))
+jest.mock('app-state/lib/browser/state/app-state-service', () => ({
+  AppStateService: class AppStateService {},
+}))
+jest.mock('save-ro-crate/lib/browser/ro-crate-persistence-service', () => ({
+  RoCratePersistenceService: class RoCratePersistenceService {},
+}))
+
+function attachSyncPersistence(service: RepositoryProviderService, crate: Record<string, unknown>) {
+  const appState = { roCrate: crate, dirty: false }
+  const persistCrate = jest.fn(async (_root: URI, nextCrate: Record<string, unknown>) => {
+    expect(appState.roCrate).toBe(nextCrate)
+    expect(appState.dirty).toBe(true)
+    appState.dirty = false
+  })
+  Object.assign(service, { appStateService: appState, roCratePersistenceService: { write: persistCrate } })
+  return { appState, persistCrate }
+}
 
 describe('RepositoryProviderService', () => {
   const createService = () => {
@@ -248,6 +266,107 @@ describe('RepositoryProviderService', () => {
     })
   })
 
+  it('builds the ROHub annotation in the application before invoking the provider', async () => {
+    const registry = new RepositoryProviderRegistry()
+    registry.register({
+      id: 'rohub', displayName: 'ROHub', extensionId: 'SZTAKI-DSD.rohub-repository-provider',
+      protocolVersion: '1.0', operations: { create: 'rockit.rohub.create' },
+    })
+    const executeCommand = jest.fn().mockResolvedValue({ remoteId: 'ro-id' })
+    const crate = { '@context': { title: 'http://purl.org/dc/terms/title' }, '@graph': [
+      { '@id': './', '@type': 'Dataset', title: 'ARP title' },
+    ] }
+    const crosswalk = {
+      id: 'arp-rohub', name: 'ARP - ROHub', crosswalks: { arpRoCrateToSchemaOrg: { mappings: [{
+        id: 'rohub.title', scope: 'root', sourceProperty: 'http://purl.org/dc/terms/title',
+        targetProperty: 'https://schema.org/name', operation: 'copy',
+      }] } },
+    }
+    const service = new RepositoryProviderService(
+      registry,
+      { executeCommand } as unknown as CommandService,
+      { read: jest.fn(async () => crosswalk), list: async () => [] } as unknown as CrosswalkRegistry,
+      {} as RepositoryCrosswalkService,
+      { readFile: async () => ({ value: { toString: () => JSON.stringify(crate) } }) } as unknown as FileService,
+      { tryGetRoots: () => [{ resource: new URI('file:///workspace') }] } as unknown as WorkspaceService,
+    )
+    const repository = {
+      id: 'rohub-connection', title: 'ROHub', baseUrl: 'https://api.rohub.org', providerId: 'rohub',
+    }
+
+    await service.executeForRepository(repository, 'create', { repository, crosswalkId: 'arp-rohub' })
+
+    expect(executeCommand).toHaveBeenCalledWith('rockit.rohub.create', expect.objectContaining({
+      repository, crosswalkId: 'arp-rohub',
+      annotationBody: expect.objectContaining({
+        '@graph': [expect.objectContaining({ 'https://schema.org/name': 'ARP title' })],
+      }),
+    }))
+  })
+
+  it('finishes ROHub Sync by writing mapped metadata and advancing the existing export record', async () => {
+    const registry = new RepositoryProviderRegistry()
+    registry.register({ id: 'rohub', displayName: 'ROHub', extensionId: 'SZTAKI-DSD.rohub-repository-provider',
+      protocolVersion: '1.0', operations: { sync: 'rockit.rohub.sync' } })
+    const repository = { id: 'rohub-connection', title: 'ROHub', baseUrl: 'https://api.rohub.org', providerId: 'rohub' }
+    const crate = { '@context': ['https://w3id.org/ro/crate/1.1/context', {
+      title: 'http://purl.org/dc/terms/title',
+      author: 'http://purl.org/dc/terms/creator',
+      authorName: 'https://dataverse.org/schema/citation/authorName',
+      agentIdentifier: 'http://purl.org/spar/datacite/AgentIdentifier',
+    }], '@graph': [
+      { '@id': './', '@type': 'Dataset', title: 'Local title', author: { '@id': '#author-1' } },
+      { '@id': '#author-1', '@type': 'Person', authorName: 'Old name',
+        agentIdentifier: 'https://orcid.org/0000-0001-2345-6789', localOnly: 'preserve me' },
+    ] }
+    const log = [{ recordId: 'record-a', pid: '11111111-1111-4111-8111-111111111111',
+      target: 'https://w3id.org/ro-id/11111111-1111-4111-8111-111111111111', repository: 'https://api.rohub.org',
+      repositoryId: repository.id, syncType: 'create', status: 'success',
+      lastSuccessfulActionAt: '2026-11-24T00:00:00Z', crosswalkFile: 'arp-rohub' }]
+    const files = new Map([
+      ['file:///workspace/ro-crate-metadata.json', JSON.stringify(crate)],
+      ['file:///workspace/.rockit/export-log.json', JSON.stringify(log)],
+    ])
+    const fileService = { readFile: jest.fn(async (uri: URI) => ({ value: { toString: () => files.get(uri.toString()) } })),
+      writeFile: jest.fn(async (uri: URI, content: { toString: () => string }) => { files.set(uri.toString(), content.toString()) }) }
+    const executeCommand = jest.fn().mockResolvedValue({
+      remoteId: log[0].pid, recordId: 'record-a', landingPage: log[0].target, metadataSource: 'complete',
+      nativeMetadata: { title: 'Remote title', keywords: [], researchAreas: ['Physics'],
+        authors: [{ name: 'New name', orcid: '0000-0001-2345-6789', email: 'remote@example.org' }] },
+      remoteCrate: { '@context': 'https://w3id.org/ro/crate/1.2/context', '@graph': [
+        { '@id': 'https://w3id.org/ro-id/example',
+          '@type': ['Dataset', 'http://purl.org/wf4ever/ro#ResearchObject'], title: 'Generated title' },
+        { '@id': 'http://w3id.org/ro-id/rohub/model#global-person',
+          '@type': ['http://purl.org/dc/terms/creator', 'https://schema.org/Person'],
+          'https://dataverse.org/schema/citation/authorName': 'Generated person' },
+      ] },
+      resources: [], rohubFileState: { version: 2, files: {} }, downloadedFileCount: 0,
+    })
+    const service = new RepositoryProviderService(registry,
+      { executeCommand } as unknown as CommandService,
+      { read: async () => arpRohubCrosswalk } as unknown as CrosswalkRegistry,
+      {} as RepositoryCrosswalkService, fileService as unknown as FileService,
+      { tryGetRoots: () => [{ resource: new URI('file:///workspace') }] } as unknown as WorkspaceService)
+
+    await service.executeForRepository(repository, 'sync', { repository, crosswalkId: 'arp-rohub' })
+    const syncedCrate = JSON.parse(files.get('file:///workspace/ro-crate-metadata.json') || '{}')
+    expect(syncedCrate['@graph'][0]).toMatchObject({
+      '@id': './', '@type': 'Dataset', title: 'Remote title', author: { '@id': '#author-1' },
+    })
+    expect(syncedCrate['@graph'][0]['http://purl.org/dc/terms/subject']).toBeUndefined()
+    expect(syncedCrate['@graph'][1]).toMatchObject({
+      '@id': '#author-1', '@type': 'Person', authorName: 'Old name', localOnly: 'preserve me',
+    })
+    expect(syncedCrate['@graph'][1]['https://schema.org/email']).toBeUndefined()
+    expect(syncedCrate['@graph']).toHaveLength(2)
+    expect(JSON.stringify(syncedCrate)).not.toContain('rohub/model#global-person')
+    expect(JSON.stringify(syncedCrate)).not.toContain('wf4ever')
+    expect(JSON.parse(files.get('file:///workspace/.rockit/export-log.json') || '[]')[0]).toMatchObject({
+      recordId: 'record-a', syncType: 'sync', status: 'success',
+      rohubFileState: { version: 2, files: {} },
+    })
+  })
+
   it('maps imported Zenodo metadata after the provider returns and before opening the workspace', async () => {
     const registry = new RepositoryProviderRegistry()
     registry.register({
@@ -369,6 +488,7 @@ describe('RepositoryProviderService', () => {
       providerId: 'zenodo',
     }
 
+    const { appState, persistCrate } = attachSyncPersistence(service, localCrate)
     const result = await service.executeForRepository(repository, 'sync', {
       repository, crosswalkId: 'example',
     })
@@ -377,7 +497,10 @@ describe('RepositoryProviderService', () => {
       repositoryType: 'zenodo', crosswalkId: 'example', crate: remoteCrate,
       metadata: { title: 'Remote title' },
     })
-    const savedCrate = JSON.parse(writes[0])
+    expect(persistCrate).toHaveBeenCalledWith(new URI('file:///workspace'), appState.roCrate)
+    expect(appState.dirty).toBe(false)
+    expect(fileService.writeFile.mock.calls.every(([uri]) => uri.path.base !== 'ro-crate-metadata.json')).toBe(true)
+    const savedCrate = appState.roCrate
     expect(savedCrate['@graph']).toEqual([
       { '@id': './', name: 'Uploaded title', title: 'Remote title' },
       { '@id': '#local', name: 'Local only' },
@@ -410,10 +533,20 @@ describe('RepositoryProviderService', () => {
       id: 'zenodo-connection', title: 'Zenodo', baseUrl: 'https://zenodo.org', providerId: 'zenodo',
     }
 
+    const { appState, persistCrate } = attachSyncPersistence(service, localCrate)
     const result = await service.executeForRepository(repository, 'sync', { repository })
 
     expect(applyRepositoryMetadata).not.toHaveBeenCalled()
-    expect(JSON.parse(writeFile.mock.calls[0][1].toString())).toEqual(remoteCrate)
+    expect(appState.roCrate).toEqual(remoteCrate)
+    expect(persistCrate).toHaveBeenCalledWith(new URI('file:///workspace'), appState.roCrate)
     expect(result).toMatchObject({ updatedMetadataFields: [] })
+
+    const logWritesBeforeFailure = writeFile.mock.calls.length
+    persistCrate.mockRejectedValueOnce(new Error('Disk unavailable'))
+    await expect(service.executeForRepository(repository, 'sync', { repository }))
+      .rejects.toThrow('Disk unavailable')
+    expect(appState.dirty).toBe(true)
+    expect(appState.roCrate).toEqual(remoteCrate)
+    expect(writeFile).toHaveBeenCalledTimes(logWritesBeforeFailure)
   })
 })

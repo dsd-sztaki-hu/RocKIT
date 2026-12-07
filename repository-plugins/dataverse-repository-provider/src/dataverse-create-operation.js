@@ -35,7 +35,7 @@ class DataverseCreateOperation {
     }
 
     const client = this.clientFactory(repository)
-    progress.report({ message: `Creating Dataverse dataset in ${collectionId}...` })
+    progress.report({ messageKey: 'creatingDatasetIn', message: 'Creating Dataverse dataset in {0}...', messageArgs: [collectionId] })
     const creation = await client.createDataset(collectionId, payload)
     this.requireSuccess(creation, 'Dataverse dataset creation')
     const persistentId = this.findPersistentId(creation.payload)
@@ -61,7 +61,7 @@ class DataverseCreateOperation {
         if (!entryPath || !sourceUri || !localFileId) {
           throw new Error('The Dataverse export contains an invalid file source.')
         }
-        progress.report({ message: `Uploading ${entryPath}...` })
+        progress.report({ messageKey: 'uploadingItem', message: 'Uploading {0}...', messageArgs: [entryPath] })
         const content = await this.vscode.workspace.fs.readFile(
           this.vscode.Uri.parse(sourceUri),
         )
@@ -94,7 +94,7 @@ class DataverseCreateOperation {
         })
       }
 
-      progress.report({ message: 'Uploading rewritten ro-crate-metadata.json...' })
+      progress.report({ messageKey: 'uploadingRewrittenMetadata', message: 'Uploading rewritten ro-crate-metadata.json...' })
       const rewrittenCrate = this.rewriteMetadataCrate(
         metadataCrate,
         fileResults,

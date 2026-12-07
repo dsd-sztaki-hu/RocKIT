@@ -45,6 +45,7 @@ export const RecrateCrateBuilderWrapper = ({
                                                 onSaveRoCrateApproval,
                                                 onNavigation,
                                                 onWarning,
+                                                onError,
                                                 onOpenSchemaManager,
                                                 onRemoveProfile,
                                                 onDropEntityToHasPart,
@@ -65,6 +66,7 @@ export const RecrateCrateBuilderWrapper = ({
     onSaveRoCrateApproval: (data: any) => void
     onNavigation: (entity: any) => void
     onWarning: (warnings: any) => void
+    onError: (error: any) => void
     onOpenSchemaManager: (requested: boolean) => void
     onRemoveProfile: (tabData: any) => void
     onDropEntityToHasPart: (payload: SingleEntityDropPayload, destinationEntityId: string) => Promise<void>
@@ -373,7 +375,7 @@ export const RecrateCrateBuilderWrapper = ({
                 onSaveRoCrateApproval={onSaveRoCrateApproval}
                 onNavigation={handleNavigationWrapper}
                 onWarning={onWarning}
-                // onError={(e: any) => console.log('error', e)}
+                onError={onError}
                 enableReverseLinkBrowser={true}
                 enableBrowseEntities={false}
                 enableContextEditor={false}

@@ -23,7 +23,7 @@ class ZenodoDeleteOperation {
       throw new Error('The Zenodo deposition id is missing from the export target.')
     }
 
-    progress.report({ message: `Deleting Zenodo deposition ${depositionId}...` })
+    progress.report({ messageKey: 'deletingZenodoDeposition', message: 'Deleting Zenodo deposition {0}...', messageArgs: [depositionId] })
     await this.clientFactory(repository).deleteDeposition(depositionId)
     return {
       providerId: 'zenodo',

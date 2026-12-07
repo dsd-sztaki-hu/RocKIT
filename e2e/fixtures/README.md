@@ -30,3 +30,7 @@ remote profile service.
 `recovery-missing-ro-crate` contains a payload but no metadata file.
 `recovery-malformed-ro-crate` contains the same kind of payload plus
 intentionally invalid JSON. Recovery tests operate only on temporary copies.
+
+`recovery-missing-context-ro-crate` has a complete graph and descriptor but no
+`@context`, so the proposed repair can retain every entity. `recovery-missing-graph-ro-crate`
+has a context but no graph, so the user must choose regeneration or manual JSON repair.

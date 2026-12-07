@@ -82,7 +82,7 @@
     "test": "yarn test:unit",
     "test:unit": "node scripts/run-unit-tests.js",
     "test:data-repository-manager": "yarn workspace data-repository-manager test --runInBand",
-    "test:repository-plugins": "yarn --cwd repository-plugins/arp-repository-provider test && yarn --cwd repository-plugins/dataverse-repository-provider test && yarn --cwd repository-plugins/zenodo-repository-provider test",
+    "test:repository-plugins": "yarn --cwd repository-plugins/arp-repository-provider test && yarn --cwd repository-plugins/dataverse-repository-provider test && yarn --cwd repository-plugins/zenodo-repository-provider test && yarn --cwd repository-plugins/rohub-repository-provider test",
     "package:bundled-plugins": "yarn run package:bundled-plugins:electron",
     "package:bundled-plugins:electron": "node scripts/package-bundled-plugins.js --target=electron",
     "package:bundled-plugins:browser": "node scripts/package-bundled-plugins.js --target=browser",
@@ -169,7 +169,8 @@
   "rockitBundledPlugins": {
     "SZTAKI-DSD.arp-repository-provider": "repository-plugins/arp-repository-provider",
     "SZTAKI-DSD.dataverse-repository-provider": "repository-plugins/dataverse-repository-provider",
-    "SZTAKI-DSD.zenodo-repository-provider": "repository-plugins/zenodo-repository-provider"
+    "SZTAKI-DSD.zenodo-repository-provider": "repository-plugins/zenodo-repository-provider",
+    "SZTAKI-DSD.rohub-repository-provider": "repository-plugins/rohub-repository-provider"
   },
   "rockitBrowserPlugins": {
     "SZTAKI-DSD.google-drive-storage-provider": "storage-plugins/google-drive-storage-provider"

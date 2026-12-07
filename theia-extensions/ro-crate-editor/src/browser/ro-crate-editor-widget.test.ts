@@ -6,6 +6,14 @@
 
 import 'reflect-metadata'
 
+const mockConfirmDialogOpen = jest.fn().mockResolvedValue(true)
+jest.mock('@theia/core/lib/browser/dialogs', () => ({
+  ...jest.requireActual('@theia/core/lib/browser/dialogs'),
+  ConfirmDialog: class {
+    open = mockConfirmDialogOpen
+  },
+}))
+
 jest.mock('@theia/workspace/lib/browser', () => ({
   WorkspaceCommands: { CLOSE: { id: 'workspace.close' } },
   WorkspaceService: class WorkspaceService {},
@@ -61,11 +69,143 @@ const crateWithFileId = (fileId: string): Record<string, any> => ({
   ],
 })
 
+describe('RoCrateEditorWidget profile removal history', () => {
+  it('leaves the crate untouched when profile removal is cancelled', async () => {
+    mockConfirmDialogOpen.mockResolvedValueOnce(false)
+    const crate = crateWithFileId('dino.jpg')
+    const widget = new RoCrateEditorWidget() as any
+    widget.appStateService = { roCrate: crate }
+    widget.loadMaskService = { show: jest.fn() }
+
+    await widget.handleRemoveProfile({
+      entityId: './',
+      tab: { profileUrl: 'https://example.org/profile', name: 'Example' },
+    })
+
+    expect(widget.appStateService.roCrate).toBe(crate)
+    expect(widget.loadMaskService.show).not.toHaveBeenCalled()
+  })
+
+  it.each(['reference', 'array', 'string'])(
+    'restores all removed metadata with Undo (%s association)',
+    async (associationKind) => {
+      const profileUrl = 'https://example.org/profile'
+      const reference = { '@id': profileUrl }
+      const association =
+        associationKind === 'array'
+          ? [reference, { '@id': 'https://example.org/other-profile' }]
+          : associationKind === 'string'
+            ? profileUrl
+            : reference
+      const originalCrate = crateWithFileId('dino.jpg')
+      Object.assign(originalCrate['@graph'][1], {
+        conformsTo: association,
+        description: 'Original description',
+        creator: [{ '@id': '#person' }],
+      })
+      originalCrate['@graph'].push(
+        {
+          '@id': '#person',
+          '@type': 'Person',
+          name: 'Ada',
+          affiliation: { '@id': '#organization' },
+        },
+        {
+          '@id': '#organization',
+          '@type': 'Organization',
+          name: 'Original organization',
+        },
+      )
+      const before = JSON.parse(JSON.stringify(originalCrate))
+      const { RoCrateHistoryService } = jest.requireActual(
+        'app-state/lib/browser/state/ro-crate-history-service',
+      )
+      const history = new RoCrateHistoryService()
+      const widget = new RoCrateEditorWidget() as any
+      widget.assignedEntityId = './'
+      widget.localSelectedEntityId = './'
+      widget.localCrate = originalCrate
+      widget.localProfile = {
+        classes: {
+          Dataset: {
+            inputs: [
+              { name: 'description', group: 'Example' },
+              { name: 'creator', group: 'Example' },
+            ],
+          },
+        },
+      }
+      widget.baseProfile = { classes: {} }
+      widget.appStateService = {
+        roCrate: originalCrate,
+        isRoCrateDirty: jest.fn(
+          (crate) => JSON.stringify(crate) !== JSON.stringify(before),
+        ),
+      }
+      history.appStateService = widget.appStateService
+      widget.roCrateHistoryService = history
+      widget.loadMaskService = { show: jest.fn().mockReturnValue({ dispose: jest.fn() }) }
+      widget.profileManagerService = {
+        nameWithoutMetadataSuffix: jest.fn().mockReturnValue('Example'),
+      }
+      widget.messageService = { info: jest.fn(), error: jest.fn() }
+      widget.update = jest.fn()
+      widget.updateDirtyStateForCurrentEntity = jest.fn()
+      widget.setDirtyState = jest.fn()
+      widget.updateProfileWithEntitySchemas = jest.fn().mockResolvedValue(undefined)
+      widget.validateCurrentCrate = jest.fn().mockResolvedValue(undefined)
+      widget.onContentChangedEmitter = { fire: jest.fn() }
+      const originalAnimationFrame = window.requestAnimationFrame
+      window.requestAnimationFrame = jest.fn((callback) => {
+        callback(0)
+        return 0
+      })
+
+      try {
+        await widget.handleRemoveProfile({
+          entityId: './',
+          tab: { profileUrl, name: 'Example' },
+        })
+        const removedCrate = JSON.parse(JSON.stringify(widget.appStateService.roCrate))
+        const root = removedCrate['@graph'].find((entity: any) => entity['@id'] === './')
+        expect(root).not.toHaveProperty('description')
+        expect(root).not.toHaveProperty('creator')
+        if (associationKind === 'array') {
+          expect(root.conformsTo).toEqual([
+            { '@id': 'https://example.org/other-profile' },
+          ])
+        } else {
+          expect(root).not.toHaveProperty('conformsTo')
+        }
+        expect(removedCrate['@graph'].map((entity: any) => entity['@id'])).toEqual([
+          'ro-crate-metadata.json',
+          './',
+          'dino.jpg',
+        ])
+        expect(originalCrate).toEqual(before)
+        expect(history.getDebugSnapshot().undoCount).toBe(1)
+
+        history.undo()
+        expect(widget.appStateService.roCrate).toEqual(before)
+        expect(widget.appStateService.dirty).toBe(false)
+        expect(history.canUndo()).toBe(false)
+        history.redo()
+        expect(widget.appStateService.roCrate).toEqual(removedCrate)
+        expect(widget.appStateService.dirty).toBe(true)
+        history.undo()
+        expect(widget.appStateService.roCrate).toEqual(before)
+      } finally {
+        window.requestAnimationFrame = originalAnimationFrame
+      }
+    },
+  )
+})
+
 describe('RoCrateEditorWidget dirty state', () => {
   it('forces the embedded editor to remount after a Drive reload', () => {
     const widget = new RoCrateEditorWidget() as any
     const mergedCrate = crateWithFileId('merged.jpg')
-    widget.appStateService = { dirty: false, roCrate: mergedCrate }
+    widget.appStateService = { dirty: false, roCrate: mergedCrate, roCrateStructuralErrors: [] }
     widget.assignedEntityId = './'
     widget.setDirtyState = jest.fn()
     widget.updateTitleLabel = jest.fn()
@@ -87,7 +227,7 @@ describe('RoCrateEditorWidget dirty state', () => {
   it('shows a merge preview while keeping the editor unsaved', () => {
     const widget = new RoCrateEditorWidget() as any
     const mergedCrate = crateWithFileId('drive-edit.jpg')
-    widget.appStateService = { dirty: true, roCrate: mergedCrate }
+    widget.appStateService = { dirty: true, roCrate: mergedCrate, roCrateStructuralErrors: [] }
     widget.assignedEntityId = './'
     widget.setDirtyState = jest.fn()
     widget.updateTitleLabel = jest.fn()
@@ -111,6 +251,48 @@ describe('RoCrateEditorWidget dirty state', () => {
     expect(widget.localRoCrateApproval).toBe(approval)
     expect(widget.writeRoCrateApprovalFile).not.toHaveBeenCalled()
     expect(widget.update).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps approval decisions in memory until the editor is saved', async () => {
+    const crate = crateWithFileId('dino.jpg')
+    const widget = new RoCrateEditorWidget() as any
+    const writeRoCrateApprovalFile = jest.fn()
+
+    widget.localRoCrateApproval = [{
+      '@id': 'dino.jpg',
+      approval: [{
+        propertyName: 'name',
+        previousValue: 'Dinosaur',
+        operation: 'update',
+        approved: false,
+        timestamp: '2026-11-17T00:00:00.000Z',
+      }],
+    }]
+    widget.appStateService = {
+      roCrate: crate,
+      roCrateApproval: widget.localRoCrateApproval,
+      dirty: false,
+      isRoCrateDirty: jest.fn().mockReturnValue(true),
+    }
+    widget.roCrateHistoryService = {
+      applyRoCrateApprovalChange: jest.fn((approval) => {
+        widget.appStateService.roCrateApproval = approval
+      }),
+    }
+    widget.writeRoCrateApprovalFile = writeRoCrateApprovalFile
+    widget.setDirtyState = jest.fn()
+    widget.onContentChangedEmitter = { fire: jest.fn() }
+    widget.update = jest.fn()
+
+    await widget.handleSaveRoCrateApproval({
+      roCrateApproval: [],
+      decision: 'reject',
+    })
+
+    expect(writeRoCrateApprovalFile).not.toHaveBeenCalled()
+    expect(widget.appStateService.dirty).toBe(true)
+    expect(widget.setDirtyState).toHaveBeenCalledWith(true)
+    expect(widget.onContentChangedEmitter.fire).toHaveBeenCalled()
   })
 
   it('stays dirty when rejecting an external entity-id rename changes the crate in memory', async () => {
@@ -161,6 +343,7 @@ describe('RoCrateEditorWidget dirty state', () => {
       roCrate: crate,
       roCrateApproval: undefined,
       dirty: true,
+      markRoCrateApprovalSaved: jest.fn(),
     }
     widget.workspaceService = {
       tryGetRoots: jest.fn().mockReturnValue([{ resource: {} }]),

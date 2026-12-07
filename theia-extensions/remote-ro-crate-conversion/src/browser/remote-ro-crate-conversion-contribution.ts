@@ -74,7 +74,7 @@ export class RemoteRoCrateConversionCommandContribution implements CommandContri
     })
   }
 
-  private async convertInWorkspaceRoot(): Promise<void> {
+  private async convertInWorkspaceRoot(): Promise<boolean> {
     // Run the Save ALl command first, so that all files are saved to disk.
     await this.commandService.executeCommand(CommonCommands.SAVE_ALL.id)
 
@@ -87,7 +87,7 @@ export class RemoteRoCrateConversionCommandContribution implements CommandContri
           'No workspace folder is open. Open a RO-Crate folder first.',
         ),
       )
-      return
+      return false
     }
 
     const metadataUri = root.resource.resolve('ro-crate-metadata.json')
@@ -100,7 +100,7 @@ export class RemoteRoCrateConversionCommandContribution implements CommandContri
           root.resource.toString(),
         ),
       )
-      return
+      return false
     }
 
     let json: any
@@ -115,7 +115,7 @@ export class RemoteRoCrateConversionCommandContribution implements CommandContri
           String(e),
         ),
       )
-      return
+      return false
     }
 
     const graph = Array.isArray(json?.['@graph']) ? json['@graph'] : []
@@ -124,7 +124,7 @@ export class RemoteRoCrateConversionCommandContribution implements CommandContri
         'rockit/remoteConversion/noGraph',
         'ro-crate-metadata.json has no @graph array to convert.',
       ))
-      return
+      return false
     }
 
     const arpPid = this.getRootArpPid(json)
@@ -135,7 +135,7 @@ export class RemoteRoCrateConversionCommandContribution implements CommandContri
           'ID localization is only supported for ARP Data Repository RO-Crates.',
         ),
       )
-      return
+      return false
     }
 
     // PASS 1: build oldId -> newId mapping (so we can update references everywhere)
@@ -206,7 +206,7 @@ export class RemoteRoCrateConversionCommandContribution implements CommandContri
             newId,
           ),
         )
-        return
+        return false
       }
 
       nextIds.add(newId)
@@ -225,7 +225,7 @@ export class RemoteRoCrateConversionCommandContribution implements CommandContri
           skippedMissingName,
         ),
       )
-      return
+      return false
     }
 
     // PASS 2: apply changes to entities themselves and build export/update mapping.
@@ -266,14 +266,21 @@ export class RemoteRoCrateConversionCommandContribution implements CommandContri
         entityIdMapping,
       )
       const pretty = JSON.stringify(json, null, 2) + '\n'
-      await writeUtf8TextFile(this.fileService, metadataUri, pretty)
-      this.roCrateHistoryService.applyRoCrateChange(json, {
-        label: nls.localize(
-          'rockit/remoteConversion/historyLabel',
-          'Convert remote RO-Crate IDs to local IDs',
-        ),
-      })
-      await this.messageService.info(
+      this.appStateService.beginRoCrateSave()
+      try {
+        await writeUtf8TextFile(this.fileService, metadataUri, pretty)
+        // History compares the incoming crate with the saved snapshot.
+        this.appStateService.markRoCrateSaved(json)
+        this.roCrateHistoryService.applyRoCrateChange(json, {
+          label: nls.localize(
+            'rockit/remoteConversion/historyLabel',
+            'Convert remote RO-Crate IDs to local IDs',
+          ),
+        })
+      } finally {
+        this.appStateService.endRoCrateSave()
+      }
+      void this.messageService.info(
         nls.localize(
           'rockit/remoteConversion/completed',
           'Converted {0} entities and updated references. Stored {1} ARP file mapping(s) in .rockit/{2}.',
@@ -282,12 +289,14 @@ export class RemoteRoCrateConversionCommandContribution implements CommandContri
           mappingFileName,
         ),
       )
+      return true
     } catch (e) {
       this.messageService.error(nls.localize(
         'rockit/remoteConversion/writeFailed',
         'Failed to write ro-crate-metadata.json: {0}',
         String(e),
       ))
+      return false
     }
   }
 

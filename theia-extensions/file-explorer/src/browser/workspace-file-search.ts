@@ -19,7 +19,7 @@ export async function findWorkspaceFiles(
   fileService: FileService,
 ): Promise<string[]> {
   if (root.scheme === 'file') {
-    return fileSearchService.find('', { rootUris: [root.toString()] })
+    return fileSearchService.find('', { rootUris: [root.toString()], useGitIgnore: false })
   }
 
   const rootStat = await fileService.resolve(root)

@@ -24,6 +24,12 @@ import { PreferenceChangeEvent } from '@theia/core';
 import { DirNode, FileStatNode } from '@theia/filesystem/lib/browser';
 import { AppStateService } from 'app-state/lib/browser/state/app-state-service';
 import { FileNavigatorFilterPredicate } from './navigator-filter-predicate';
+import { WorkspaceService } from '@theia/workspace/lib/browser';
+import {
+    buildRoCrateEntityPathIndex,
+    hasRoCrateEntityPath,
+    RoCratePathIndex
+} from './ro-crate-path-index';
 
 export { FileNavigatorFilterPredicate } from './navigator-filter-predicate';
 
@@ -40,12 +46,14 @@ export class FileNavigatorFilter {
     protected nameFilter = '';
     protected normalizedNameFilter = '';
     protected roCrateFilter: FileNavigatorFilter.RoCrateFilter = 'all';
-    protected roCrateEntityNames = new Set<string>();
+    protected roCratePathIndex: RoCratePathIndex = { files: new Set(), directories: new Set() };
 
     @inject(FileSystemPreferences)
     protected readonly filesPreferences: FileSystemPreferences;
     @inject(AppStateService)
     protected readonly appStateService: AppStateService;
+    @inject(WorkspaceService)
+    protected readonly workspaceService: WorkspaceService;
 
     constructor(
         @inject(FileNavigatorPreferences) protected readonly preferences: FileNavigatorPreferences
@@ -60,9 +68,9 @@ export class FileNavigatorFilter {
         this.filterPredicate = this.createFilterPredicate(this.filesPreferences['files.exclude']);
         this.filesPreferences.onPreferenceChanged(event => this.onFilesPreferenceChanged(event));
         this.preferences.onPreferenceChanged(event => this.onPreferenceChanged(event));
-        this.updateRoCrateEntityNames(this.appStateService.roCrate);
+        this.updateRoCratePathIndex(this.appStateService.roCrate);
         this.appStateService.onDidChangeSelector(state => state.roCrate)(crate => {
-            this.updateRoCrateEntityNames(crate);
+            this.updateRoCratePathIndex(crate);
             this.fireFilterChanged();
         });
     }
@@ -137,15 +145,23 @@ export class FileNavigatorFilter {
     }
 
     hasRoCrateData(): boolean {
-        return this.roCrateEntityNames.size > 0;
+        return this.roCratePathIndex.files.size > 0 || this.roCratePathIndex.directories.size > 0;
     }
 
-    hasRoCrateDescription(fileName: string): boolean {
+    hasRoCrateDescription(node: FileStatNode): boolean {
         if (!this.hasRoCrateData()) {
             return false;
         }
-        const normalized = fileName.trim().toLowerCase();
-        return Boolean(normalized) && this.roCrateEntityNames.has(normalized);
+        const rootUri = this.workspaceService.getWorkspaceRootUri(node.uri);
+        const relativePath = rootUri?.relative(node.uri)?.toString();
+        if (!relativePath) {
+            return false;
+        }
+        return hasRoCrateEntityPath(
+            this.roCratePathIndex,
+            relativePath,
+            DirNode.is(node)
+        );
     }
 
     protected interceptExclusions(exclusions: FileNavigatorFilter.Exclusions): FileNavigatorFilter.Exclusions {
@@ -169,37 +185,15 @@ export class FileNavigatorFilter {
         if (!this.hasRoCrateData()) {
             return true;
         }
-        const hasDescription = this.hasRoCrateDescription(node.fileStat.name);
+        const hasDescription = this.hasRoCrateDescription(node);
         if (this.roCrateFilter === 'with-description') {
             return hasDescription;
         }
         return !hasDescription;
     }
 
-    protected updateRoCrateEntityNames(crate: Record<string, any> | undefined): void {
-        const graph = Array.isArray(crate?.['@graph']) ? crate['@graph'] : [];
-        const names = new Set<string>();
-        for (const entry of graph) {
-            if (!entry || typeof entry !== 'object') {
-                continue;
-            }
-            const candidate =
-                typeof entry.name === 'string'
-                    ? entry.name
-                    : typeof entry.title === 'string'
-                        ? entry.title
-                        : typeof entry['@id'] === 'string'
-                            ? entry['@id']
-                            : undefined;
-            if (!candidate) {
-                continue;
-            }
-            const normalized = candidate.trim().toLowerCase();
-            if (normalized) {
-                names.add(normalized);
-            }
-        }
-        this.roCrateEntityNames = names;
+    protected updateRoCratePathIndex(crate: Record<string, any> | undefined): void {
+        this.roCratePathIndex = buildRoCrateEntityPathIndex(crate);
     }
 
 }

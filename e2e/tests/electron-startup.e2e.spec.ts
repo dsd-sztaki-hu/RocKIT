@@ -11,6 +11,46 @@ import {
 import { expect, test } from '../support/electron-app'
 
 test.describe('Electron startup', () => {
+  test('resizes the workbench when the window grows during the loading animation', async ({
+    appPage,
+    electronApp,
+    rockit,
+  }) => {
+    await rockit.shell.waitForReady()
+    const browserWindowHandle = await electronApp.browserWindow(appPage)
+    await browserWindowHandle.evaluate((browserWindow) => {
+      browserWindow.unmaximize()
+      browserWindow.setContentSize(800, 600)
+    })
+    await appPage.exposeFunction('resizeDuringStartup', async () => {
+      await browserWindowHandle.evaluate((browserWindow) => browserWindow.setContentSize(1100, 800))
+    })
+    await appPage.addInitScript(() => {
+      const observer = new MutationObserver(() => {
+        const preload = document.querySelector<HTMLElement>('.theia-preload')
+        if (!preload) return
+        // Keep the resize inside the interval before Core installs its listener.
+        preload.style.transitionDuration = '2s'
+        if (preload.classList.contains('theia-hidden')) {
+          observer.disconnect()
+          void (window as unknown as { resizeDuringStartup(): Promise<void> }).resizeDuringStartup()
+        }
+      })
+      observer.observe(document, { childList: true, subtree: true, attributes: true, attributeFilter: ['class'] })
+    })
+    await appPage.reload()
+    await expect.poll(() => appPage.evaluate(() => window.innerWidth)).toBe(1100)
+    await expect.poll(() => appPage.evaluate(() => {
+      const status = document.getElementById('theia-statusBar')?.getBoundingClientRect()
+      return status ? Math.max(
+        Math.abs(status.bottom - window.innerHeight),
+        Math.abs(status.right - window.innerWidth),
+      ) : Infinity
+    })).toBeLessThanOrEqual(2)
+    await rockit.shell.waitForReady()
+    await expect(rockit.shell.mainContent).toBeVisible()
+  })
+
   test('opens the fixture RO-Crate in the RocKIT shell', async ({
     appPage,
     electronApp,
