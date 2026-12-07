@@ -165,7 +165,13 @@
       "omitMarked": "A kijelölt fájlok vagy mappák mellőzve az RO-Crate-ből.",
       "descriptionsUpToDate": "A kijelölt fájlok vagy mappák mellőzve. Az RO-Crate-leírások már naprakészek voltak.",
       "persistOmitFailed": "Az RO-Crate mellőzési/befoglalási módosításainak mentése sikertelen: {0}",
-      "omittedAndRemoved": "{0} fájl vagy mappa mellőzve, és a hozzájuk tartozó RO-Crate-leírások eltávolítva."
+      "omittedAndRemoved": "{0} fájl vagy mappa mellőzve, és a hozzájuk tartozó RO-Crate-leírások eltávolítva.",
+      "addNewEntityTitle": "Hozzáadás az RO-Crate-hez",
+      "addNewFolderEntity": "Hozzáadja a(z) „{0}” könyvtárat az RO-Crate-hez adatcsomag-entitásként?",
+      "addNewFileEntity": "Hozzáadja a(z) „{0}” fájlt az RO-Crate-hez fájlentitásként?",
+      "addNewEntity": "Entitás hozzáadása",
+      "skipNewEntity": "Most nem",
+      "addNewEntityFailed": "Az új fájlt vagy könyvtárat nem sikerült hozzáadni az RO-Crate-hez: {0}"
     },
     "dataSources": {
       "addDataSourceMenu": "Adatforrás hozzáadása",
@@ -368,7 +374,8 @@
       "dropDisabled": "Az ejtés nem engedélyezett: a célnak Adatcsomag típusúnak kell lennie",
       "dropPayloadUnavailable": "A húzási adatok nem érhetők el. Próbálja meg újra.",
       "noDropDestination": "Nincs aktív célentitás",
-      "dropFailed": "Az ejtett entitás hozzáadása a hasPart tulajdonsághoz sikertelen"
+      "dropFailed": "Az ejtett entitás hozzáadása a hasPart tulajdonsághoz sikertelen",
+      "saveFailed": "Az RO-Crate mentése sikertelen: {0}"
     },
     "menu": {
       "roCrate": "RO-Crate",
@@ -471,7 +478,9 @@
       "saveBeforeClosing": "Menti a módosításokat bezárás előtt?",
       "dontSave": "Ne mentse",
       "save": "Mentés",
-      "saveFailed": "Az RO-Crate mentése sikertelen: {0}"
+      "saveFailed": "Az RO-Crate mentése sikertelen: {0}",
+      "languagePendingReview": "A nyelvváltás előtt fejezze be a távoli módosítások áttekintését, majd mentse vagy vesse el a szerkesztéseit.",
+      "languageUnsavedChanges": "A nyelvváltás előtt mentse vagy vesse el a módosításokat."
     },
     "welcome": {
       "label": "Üdvözöljük",

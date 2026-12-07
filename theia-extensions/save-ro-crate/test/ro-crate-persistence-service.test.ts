@@ -103,6 +103,7 @@ describe('RoCratePersistenceService', () => {
       root.resolve('ro-crate-metadata.json'),
       local,
       expect.any(Function),
+      undefined,
     )
     expect(writeUtf8TextFile).toHaveBeenCalledWith(
       {},
@@ -111,6 +112,73 @@ describe('RoCratePersistenceService', () => {
     )
     expect(state.isRoCrateDirty(state.roCrate)).toBe(false)
     expect(state.dirty).toBe(false)
+  })
+
+  test('checks a mounted Drive file before writing and keeps the crate dirty on rejection', async () => {
+    const state = new AppStateService()
+    state.roCrate = local
+    state.dirty = true
+    const persistence = createPersistence(state, jest.fn(), jest.fn()) as any
+    persistence.desktopSaveGuard = {
+      prepareWrite: jest.fn().mockRejectedValue(new Error('changed in Drive')),
+      completeWrite: jest.fn(),
+    }
+
+    await expect(persistence.write(new URI('file:///Drive/Dataset'), local))
+      .rejects.toThrow('changed in Drive')
+    expect(writeJsonObjectFile).not.toHaveBeenCalled()
+    expect(state.dirty).toBe(true)
+  })
+
+  test('passes the mounted file version to the write and verifies its result', async () => {
+    const state = new AppStateService()
+    state.roCrate = local
+    state.dirty = true
+    const persistence = createPersistence(state, jest.fn(() => 'preview'), jest.fn()) as any
+    const options = { mtime: 12, etag: 'etag-12' }
+    persistence.desktopSaveGuard = {
+      prepareWrite: jest.fn().mockResolvedValue({ options }),
+      completeWrite: jest.fn().mockResolvedValue(undefined),
+    }
+    const root = new URI('file:///Drive/Dataset')
+
+    await persistence.write(root, local)
+
+    expect(writeJsonObjectFile).toHaveBeenCalledWith(
+      {}, root.resolve('ro-crate-metadata.json'), local, expect.any(Function), options,
+    )
+    expect(persistence.desktopSaveGuard.completeWrite).toHaveBeenCalledWith(
+      root.resolve('ro-crate-metadata.json'), local,
+    )
+  })
+
+  test('saves files selected during the mounted-folder preflight in the same crate', async () => {
+    const state = new AppStateService()
+    state.roCrate = local
+    state.dirty = true
+    const withNewFile = {
+      '@graph': [...local['@graph'], { '@id': 'new.csv', '@type': 'File' }],
+    }
+    const persistence = createPersistence(state, jest.fn(() => 'preview'), jest.fn()) as any
+    persistence.desktopSaveGuard = {
+      prepareWrite: jest.fn(async () => {
+        state.roCrate = withNewFile
+        return { options: { mtime: 12, etag: 'etag-12' }, crate: withNewFile }
+      }),
+      completeWrite: jest.fn().mockResolvedValue(undefined),
+    }
+    const root = new URI('file:///Drive/Dataset')
+
+    await persistence.write(root, local)
+
+    expect(writeJsonObjectFile).toHaveBeenCalledWith(
+      {}, root.resolve('ro-crate-metadata.json'), withNewFile,
+      expect.any(Function), { mtime: 12, etag: 'etag-12' },
+    )
+    expect(persistence.desktopSaveGuard.completeWrite).toHaveBeenCalledWith(
+      root.resolve('ro-crate-metadata.json'), withNewFile,
+    )
+    expect(state.isRoCrateDirty(state.roCrate)).toBe(false)
   })
 
   test('finishes a merged remote save using the provider-loaded crate', async () => {

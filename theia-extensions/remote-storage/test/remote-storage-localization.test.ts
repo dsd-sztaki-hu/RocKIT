@@ -91,6 +91,21 @@ const remoteCatalog = JSON.parse(readFileSync(remoteCatalogPath, 'utf8')) as {
 const hungarian = remoteCatalog.rockit?.remoteStorage ?? {}
 
 describe('Remote storage localization', () => {
+  test('translates desktop Drive save feedback and the editor error prefix', () => {
+    const catalog = JSON.parse(readFileSync(remoteCatalogPath, 'utf8'))
+    const source = readFileSync(path.join(extensionRoot,
+      'src/electron-browser/desktop-drive-merge-contribution.ts'), 'utf8')
+    const keys = [...source.matchAll(/rockit\/driveDesktop\/(\w+)/g)].map(match => match[1])
+    expect(keys.length).toBeGreaterThan(10)
+    expect(Object.keys(catalog.rockit.driveDesktop).sort()).toEqual([...new Set(keys)].sort())
+    for (const key of keys) {
+      expect(catalog.rockit.driveDesktop[key]).toEqual(expect.any(String))
+      expect(catalog.rockit.driveDesktop[key]).not.toMatch(/\bfolder\b/)
+    }
+    const shared = JSON.parse(readFileSync(sharedCatalogPath, 'utf8'))
+    expect(shared.rockit.roCrateEditor.saveFailed).toContain('{0}')
+  })
+
   test('owns every English and Hungarian remote-storage string', () => {
     expect(localizedByKey.size).toBeGreaterThan(90)
     for (const { key, english, file } of localizedByKey.values()) {

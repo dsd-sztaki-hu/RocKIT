@@ -157,6 +157,8 @@ export interface RoCrateDescriptionActionOptions {
      * Suppresses toasts and interactive confirmation.
      */
     silent?: boolean;
+    /** Defer persistence to an in-progress RO-Crate Save. */
+    persist?: boolean;
 }
 
 @injectable()
@@ -273,8 +275,8 @@ export class FileNavigatorContribution extends AbstractViewContribution<FileNavi
         };
         updateFocusContextKeys();
         this.shell.onDidChangeActiveWidget(updateFocusContextKeys);
-        this.workspaceCommandContribution.onDidCreateNewFile(async event => this.onDidCreateNewResource(event));
-        this.workspaceCommandContribution.onDidCreateNewFolder(async event => this.onDidCreateNewResource(event));
+        this.workspaceCommandContribution.onDidCreateNewFile(async event => this.onDidCreateNewResource(event, false));
+        this.workspaceCommandContribution.onDidCreateNewFolder(async event => this.onDidCreateNewResource(event, true));
         this.workspaceService.onWorkspaceChanged(() => {
             this.startupIgnoredConsistencyCheckDone = false;
             void this.roCrateIgnoredFilesService.ensureIgnoreStoreExists();
@@ -369,7 +371,52 @@ export class FileNavigatorContribution extends AbstractViewContribution<FileNavi
         }
     }
 
-    private async onDidCreateNewResource(event: DidCreateNewResourceEvent): Promise<void> {
+    protected async offerNewResourceEntity(uri: URI, isDirectory: boolean): Promise<void> {
+        const root = this.workspaceService.tryGetRoots()?.[0]?.resource;
+        const relative = this.getWorkspaceRelativePath(uri);
+        const path = relative && this.normalizeRelativePath(relative);
+        if (!root || !path || path === 'ro-crate-metadata.json' ||
+            !Array.isArray(this.appStateService.roCrate?.['@graph']) ||
+            this.roCrateIgnoredFilesService.isIgnoredPath(path) ||
+            this.hasRoCrateDescription({ path, isDirectory })) {
+            return;
+        }
+        try {
+            if (!await this.confirmNewResourceEntity(path, isDirectory)) return;
+            // The workspace or resource may have changed while the dialog was open.
+            if (!root.isEqual(this.workspaceService.tryGetRoots()?.[0]?.resource) ||
+                !Array.isArray(this.appStateService.roCrate?.['@graph']) ||
+                !await this.fileService.exists(uri) ||
+                this.roCrateIgnoredFilesService.isIgnoredPath(path) ||
+                this.hasRoCrateDescription({ path, isDirectory })) return;
+            await this.includeSelectedFilesInRoCrateDescription({
+                resources: [{ path, isDirectory, uri }],
+                persist: false,
+            });
+        } catch (error) {
+            this.messageService.error(nls.localize(
+                'rockit/fileExplorer/addNewEntityFailed',
+                'Could not add the new file or folder to the RO-Crate: {0}',
+                error instanceof Error ? error.message : String(error),
+            ));
+        }
+    }
+
+    protected async confirmNewResourceEntity(path: string, isDirectory: boolean): Promise<boolean | undefined> {
+        return new ConfirmDialog({
+            title: nls.localize('rockit/fileExplorer/addNewEntityTitle', 'Add to RO-Crate?'),
+            msg: isDirectory
+                ? nls.localize('rockit/fileExplorer/addNewFolderEntity',
+                    'Add “{0}” to the RO-Crate as a Dataset entity?', path)
+                : nls.localize('rockit/fileExplorer/addNewFileEntity',
+                    'Add “{0}” to the RO-Crate as a File entity?', path),
+            ok: nls.localize('rockit/fileExplorer/addNewEntity', 'Add entity'),
+            cancel: nls.localize('rockit/fileExplorer/skipNewEntity', 'Not now'),
+        }).open();
+    }
+
+    private async onDidCreateNewResource(event: DidCreateNewResourceEvent, isDirectory: boolean): Promise<void> {
+        void this.offerNewResourceEntity(event.uri, isDirectory);
         const navigator = this.tryGetWidget();
         if (!navigator || !navigator.isVisible) {
             return;
@@ -564,6 +611,13 @@ export class FileNavigatorContribution extends AbstractViewContribution<FileNavi
             isEnabled: () => this.canIncludeSelectedFiles(),
             isVisible: () => this.getSelectedFileStatNodes().length > 0,
         });
+        registry.registerCommand(FileNavigatorCommands.SCAN_UNREPRESENTED_WORKSPACE_FILES, {
+            execute: () => this.scanUnrepresentedWorkspaceFiles(),
+        });
+        registry.registerCommand(FileNavigatorCommands.INCLUDE_WORKSPACE_FILES_FOR_SAVE, {
+            execute: (resources: RoCrateDescriptionActionResource[]) =>
+                this.includeSelectedFilesInRoCrateDescription({ resources, silent: true, persist: false }),
+        });
         registry.registerCommand(FileNavigatorCommands.OMIT_FROM_RO_CRATE_DESCRIPTION, {
             execute: (options?: RoCrateDescriptionActionOptions) => this.omitSelectedFilesFromRoCrateDescription(options),
             isEnabled: () => this.canOmitSelectedFiles(),
@@ -748,7 +802,7 @@ export class FileNavigatorContribution extends AbstractViewContribution<FileNavi
         }
 
         const result = await this.roCrateDescriptionOperationsService.includeResources(includeableResources);
-        if (result.updatedIgnoredRules || result.updatedMetadata) {
+        if (options?.persist !== false && (result.updatedIgnoredRules || result.updatedMetadata)) {
             const persisted = await this.persistRoCrateDescriptionState(result.updatedMetadata, silent);
             if (!persisted) {
                 return result;
@@ -777,6 +831,27 @@ export class FileNavigatorContribution extends AbstractViewContribution<FileNavi
                 'Included the selected files/folders in the RO-Crate.',
             ));
         return result;
+    }
+
+    protected async scanUnrepresentedWorkspaceFiles(): Promise<RoCrateDescriptionActionResource[]> {
+        const root = this.workspaceService.tryGetRoots()?.[0]?.resource;
+        if (!root || !this.appStateService.roCrate) {
+            return [];
+        }
+        const files = await findWorkspaceFiles(root, this.fileSearchService, this.fileService);
+        const result: RoCrateDescriptionActionResource[] = [];
+        for (const rawUri of files) {
+            const uri = new URI(rawUri);
+            const relative = this.getWorkspaceRelativePath(uri);
+            const path = relative && this.normalizeRelativePath(relative);
+            if (!path || path === 'ro-crate-metadata.json' ||
+                this.roCrateIgnoredFilesService.isIgnoredPath(path) ||
+                this.hasRoCrateDescription({ path, isDirectory: false })) {
+                continue;
+            }
+            result.push({ path, isDirectory: false, uri: rawUri });
+        }
+        return result.sort((left, right) => left.path.localeCompare(right.path));
     }
 
     protected async omitSelectedFilesFromRoCrateDescription(

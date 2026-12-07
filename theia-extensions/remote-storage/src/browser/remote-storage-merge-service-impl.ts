@@ -16,6 +16,7 @@ import {
   RemoteStorageMergeService,
 } from './remote-storage-merge-service'
 import { RemoteStorageRevisionService } from './remote-storage-revision-service'
+import { localMetadataRevision } from './local-metadata-revision'
 
 /** Builds three-way previews from the mounted provider filesystem. */
 @injectable()
@@ -32,12 +33,24 @@ export class RemoteStorageMergeServiceImpl implements RemoteStorageMergeService 
     baseContent: Uint8Array,
     resolutions: Readonly<Record<string, RemoteFieldResolution>> = {},
   ): Promise<RemoteMergePreview> {
-    const before = await this.revisions.currentIdentity(metadataUri)
-    if (!before) throw new Error('The remote metadata revision is unavailable.')
-    const remoteJson = (await this.fileService.readFile(metadataUri)).value.toString()
-    const after = await this.revisions.currentIdentity(metadataUri)
-    if (!after || before.revision !== after.revision || before.fileId !== after.fileId) {
-      throw new Error('The remote metadata changed while the preview was being built.')
+    let remoteJson: string
+    let revision: string
+    if (metadataUri.scheme === 'file') {
+      remoteJson = (await this.fileService.readFile(metadataUri)).value.toString()
+      revision = await localMetadataRevision(remoteJson)
+      const currentJson = (await this.fileService.readFile(metadataUri)).value.toString()
+      if (revision !== await localMetadataRevision(currentJson)) {
+        throw new Error('The mounted metadata changed while the preview was being built.')
+      }
+    } else {
+      const before = await this.revisions.currentIdentity(metadataUri)
+      if (!before) throw new Error('The remote metadata revision is unavailable.')
+      remoteJson = (await this.fileService.readFile(metadataUri)).value.toString()
+      const after = await this.revisions.currentIdentity(metadataUri)
+      if (!after || before.revision !== after.revision || before.fileId !== after.fileId) {
+        throw new Error('The remote metadata changed while the preview was being built.')
+      }
+      revision = after.revision
     }
 
     const merged = mergeRemoteRoCrate(
@@ -51,10 +64,10 @@ export class RemoteStorageMergeServiceImpl implements RemoteStorageMergeService 
         status: 'conflict',
         conflict: {
           name: metadataUri.path.name,
-          revision: after.revision,
+          revision,
           conflictingPaths: merged.conflictingPaths,
         },
-        revision: after.revision,
+        revision,
         localChangeCount: merged.localChangeCount,
         remoteChangeCount: merged.remoteChangeCount,
         changes: merged.changes,
@@ -63,7 +76,7 @@ export class RemoteStorageMergeServiceImpl implements RemoteStorageMergeService 
     return {
       status: 'merged',
       metadataJson: `${JSON.stringify(merged.value, undefined, 2)}\n`,
-      revision: after.revision,
+      revision,
       localChangeCount: merged.localChangeCount,
       remoteChangeCount: merged.remoteChangeCount,
       changes: merged.changes,

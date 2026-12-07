@@ -330,6 +330,22 @@ export class GoogleDriveFolderContribution
     return folders
   }
 
+  /** Includes workspaces reopened from a saved location and folders inside a detected mount. */
+  async isGoogleDriveWorkspace(root: URI): Promise<boolean> {
+    if (root.scheme !== 'file') return false
+    const records = await this.storageService.getData<DriveFolderRecord[]>(STORAGE_KEY) ?? []
+    if (records.some((record) =>
+      record.use === 'workspace' && new URI(record.uri).isEqual(root))) {
+      return true
+    }
+    try {
+      const mounts = await this.driveDesktop.findMountedFolders()
+      return mounts.some((path) => URI.fromFilePath(path).isEqualOrParent(root))
+    } catch {
+      return false
+    }
+  }
+
   protected async rememberFolder(uri: URI, use: FolderUse): Promise<void> {
     this.records = this.records.filter((record) => record.uri !== uri.toString())
     this.records.push({ uri: uri.toString(), use })

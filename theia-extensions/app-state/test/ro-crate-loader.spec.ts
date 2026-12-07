@@ -109,6 +109,21 @@ describe('RoCrateLoaderContribution external metadata changes', () => {
     }
   })
 
+  it('lets a mounted-folder integration review a change before the local reload prompt', async () => {
+    const loader = createLoader()
+    const review = jest.fn().mockResolvedValue(true)
+    loader.registerExternalMetadataHandler(review)
+
+    await loader.handleExternalMetadataChange()
+
+    expect(review).toHaveBeenCalledWith(
+      new URI('file:///workspace/ro-crate-metadata.json'), externalCrate,
+    )
+    expect(loader.messageService.info).not.toHaveBeenCalled()
+    expect(loader.reloadExternalCrate).not.toHaveBeenCalled()
+    expect(loader.lastKnownMetadataJson).toBe(JSON.stringify(externalCrate))
+  })
+
   it('rechecks after an own save so a nearby external edit is not lost', async () => {
     const loader = createLoader('off')
     loader.appStateService.wasRoCrateSavedRecently

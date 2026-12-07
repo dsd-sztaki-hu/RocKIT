@@ -30,6 +30,22 @@ URI before switching. After migration, it deletes the obsolete desktop token
 through Theia's credential service by key, without reading the token. The
 browser app retains its online Drive provider.
 
+For an Electron workspace inside a mounted Drive folder, the local metadata
+watcher delegates changes to the shared merge review. The mounted file is read
+twice while building a content-revision preview. Applying review keeps edits
+dirty until Save. Before a local write, the desktop guard compares the current
+metadata with the loaded or reviewed revision, scans for unrepresented files,
+and offers a multi-select inclusion list. The chosen files are added to the
+crate before that same Save. The guard passes the file version to Theia's write
+protection and verifies the resulting file before marking the crate clean.
+This protects the observed local version; Drive for desktop's cloud
+synchronization and conflict handling remain asynchronous.
+
+Changing the display language requires a frontend reload. RocKIT blocks that
+reload while merge review or unsaved edits are pending, and reopens pending
+review with an explanatory message. Finish the review and save or discard the
+edits before switching languages; review state is not persisted across reloads.
+
 Remote workspace routing goes through `RemoteWorkspaceProviderRegistry` and
 `RemoteStorageWorkspaceService`. Providers register their URI scheme and may
 restore a workspace URI from the application hash. The registry remembers a

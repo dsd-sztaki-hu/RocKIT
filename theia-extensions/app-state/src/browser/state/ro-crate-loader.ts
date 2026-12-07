@@ -114,6 +114,10 @@ export class RoCrateLoaderContribution implements FrontendApplicationContributio
     protected pendingExternalCheck?: ReturnType<typeof setTimeout>
     protected lastKnownMetadataJson?: string
     protected externalMetadataPromptInFlight?: string
+    protected externalMetadataHandler?: (
+        metadataUri: URI,
+        externalCrate: Record<string, any>,
+    ) => Promise<boolean>
 
     protected pendingAppStateProfileRefresh?: ReturnType<typeof setTimeout>
     protected pendingAppStateProfileRefreshCrate?: Record<string, any>
@@ -229,6 +233,16 @@ export class RoCrateLoaderContribution implements FrontendApplicationContributio
 
     public async refresh(): Promise<void> {
         await this.syncRoCrateFromWorkspace()
+    }
+
+    /** A platform integration may take ownership of changes in a local workspace. */
+    public registerExternalMetadataHandler(
+        handler: (metadataUri: URI, externalCrate: Record<string, any>) => Promise<boolean>,
+    ): Disposable {
+        this.externalMetadataHandler = handler
+        return { dispose: () => {
+            if (this.externalMetadataHandler === handler) this.externalMetadataHandler = undefined
+        } }
     }
 
     /** Show a three-way merge without changing the saved snapshot or provider. */
@@ -966,6 +980,22 @@ export class RoCrateLoaderContribution implements FrontendApplicationContributio
             ('prompt' as ROCrateExternalChangeActionValue)
         if (normalized === this.lastKnownMetadataJson) {
             return
+        }
+        if (this.externalMetadataHandler) {
+            try {
+                if (await this.externalMetadataHandler(metadataUri, parsed)) {
+                    this.lastKnownMetadataJson = normalized
+                    return
+                }
+            } catch (error) {
+                this.messageService.error(nls.localize(
+                    'rockit/appState/externalChanges/reviewFailed',
+                    'Could not review the external RO-Crate change: {0}',
+                    error instanceof Error ? error.message : String(error),
+                ))
+                this.scheduleExternalMetadataCheck(5000)
+                return
+            }
         }
         const currentNormalized = this.normalizeCrate(this.appStateService.roCrate)
         if (normalized === currentNormalized) {

@@ -15,6 +15,25 @@ import {
 } from '../src/electron-browser/google-drive-folder-contribution'
 
 describe('Electron Google Drive folder flow', () => {
+  test('recognizes saved workspaces and folders inside a detected mount', async () => {
+    const contribution = new GoogleDriveFolderContribution() as any
+    const saved = URI.fromFilePath('/custom/Drive/Dataset')
+    contribution.storageService = { getData: jest.fn(async () => [
+      { uri: saved.toString(), use: 'workspace' },
+    ]) }
+    contribution.driveDesktop = {
+      findMountedFolders: jest.fn(async () => ['/mounted/Drive']),
+    }
+
+    await expect(contribution.isGoogleDriveWorkspace(saved)).resolves.toBe(true)
+    await expect(contribution.isGoogleDriveWorkspace(
+      URI.fromFilePath('/mounted/Drive/OtherDataset'),
+    )).resolves.toBe(true)
+    await expect(contribution.isGoogleDriveWorkspace(
+      URI.fromFilePath('/ordinary/Dataset'),
+    )).resolves.toBe(false)
+  })
+
   test('uses the same File submenus as browser providers and selects the requested purpose', async () => {
     const contribution = new GoogleDriveFolderContribution() as any
     const registerMenuAction = jest.fn()

@@ -6,10 +6,11 @@
 
 import { nls } from '@theia/core/lib/common'
 import URI from '@theia/core/lib/common/uri'
-import { inject, injectable } from '@theia/core/shared/inversify'
+import { inject, injectable, optional } from '@theia/core/shared/inversify'
 import { FileService } from '@theia/filesystem/lib/browser/file-service'
 import { AppStateService } from 'app-state/lib/browser/state/app-state-service'
 import {
+  DesktopMountedMetadataSaveGuard,
   RemoteStorageSaveCoordinator,
   RemoteStorageSaveTarget,
 } from 'remote-storage/lib/browser/remote-storage-save-api'
@@ -45,6 +46,10 @@ export class RoCratePersistenceService {
   @inject(RemoteStorageSaveCoordinator)
   protected readonly remoteSaveCoordinator: RemoteStorageSaveCoordinator
 
+  @inject(DesktopMountedMetadataSaveGuard)
+  @optional()
+  protected readonly desktopSaveGuard?: DesktopMountedMetadataSaveGuard
+
   async write(
     rootUri: URI,
     crate: Record<string, unknown>,
@@ -66,14 +71,15 @@ export class RoCratePersistenceService {
     rootUri: URI,
     crate: Record<string, unknown>,
   ): Promise<RoCratePersistenceResult> {
-    let savedCrate = crate
-    let graph = Array.isArray(crate['@graph']) ? crate['@graph'] : []
-    let isLarge = graph.length > FULL_PREVIEW_ENTITY_LIMIT
     const metadataUri = rootUri.resolve('ro-crate-metadata.json')
+    const localPreparation = await this.desktopSaveGuard?.prepareWrite(metadataUri)
+    let savedCrate = localPreparation?.crate ?? crate
+    let graph = Array.isArray(savedCrate['@graph']) ? savedCrate['@graph'] : []
+    let isLarge = graph.length > FULL_PREVIEW_ENTITY_LIMIT
     const remoteSave = this.remoteSaveCoordinator.handles(rootUri)
       ? await this.remoteSaveCoordinator.prepareSave(
           metadataUri,
-          `${JSON.stringify(crate, undefined, 2)}\n`,
+          `${JSON.stringify(savedCrate, undefined, 2)}\n`,
         )
       : undefined
     const remoteTarget = remoteSave
@@ -120,7 +126,7 @@ export class RoCratePersistenceService {
           await writeJsonObjectFile(
             this.fileService,
             metadataUri,
-            crate,
+            savedCrate,
             (worked, total) => {
               loadMask.update({
                 message: remoteSave
@@ -136,7 +142,11 @@ export class RoCratePersistenceService {
                 progress: { worked, total },
               })
             },
+            localPreparation?.options,
           )
+          if (localPreparation) {
+            await this.desktopSaveGuard?.completeWrite(metadataUri, savedCrate)
+          }
         }
         if (remoteSave?.transport === 'filesystem') {
           await this.remoteSaveCoordinator.completeSave(metadataUri, {

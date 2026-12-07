@@ -168,6 +168,7 @@ describe('RoCrateEditorWidget dirty state', () => {
     widget.persistenceService = {
       write: jest.fn().mockRejectedValueOnce(persistenceError),
     }
+    widget.messageService = { error: jest.fn() }
     widget.writeRoCrateApprovalFile = jest.fn().mockResolvedValue(undefined)
     widget.captureEntityBaseline = jest.fn()
     const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => undefined)
@@ -176,6 +177,9 @@ describe('RoCrateEditorWidget dirty state', () => {
       await widget.save()
 
       expect(widget.appStateService.dirty).toBe(true)
+      expect(widget.messageService.error).toHaveBeenCalledWith(
+        expect.stringContaining('disk unavailable'),
+      )
       expect(widget.captureEntityBaseline).not.toHaveBeenCalled()
       expect(widget.persistPromise).toBeUndefined()
 

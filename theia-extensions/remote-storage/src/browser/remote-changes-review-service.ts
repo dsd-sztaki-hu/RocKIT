@@ -226,6 +226,21 @@ export class RemoteChangesReviewService {
         revision = resolved.revision
       } else {
         metadataJson = request.preview.metadataJson
+        if (new URI(request.metadataUri).scheme === 'file') {
+          const current = await this.mergeService.preview(
+            new URI(request.metadataUri),
+            request.localContent,
+            request.baseContent,
+          )
+          if (current.revision !== revision || current.status !== 'merged') {
+            throw new Error(nls.localize(
+              'rockit/remoteStorage/changesChangedAgain',
+              '{0} changed again. Refresh and review the newer changes.',
+              request.providerLabel,
+            ))
+          }
+          metadataJson = current.metadataJson
+        }
       }
       this.validateCombinedCrate(metadataJson)
       await this.remoteReloadService.previewMerge(

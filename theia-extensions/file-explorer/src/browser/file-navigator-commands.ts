@@ -101,6 +101,12 @@ export namespace FileNavigatorCommands {
             'Include in RO-Crate Description',
         )
     };
+    export const SCAN_UNREPRESENTED_WORKSPACE_FILES: Command = {
+        id: 'navigator.scanUnrepresentedWorkspaceFiles',
+    };
+    export const INCLUDE_WORKSPACE_FILES_FOR_SAVE: Command = {
+        id: 'navigator.includeWorkspaceFilesForSave',
+    };
     export const OMIT_FROM_RO_CRATE_DESCRIPTION: Command = {
         id: 'navigator.omitFromRoCrateDescription',
         label: nls.localize(

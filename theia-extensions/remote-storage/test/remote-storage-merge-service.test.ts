@@ -7,6 +7,7 @@
 // ******************************************************************************************
 
 import URI from '@theia/core/lib/common/uri'
+import { webcrypto } from 'crypto'
 import { RemoteStorageMergeServiceImpl } from '../src/browser/remote-storage-merge-service-impl'
 
 const uri = new URI('remote://storage/root/Dataset/ro-crate-metadata.json')
@@ -35,6 +36,22 @@ function createService(remote: unknown, revisions = ['r2', 'r2']) {
 }
 
 describe('RemoteStorageMergeService', () => {
+  test('merges a mounted file using its content revision', async () => {
+    Object.defineProperty(globalThis, 'crypto', { configurable: true, value: webcrypto })
+    const service = createService(crate('Original', 'Drive'))
+    const preview = await service.preview(
+      new URI('file:///Drive/Dataset/ro-crate-metadata.json'),
+      encode(crate('Local', 'Original')),
+      encode(crate('Original', 'Original')),
+    )
+    expect(preview).toMatchObject({ status: 'merged' })
+    expect(preview.revision).toMatch(/^sha256:[0-9a-f]{64}$/)
+    expect(JSON.parse(preview.metadataJson)['@graph'][0]).toMatchObject({
+      name: 'Local', description: 'Drive',
+    })
+    expect(service.revisions.currentIdentity).not.toHaveBeenCalled()
+  })
+
   test('merges the current provider bytes without accepting its revision', async () => {
     const service = createService(crate('Original', 'Remote'))
     const preview = await service.preview(

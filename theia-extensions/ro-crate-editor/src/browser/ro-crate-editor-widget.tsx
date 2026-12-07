@@ -2072,6 +2072,11 @@ export class RoCrateEditorWidget extends ReactWidget implements Navigatable {
       await this.persistenceService.write(rootUri, crateData)
     } catch (error) {
       console.error('Failed to persist RO-Crate metadata:', error)
+      this.messageService.error(nls.localize(
+        'rockit/roCrateEditor/saveFailed',
+        'Could not save the RO-Crate: {0}',
+        error instanceof Error ? error.message : String(error),
+      ))
       return
     }
 
