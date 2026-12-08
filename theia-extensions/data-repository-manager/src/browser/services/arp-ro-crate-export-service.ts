@@ -543,6 +543,8 @@ export class ArpRoCrateExportService {
         this.buildDatasetPidTarget(remote.pid) || remote.pid
       const completeMapping = extendMappingWithMetadataEntities(
         remote.uploadCrate, remote.processedRemoteCrate!, remote.uploadIdMapping)
+      this.reconcileEncodedDatasetIds(
+        remote.uploadCrate, remote.processedRemoteCrate!, completeMapping)
       const metadataIdMapping = this.toMetadataEntityIdMapping(plan.crate, completeMapping, originalToUploadIds)
       await this.saveEntityIdMapping(rootUri, mappingFileName, metadataIdMapping)
       const restoredCrate = this.buildRestoredCreatedCrate(remote.uploadCrate, remote.uploadIdMapping, remote.pid)
@@ -660,6 +662,7 @@ export class ArpRoCrateExportService {
       remoteCrate,
       this.toUploadEntityIdMapping(metadataIdMapping, localized.originalToUploadIds),
     )
+    this.reconcileEncodedDatasetIds(uploadCrate, remoteCrate, uploadIdMapping)
     const diff = this.diffRoCrates(uploadCrate, remoteCrate, uploadIdMapping, {
       pid: exportTarget.pid,
       repository: baseUrl,
@@ -804,6 +807,8 @@ export class ArpRoCrateExportService {
 
       const completeUploadMapping = extendMappingWithMetadataEntities(
         result.uploadCrate, result.processedRemoteCrate, result.uploadIdMapping)
+      this.reconcileEncodedDatasetIds(
+        result.uploadCrate, result.processedRemoteCrate, completeUploadMapping)
       const completeMetadataMapping = this.toMetadataEntityIdMapping(
         plan.crate, completeUploadMapping, new Map(Object.entries(plan.originalToUploadIds)))
       await this.saveEntityIdMapping(rootUri, plan.mappingFileName, completeMetadataMapping)
@@ -897,6 +902,7 @@ export class ArpRoCrateExportService {
       remoteCrate, exportTarget.exportLogEntry.crosswalkFile, 'fromArp')
     const initialMetadataMapping = extendMappingWithMetadataEntities(
       localCrate, remoteCrate, exportTarget.mapping)
+    this.reconcileEncodedDatasetIds(localCrate, remoteCrate, initialMetadataMapping)
     const metadataMapping = { ...initialMetadataMapping }
     const remoteToLocalMapping = this.invertEntityIdMapping(metadataMapping)
     const syncDiff = this.diffRoCrates(remoteCrate, localCrate, remoteToLocalMapping, {
@@ -906,6 +912,22 @@ export class ArpRoCrateExportService {
     })
     const remoteEntitiesById = new Map(this.readGraphEntities(remoteCrate)
       .map(entity => [this.requireEntityId(entity), entity]))
+    const mappedParentPaths = new Map<string, string>()
+    for (const [remoteDatasetId, remoteDataset] of remoteEntitiesById) {
+      if (!this.entityTypes(remoteDataset).includes('Dataset')) continue
+      const localDatasetId = Object.entries(metadataMapping)
+        .find(([, mappedId]) => mappedId === remoteDatasetId)?.[0]
+      const parentPath = localDatasetId && this.localCratePathFromEntityId(localDatasetId)
+      if (!parentPath) continue
+      for (const childId of this.readEntityReferenceIds(remoteDataset.hasPart)) {
+        const child = remoteEntitiesById.get(childId)
+        if (!child || !this.entityTypes(child).includes('File')) continue
+        const name = this.readOptionalEntityString(child, 'name')
+        if (name && !name.includes('/') && !name.includes('\\')) {
+          mappedParentPaths.set(childId, `${parentPath.replace(/\/+$/, '')}/${name}`)
+        }
+      }
+    }
     const relocatedLocalIds: RoCrateEntityIdMapping = {}
     const storedFileHashes = await this.fileHashStoreService.readFileHashes(rootUri)
     const files: PreparedArpSyncFile[] = []
@@ -913,8 +935,15 @@ export class ArpRoCrateExportService {
     for (const [remoteId, remoteFile] of remoteEntitiesById) {
       if (remoteId === 'ro-crate-metadata.json' ||
           !this.entityTypes(remoteFile).includes('File')) continue
-      const localTarget = this.localTargetForRemoteFile(
-        remoteFile, metadataMapping, metadataMode !== 'remote-additions')
+      let localTarget = this.localTargetForRemoteFile(
+        remoteFile, metadataMapping)
+      const parentPath = mappedParentPaths.get(remoteId)
+      if (parentPath && parentPath !== localTarget.path && this.isSafeRelativePath(parentPath)) {
+        const mappedExists = await this.fileService.exists(rootUri.resolve(localTarget.path))
+        if (await this.fileService.exists(rootUri.resolve(parentPath)) || !mappedExists) {
+          localTarget = { entityId: parentPath, path: parentPath }
+        }
+      }
       if (metadataMode !== 'remote-additions') {
         const previousLocalId = Object.entries(metadataMapping)
           .find(([, mappedRemoteId]) => mappedRemoteId === remoteId)?.[0]
@@ -1032,6 +1061,7 @@ export class ArpRoCrateExportService {
       }
       const localizedRemoteCrate = this.rewriteCrateEntityIds(
         plan.remoteCrate, this.invertEntityIdMapping(plan.metadataMapping))
+      this.restoreLocalFilePaths(localizedRemoteCrate, plan.metadataMapping)
       const synchronizedCrate = mergeRoCratesForSync(
         this.rewriteCrateEntityIds(plan.localCrate, plan.relocatedLocalIds),
         localizedRemoteCrate,
@@ -1039,6 +1069,8 @@ export class ArpRoCrateExportService {
       )
       const completeMetadataMapping = extendMappingWithMetadataEntities(
         synchronizedCrate, plan.remoteCrate, plan.metadataMapping)
+      this.reconcileEncodedDatasetIds(
+        synchronizedCrate, plan.remoteCrate, completeMetadataMapping)
       this.appStateService.roCrate = synchronizedCrate
       this.appStateService.dirty = true
       await this.roCratePersistenceService.write(rootUri, synchronizedCrate)
@@ -1503,13 +1535,9 @@ export class ArpRoCrateExportService {
   protected localTargetForRemoteFile(
     remoteFile: RoCrateEntity,
     metadataMapping: RoCrateEntityIdMapping,
-    preferRemotePath = false,
   ): { entityId: string; path: string } {
     const remoteId = this.requireEntityId(remoteFile)
     const remotePath = this.dataverseFilePathFromEntity(remoteFile)
-    if (preferRemotePath && remotePath && this.isSafeRelativePath(remotePath)) {
-      return { entityId: remotePath, path: remotePath }
-    }
     const mappedEntityId = Object.entries(metadataMapping)
       .find(([, mappedRemoteId]) => mappedRemoteId === remoteId)?.[0]
     if (mappedEntityId) {
@@ -1534,6 +1562,70 @@ export class ArpRoCrateExportService {
         remoteId,
       ),
     )
+  }
+
+  protected restoreLocalFilePaths(
+    crate: RoCrate,
+    metadataMapping: RoCrateEntityIdMapping,
+  ): void {
+    const mappedLocalIds = new Set(Object.keys(metadataMapping))
+    for (const entity of this.readGraphEntities(crate)) {
+      const id = this.readOptionalEntityString(entity, '@id')
+      if (!id || !mappedLocalIds.has(id) || !this.entityTypes(entity).includes('File')) {
+        continue
+      }
+      const path = this.localCratePathFromEntityId(id)
+      if (!path) continue
+      const parsed = this.parsePosixPath(path)
+      entity.name = parsed.base
+      if (parsed.dir) entity.directoryLabel = parsed.dir
+      else delete entity.directoryLabel
+    }
+  }
+
+  protected reconcileEncodedDatasetIds(
+    localCrate: RoCrate,
+    remoteCrate: RoCrate,
+    mapping: RoCrateEntityIdMapping,
+  ): void {
+    const localByPath = new Map<string, string[]>()
+    for (const entity of this.readGraphEntities(localCrate)) {
+      const id = this.readOptionalEntityString(entity, '@id')
+      const path = id && this.datasetPathId(id)
+      if (path && this.entityTypes(entity).includes('Dataset')) {
+        localByPath.set(path, [...(localByPath.get(path) ?? []), id!])
+      }
+    }
+    for (const localId of Object.keys(mapping)) {
+      const path = this.datasetPathId(localId)
+      if (path && (localId === path || localId === `${path}/`)) {
+        localByPath.set(path, [localId])
+      }
+    }
+    const remoteByPath = new Map<string, string[]>()
+    for (const entity of this.readGraphEntities(remoteCrate)) {
+      const id = this.readOptionalEntityString(entity, '@id')
+      const path = id && this.datasetPathId(id)
+      if (path && this.entityTypes(entity).includes('Dataset')) {
+        remoteByPath.set(path, [...(remoteByPath.get(path) ?? []), id!])
+      }
+    }
+    for (const [path, localIds] of localByPath) {
+      const remoteIds = remoteByPath.get(path)
+      if (localIds.length === 1 && remoteIds?.length === 1) {
+        mapping[localIds[0]] = remoteIds[0]
+      }
+    }
+  }
+
+  protected datasetPathId(id: string): string | undefined {
+    if (id === './' || id.includes('://')) return undefined
+    try {
+      const path = decodeURIComponent(id).replace(/^\.\//, '').replace(/\/+$/, '')
+      return path && this.isSafeRelativePath(path) ? path : undefined
+    } catch {
+      return undefined
+    }
   }
 
   protected async persistUploadedFileHash(

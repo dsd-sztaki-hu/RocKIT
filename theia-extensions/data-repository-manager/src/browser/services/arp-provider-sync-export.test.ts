@@ -63,7 +63,7 @@ function fixture() {
     _rootUri: URI, _mappingFile: string, _mapping: Record<string, string>,
   ) => undefined)
   const writeFile = jest.fn(async () => undefined)
-  const appState = { roCrate: localCrate, dirty: false }
+  const appState = { roCrate: localCrate, dirty: false, roCrateStructuralErrors: [] }
   const persistCrate = jest.fn(async (_rootUri: URI, crate: Record<string, unknown>) => {
     expect(appState.roCrate).toBe(crate)
     expect(appState.dirty).toBe(true)
@@ -100,6 +100,75 @@ function fixture() {
 }
 
 describe('ARP plugin sync completion', () => {
+  it('keeps a mapped Unicode file in its local folder during complete sync', async () => {
+    const f = fixture()
+    const localDirectory = 'árvíztűrő tükörfúrógép'
+    const localId = `${localDirectory}/testing.txt`
+    const encodedDirectory = `${encodeURIComponent(localDirectory)}/`
+    const remoteDirectory = 'arvizturo-tukorfurogep--8f78453bcd88'
+    const aliasId = `${remoteDirectory}/testing.txt`
+    const remoteId = f.plan.files[0].remoteId
+    const localCrate = { '@graph': [
+      { '@id': './', '@type': 'Dataset', name: 'Local', hasPart: [{ '@id': encodedDirectory }] },
+      { '@id': encodedDirectory, '@type': 'Dataset', hasPart: [{ '@id': aliasId }] },
+      { '@id': aliasId, '@type': 'File', name: 'testing.txt' },
+    ] }
+    const remoteCrate = { '@graph': [
+      { '@id': './', '@type': 'Dataset', name: 'Remote', hasPart: [{ '@id': encodedDirectory }] },
+      { '@id': encodedDirectory, '@type': 'Dataset', hasPart: [{ '@id': remoteId }] },
+      { '@id': remoteId, '@type': 'File', name: 'testing.txt',
+        directoryLabel: remoteDirectory, contentSize: '7' },
+    ] }
+    const mapping = { [localDirectory]: localDirectory, [aliasId]: remoteId }
+    Object.assign(f.service, {
+      prepareSyncExport: ArpRoCrateExportService.prototype.prepareSyncExport,
+      readRoCrate: async () => localCrate,
+      resolveExistingArpExportTarget: async () => ({
+        pid: f.plan.pid, exportLogEntry: f.plan.exportLogEntry, mapping,
+      }),
+      mapExportCrate: async (crate: unknown) => crate,
+      fileHashStoreService: {
+        readFileHashes: async () => ({}),
+        isFileRecordUnchanged: () => true,
+      },
+      fileService: {
+        exists: async () => true,
+        resolve: async () => ({ isDirectory: false, mtime: 123, size: 7 }),
+      },
+    })
+
+    const plan = await f.service.prepareSyncExport(
+      f.repository, remoteCrate, f.target, 'complete')
+    expect(plan.files).toEqual([])
+    expect(plan.metadataMapping[localId]).toBe(remoteId)
+    expect(plan.metadataMapping[localDirectory]).toBe(encodedDirectory)
+    expect(plan.metadataMapping[aliasId]).toBeUndefined()
+    expect(plan.relocatedLocalIds[aliasId]).toBe(localId)
+
+    await f.service.syncArpWithProvider(
+      f.repository, f.target, 'complete', async input => input.phase === 'loadRemote'
+        ? { remoteCrate }
+        : { providerId: 'arp', pid: f.plan.pid, downloadedFiles: [] })
+
+    expect(f.appState.roCrate['@graph']).toEqual(expect.arrayContaining([
+      expect.objectContaining({ '@id': localDirectory, '@type': 'Dataset' }),
+      expect.objectContaining({ '@id': localId, '@type': 'File',
+        directoryLabel: localDirectory }),
+    ]))
+    expect(f.appState.roCrate['@graph']).not.toEqual(expect.arrayContaining([
+      expect.objectContaining({ '@id': `${remoteDirectory}/testing.txt` }),
+    ]))
+    expect(f.appState.roCrate['@graph']).not.toEqual(expect.arrayContaining([
+      expect.objectContaining({ '@id': encodedDirectory }),
+    ]))
+    expect(f.saveEntityIdMapping.mock.calls[
+      f.saveEntityIdMapping.mock.calls.length - 1
+    ][2][localId]).toBe(remoteId)
+    expect(f.saveEntityIdMapping.mock.calls[
+      f.saveEntityIdMapping.mock.calls.length - 1
+    ][2][localDirectory]).toBe(encodedDirectory)
+  })
+
   it('loads remotely through the provider, checkpoints files, and merges metadata', async () => {
     const f = fixture()
     const phases: string[] = []

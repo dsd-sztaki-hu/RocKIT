@@ -79,7 +79,9 @@ export class RoCrateHtmlGeneratorImpl implements RoCrateHtmlGenerator {
                 section.classList.remove('active');
             });
 
-            const safeId = 'entity-' + btoa(id).replace(/=/g, '').replace(/\\+/g, '-').replace(/\\//g, '_');
+            const safeId = 'entity-' + Array.from(new TextEncoder().encode(id), function(byte) {
+                return byte.toString(16).padStart(2, '0');
+            }).join('');
             const target = document.getElementById(safeId);
             if (target) {
                 target.classList.add('active');
@@ -292,7 +294,8 @@ export class RoCrateHtmlGeneratorImpl implements RoCrateHtmlGenerator {
   }
 
   private toHashSafeId(id: string): string {
-    return btoa(id).replace(/=/g, '').replace(/\+/g, '-').replace(/\//g, '_')
+    return Array.from(new TextEncoder().encode(id), (byte) =>
+      byte.toString(16).padStart(2, '0')).join('')
   }
 
   private escapeHtml(value: string): string {
