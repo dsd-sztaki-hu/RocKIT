@@ -1,0 +1,1 @@
+Structural recovery must preserve this payload.

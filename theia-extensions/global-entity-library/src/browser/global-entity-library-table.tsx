@@ -12,9 +12,10 @@ import { Button, ConfigProvider, Form, Input, InputNumber, Modal, Popconfirm, Se
 import type { TableColumnsType } from 'antd'
 import * as React from 'react'
 import {
+    getEntityDisplayName,
     getEntityName,
+    isSupportedGlobalEntityType,
     sanitizeGlobalEntity,
-    SUPPORTED_GLOBAL_ENTITY_TYPES,
     type SupportedGlobalEntityType,
 } from './global-entity-library-store'
 import type {
@@ -46,7 +47,7 @@ interface SchemaField {
     values: string[]
 }
 
-const FALLBACK_FIELDS: Record<SupportedGlobalEntityType, SchemaField[]> = {
+const FALLBACK_FIELDS: Record<string, SchemaField[]> = {
     author: [
         { name: 'authorName', label: 'Author Name', kind: 'text', multiple: false, required: true, values: [] },
         { name: 'authorAffiliation', label: 'Affiliation', kind: 'text', multiple: false, required: false, values: [] },
@@ -68,8 +69,8 @@ const typeTail = (value: unknown): string => {
     return text.split(/[\/#]/).pop() ?? text
 }
 
-const getRoleNameProperty = (type: SupportedGlobalEntityType): string =>
-    type === 'author' ? 'authorName' : 'datasetContactName'
+const getRoleNameProperty = (type: SupportedGlobalEntityType): string | undefined =>
+    type === 'author' ? 'authorName' : type === 'datasetContact' ? 'datasetContactName' : undefined
 
 const schemaFieldKind = (input: Record<string, any>): SchemaFieldKind => {
     if (Array.isArray(input.values) && input.values.length) return 'select'
@@ -119,10 +120,11 @@ const getSchemaFields = (
         }]
     })
     const roleNameProperty = getRoleNameProperty(type)
-    if (!fields.some(field => field.name === roleNameProperty)) {
-        fields.unshift(FALLBACK_FIELDS[type][0])
+    const fallbackFields = FALLBACK_FIELDS[type] ?? []
+    if (roleNameProperty && fallbackFields[0] && !fields.some(field => field.name === roleNameProperty)) {
+        fields.unshift(fallbackFields[0])
     }
-    return fields.length ? fields : FALLBACK_FIELDS[type]
+    return fields.length ? fields : fallbackFields
 }
 
 const normalizeFormProperties = (values: Record<string, unknown>): Record<string, unknown> =>
@@ -140,20 +142,20 @@ const normalizeFormProperties = (values: Record<string, unknown>): Record<string
         return value === undefined || value === null ? [] : [[property, value]]
     }))
 
-type ColumnKey = 'type' | 'name' | 'properties' | 'relationships' | 'actions'
+type ColumnKey = 'type' | 'displayName' | 'properties' | 'relationships' | 'actions'
 type ResizableColumnKey = Exclude<ColumnKey, 'actions'>
 type ColumnWidths = Record<ColumnKey, number>
 
-const COLUMN_KEYS: ColumnKey[] = ['type', 'name', 'properties', 'relationships', 'actions']
+const COLUMN_KEYS: ColumnKey[] = ['type', 'displayName', 'properties', 'relationships', 'actions']
 const NEXT_COLUMN: Record<ResizableColumnKey, ColumnKey> = {
-    type: 'name',
-    name: 'properties',
+    type: 'displayName',
+    displayName: 'properties',
     properties: 'relationships',
     relationships: 'actions',
 }
 const MIN_COLUMN_WIDTHS: ColumnWidths = {
     type: 110,
-    name: 120,
+    displayName: 120,
     properties: 160,
     relationships: 160,
     actions: 116,
@@ -253,7 +255,7 @@ const ResizableHeaderCell: React.FC<ResizableHeaderCellProps> = ({
 
 const DEFAULT_COLUMN_WIDTHS: ColumnWidths = {
     type: 150,
-    name: 220,
+    displayName: 220,
     properties: 420,
     relationships: 300,
     actions: 180,
@@ -273,7 +275,7 @@ const fitDefaultColumnWidths = (availableWidth: number): ColumnWidths => {
         return widths
     }
 
-    for (const key of ['properties', 'relationships', 'name', 'type'] as ColumnKey[]) {
+    for (const key of ['properties', 'relationships', 'displayName', 'type'] as ColumnKey[]) {
         const reducibleWidth = widths[key] - MIN_COLUMN_WIDTHS[key]
         const reduction = Math.min(reducibleWidth, -difference)
         widths[key] -= reduction
@@ -292,7 +294,7 @@ const fitCurrentColumnWidths = (current: ColumnWidths, availableWidth: number): 
         widths.actions += difference
         return widths
     }
-    for (const key of ['actions', 'relationships', 'properties', 'name', 'type'] as ColumnKey[]) {
+    for (const key of ['actions', 'relationships', 'properties', 'displayName', 'type'] as ColumnKey[]) {
         const reducibleWidth = widths[key] - MIN_COLUMN_WIDTHS[key]
         const reduction = Math.min(reducibleWidth, -difference)
         widths[key] -= reduction
@@ -330,6 +332,7 @@ export const GlobalEntityLibraryTable: React.FC<GlobalEntityLibraryTableProps> =
     const [editorOpen, setEditorOpen] = React.useState(false)
     const [editingRecordId, setEditingRecordId] = React.useState<string>()
     const [entityType, setEntityType] = React.useState<SupportedGlobalEntityType>('author')
+    const [displayName, setDisplayName] = React.useState('')
     const [propertyValues, setPropertyValues] = React.useState<Record<string, unknown>>({})
     const [relationshipsJson, setRelationshipsJson] = React.useState('{}')
     const [validationError, setValidationError] = React.useState('')
@@ -338,6 +341,28 @@ export const GlobalEntityLibraryTable: React.FC<GlobalEntityLibraryTableProps> =
     const [selectedRowKeys, setSelectedRowKeys] = React.useState<React.Key[]>([])
     const [columnWidths, setColumnWidths] = React.useState(DEFAULT_COLUMN_WIDTHS)
     const tableWidth = 40 + Object.values(columnWidths).reduce((total, width) => total + width, 0)
+    const availableEntityTypes = React.useMemo(() => {
+        const profileClasses = profile?.classes && typeof profile.classes === 'object'
+            ? Object.keys(profile.classes)
+            : []
+        const types = [...Object.keys(collection), ...profileClasses.map(typeTail)]
+            .map(type => type.trim())
+            .filter(isSupportedGlobalEntityType)
+        return [...new Set(types)].sort((left, right) => left.localeCompare(right))
+    }, [collection, profile])
+    const defaultEntityType = availableEntityTypes.includes('author')
+        ? 'author'
+        : availableEntityTypes[0] ?? 'Thing'
+    const entityTypeLabel = React.useCallback((type: string): string => {
+        const classes = profile?.classes && typeof profile.classes === 'object'
+            ? profile.classes as Record<string, any>
+            : {}
+        const className = Object.keys(classes).find(name =>
+            name === type || typeTail(name).toLowerCase() === type.toLowerCase(),
+        )
+        const label = className && classes[className]?.label
+        return typeof label === 'string' && label.trim() ? label.trim() : type
+    }, [profile])
     const schemaFields = React.useMemo(
         () => getSchemaFields(profile, entityType),
         [profile, entityType],
@@ -407,7 +432,8 @@ export const GlobalEntityLibraryTable: React.FC<GlobalEntityLibraryTableProps> =
 
     const openAdd = (): void => {
         setEditingRecordId(undefined)
-        setEntityType('author')
+        setEntityType(defaultEntityType)
+        setDisplayName('')
         setPropertyValues({})
         setRelationshipsJson('{}')
         setValidationError('')
@@ -420,10 +446,11 @@ export const GlobalEntityLibraryTable: React.FC<GlobalEntityLibraryTableProps> =
         const roleNameProperty = getRoleNameProperty(type)
         setEditingRecordId(record.recordId)
         setEntityType(type)
-        setPropertyValues({
+        setDisplayName(getEntityDisplayName(record.entity, type))
+        setPropertyValues(roleNameProperty ? {
             ...properties,
             [roleNameProperty]: properties[roleNameProperty] ?? getEntityName(record.entity),
-        })
+        } : properties)
         setRelationshipsJson(JSON.stringify(record.relationships ?? {}, null, 2))
         setValidationError('')
         setEditorOpen(true)
@@ -433,8 +460,11 @@ export const GlobalEntityLibraryTable: React.FC<GlobalEntityLibraryTableProps> =
         try {
             const normalizedProperties = normalizeFormProperties(propertyValues)
             const roleNameProperty = getRoleNameProperty(entityType)
-            const displayName = String(normalizedProperties[roleNameProperty] ?? '').trim()
-            if (!displayName) throw new Error(nls.localize(
+            const roleName = roleNameProperty
+                ? String(normalizedProperties[roleNameProperty] ?? '').trim()
+                : ''
+            const normalizedDisplayName = displayName.trim() || roleName
+            if (!normalizedDisplayName) throw new Error(nls.localize(
                 'rockit/globalEntities/nameRequired',
                 'The entity name is required.',
             ))
@@ -486,7 +516,7 @@ export const GlobalEntityLibraryTable: React.FC<GlobalEntityLibraryTableProps> =
             const entity = sanitizeGlobalEntity({
                 ...normalizedProperties,
                 '@type': [entityType],
-                name: displayName,
+                name: normalizedDisplayName,
             })
             setSaving(true)
             await onSave({
@@ -505,9 +535,13 @@ export const GlobalEntityLibraryTable: React.FC<GlobalEntityLibraryTableProps> =
     }
 
     const changeEntityType = (type: SupportedGlobalEntityType): void => {
-        const currentName = String(propertyValues[getRoleNameProperty(entityType)] ?? '').trim()
+        const currentRoleNameProperty = getRoleNameProperty(entityType)
+        const currentName = currentRoleNameProperty
+            ? String(propertyValues[currentRoleNameProperty] ?? '').trim()
+            : displayName.trim()
+        const nextRoleNameProperty = getRoleNameProperty(type)
         setEntityType(type)
-        setPropertyValues(currentName ? { [getRoleNameProperty(type)]: currentName } : {})
+        setPropertyValues(currentName && nextRoleNameProperty ? { [nextRoleNameProperty]: currentName } : {})
     }
 
     const setPropertyValue = (property: string, value: unknown): void => {
@@ -585,25 +619,21 @@ export const GlobalEntityLibraryTable: React.FC<GlobalEntityLibraryTableProps> =
             ...resizableColumn('type', 110),
             ellipsis: true,
             sorter: (left, right) => left.entityType.localeCompare(right.entityType),
-            filters: SUPPORTED_GLOBAL_ENTITY_TYPES.map(type => ({
-                text: type === 'author'
-                    ? nls.localize('rockit/globalEntities/author', 'Author')
-                    : nls.localize('rockit/globalEntities/pointOfContact', 'Point of Contact'),
+            filters: Object.keys(collection).filter(isSupportedGlobalEntityType).sort().map(type => ({
+                text: entityTypeLabel(type),
                 value: type,
             })),
             onFilter: (value, record) => record.entityType === value,
-            render: (type: string) => <Tag>{type === 'author'
-                ? nls.localize('rockit/globalEntities/author', 'Author')
-                : nls.localize('rockit/globalEntities/pointOfContact', 'Point of Contact')}
-            </Tag>,
+            render: (type: string) => <Tag>{entityTypeLabel(type)}</Tag>,
         },
         {
-            title: nls.localize('rockit/globalEntities/name', 'Name'),
-            key: 'name',
-            ...resizableColumn('name', 120),
+            title: nls.localize('rockit/globalEntities/displayName', 'Display Name'),
+            key: 'displayName',
+            ...resizableColumn('displayName', 120),
             ellipsis: true,
-            sorter: (left, right) => getEntityName(left.entity).localeCompare(getEntityName(right.entity)),
-            render: (_, record) => getEntityName(record.entity),
+            sorter: (left, right) => getEntityDisplayName(left.entity, left.entityType)
+                .localeCompare(getEntityDisplayName(right.entity, right.entityType)),
+            render: (_, record) => getEntityDisplayName(record.entity, record.entityType),
         },
         {
             title: nls.localize('rockit/globalEntities/properties', 'Properties'),
@@ -640,7 +670,7 @@ export const GlobalEntityLibraryTable: React.FC<GlobalEntityLibraryTableProps> =
                 const relationshipLabels = relationships.flatMap(([property, targets]) =>
                     targets.map(targetId => {
                         const target = recordsById.get(targetId)
-                        const label = target ? getEntityName(target.entity) || targetId : targetId
+                        const label = target ? getEntityDisplayName(target.entity) || targetId : targetId
                         return { key: `${property}:${targetId}`, label: `${property}: ${label}` }
                     }),
                 )
@@ -794,7 +824,7 @@ export const GlobalEntityLibraryTable: React.FC<GlobalEntityLibraryTableProps> =
                 style={{
                     '--global-entity-table-width': `${tableWidth}px`,
                     '--global-entity-type-width': `${columnWidths.type}px`,
-                    '--global-entity-name-width': `${columnWidths.name}px`,
+                    '--global-entity-display-name-width': `${columnWidths.displayName}px`,
                     '--global-entity-properties-width': `${columnWidths.properties}px`,
                     '--global-entity-relationships-width': `${columnWidths.relationships}px`,
                     '--global-entity-actions-width': `${columnWidths.actions}px`,
@@ -855,17 +885,26 @@ export const GlobalEntityLibraryTable: React.FC<GlobalEntityLibraryTableProps> =
                                 <Select
                                     className='global-entity-library-type-select'
                                     value={entityType}
-                                    options={[
-                                        {
-                                            value: 'author',
-                                            label: nls.localize('rockit/globalEntities/author', 'Author'),
-                                        },
-                                        {
-                                            value: 'datasetContact',
-                                            label: nls.localize('rockit/globalEntities/pointOfContact', 'Point of Contact'),
-                                        },
-                                    ]}
+                                    showSearch
+                                    options={availableEntityTypes.map(type => ({
+                                        value: type,
+                                        label: entityTypeLabel(type),
+                                    }))}
                                     onChange={changeEntityType}
+                                />
+                            </Form.Item>
+                            <Form.Item
+                                label={nls.localize('rockit/globalEntities/displayName', 'Display Name')}
+                                required
+                                extra={nls.localize(
+                                    'rockit/globalEntities/displayNameHint',
+                                    'Used to distinguish this record in the global library. Defaults to Name when left empty.',
+                                )}
+                            >
+                                <Input
+                                    value={displayName}
+                                    onChange={(event: React.ChangeEvent<HTMLInputElement>) =>
+                                        setDisplayName(event.target.value)}
                                 />
                             </Form.Item>
                             <div className='global-entity-library-property-grid'>

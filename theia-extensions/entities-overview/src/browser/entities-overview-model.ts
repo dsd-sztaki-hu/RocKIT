@@ -13,13 +13,13 @@ import {
     TreeNode,
 } from '@theia/core/lib/browser'
 import { inject, injectable, postConstruct } from '@theia/core/shared/inversify'
+import { Emitter } from '@theia/core/lib/common/event'
 import { nls } from '@theia/core/lib/common/nls'
 import { AppStateService } from 'app-state/lib/browser/state/app-state-service'
 import {
     EntitiesOverviewTreeItemFactory,
     Item,
 } from './entities-overview-tree-item-factory'
-import { EntitiesOverviewTree } from './entities-overview-tree'
 
 export type EntityMatcher = (entity: Record<string, unknown>) => boolean
 
@@ -116,7 +116,6 @@ function createEntitiesData(
     typeFilters: string[],
     validityFilter: ValidityFilter,
     invalidEntityIds: Set<string>,
-    selectedEntityIds: Set<string>,
     advancedEntityMatcher?: EntityMatcher,
 ): Item[] {
     const graph = Array.isArray(crate?.['@graph']) ? crate['@graph'] : []
@@ -191,8 +190,6 @@ function createEntitiesData(
                 valid,
                 // keep main's stable ids
                 treeId: `leaf:${typeEntry.key}:${entityId || displayName}`,
-                // keep branch's selected flag
-                selected: entityId ? selectedEntityIds.has(entityId) : false,
             })
             byType.set(typeEntry.key, group)
         }
@@ -255,13 +252,17 @@ export class EntitiesOverviewModel extends TreeModelImpl {
     private validityFilter: ValidityFilter = 'all'
     private advancedEntityMatcher: EntityMatcher | undefined
 
-    // branch: multi-select tracked independently from tree selection
     private readonly selectedEntityIds = new Set<string>()
     private lastSelectedEntityId: string | undefined
-    private leafNodesByEntityId = new Map<string, ExampleTreeLeaf[]>()
+    private readonly entitySelectionChangedEmitter = new Emitter<void>()
+    readonly onEntitySelectionChanged = this.entitySelectionChangedEmitter.event
 
     getSelectedEntityIds(): string[] {
         return Array.from(this.selectedEntityIds)
+    }
+
+    isEntitySelected(entityId: string | undefined): boolean {
+        return entityId !== undefined && this.selectedEntityIds.has(entityId)
     }
 
     getVisibleEntityIds(): string[] {
@@ -337,10 +338,9 @@ export class EntitiesOverviewModel extends TreeModelImpl {
 
     clearSelection(): void {
         if (this.selectedEntityIds.size === 0) return
-        const ids = Array.from(this.selectedEntityIds)
         this.selectedEntityIds.clear()
         this.lastSelectedEntityId = undefined
-        this.updateLeafSelection(ids)
+        this.entitySelectionChangedEmitter.fire()
     }
 
     selectSingle(entityId: string): void {
@@ -348,11 +348,10 @@ export class EntitiesOverviewModel extends TreeModelImpl {
             this.selectedEntityIds.size !== 1 || !this.selectedEntityIds.has(entityId)
         if (!changed) return
 
-        const previous = Array.from(this.selectedEntityIds)
         this.selectedEntityIds.clear()
         this.selectedEntityIds.add(entityId)
         this.lastSelectedEntityId = entityId
-        this.updateLeafSelection([...previous, entityId])
+        this.entitySelectionChangedEmitter.fire()
     }
 
     toggleSelection(entityId: string): void {
@@ -365,7 +364,7 @@ export class EntitiesOverviewModel extends TreeModelImpl {
             this.selectedEntityIds.add(entityId)
             this.lastSelectedEntityId = entityId
         }
-        this.updateLeafSelection([entityId])
+        this.entitySelectionChangedEmitter.fire()
     }
 
     selectRangeTo(entityId: string): void {
@@ -377,36 +376,25 @@ export class EntitiesOverviewModel extends TreeModelImpl {
 
         const anchorId = this.lastSelectedEntityId
         const anchorIndex = anchorId ? visibleEntityIds.indexOf(anchorId) : -1
+        this.lastSelectedEntityId = entityId
+        const previousSize = this.selectedEntityIds.size
 
-        if (!anchorId || anchorIndex < 0) {
-            if (!this.selectedEntityIds.has(entityId)) {
-                this.selectedEntityIds.add(entityId)
-                this.updateLeafSelection([entityId])
-            }
-            this.lastSelectedEntityId = entityId
-            return
-        }
-
-        const start = Math.min(anchorIndex, clickedIndex)
+        const start = anchorIndex < 0 ? clickedIndex : Math.min(anchorIndex, clickedIndex)
         const end = Math.max(anchorIndex, clickedIndex)
         const rangeIds = visibleEntityIds.slice(start, end + 1)
-        const changed: string[] = []
         for (const id of rangeIds) {
-            if (!this.selectedEntityIds.has(id)) {
-                this.selectedEntityIds.add(id)
-                changed.push(id)
-            }
+            this.selectedEntityIds.add(id)
         }
 
-        this.lastSelectedEntityId = entityId
-        if (changed.length > 0) {
-            this.updateLeafSelection(changed)
+        if (this.selectedEntityIds.size !== previousSize) {
+            this.entitySelectionChangedEmitter.fire()
         }
     }
 
     @postConstruct()
     protected override init(): void {
         super.init()
+        this.toDispose.push(this.entitySelectionChangedEmitter)
 
         this.updateEntitiesFromCrate(this.appStateService.roCrate)
         this.toDispose.push(
@@ -465,16 +453,6 @@ export class EntitiesOverviewModel extends TreeModelImpl {
         return getAvailableTypes(this.currentCrate, this.appStateService.completeProfile)
     }
 
-    protected override handleExpansion(node: Readonly<ExpandableTreeNode>): void {
-        super.handleExpansion(node)
-        if (!ExampleTreeNode.is(node)) {
-            return
-        }
-
-        this.rebuildLeafIndex(this.tree.root)
-        this.updateLeafSelection(Array.from(this.selectedEntityIds))
-    }
-
     async loadMoreVisibleChildren(
         batchSize = EntitiesOverviewModel.RENDERED_CHILDREN_BATCH,
     ): Promise<boolean> {
@@ -489,7 +467,6 @@ export class EntitiesOverviewModel extends TreeModelImpl {
             }
 
             this.appendChildren(node, batchSize)
-            this.rebuildLeafIndex(root)
             await this.refresh(node)
             return true
         }
@@ -526,7 +503,6 @@ export class EntitiesOverviewModel extends TreeModelImpl {
                 .filter((entityId): entityId is string => Boolean(entityId)),
         )
 
-        const selected = new Set(this.selectedEntityIds)
         const groupedItems = createEntitiesData(
             this.currentCrate,
             this.appStateService.completeProfile,
@@ -534,17 +510,12 @@ export class EntitiesOverviewModel extends TreeModelImpl {
             this.entityTypeFilters,
             this.validityFilter,
             invalidEntityIds,
-            selected,
             this.advancedEntityMatcher,
         )
         groupedItems
             .map((item) => this.buildTreeNode(item, root, existingNodes, shouldExpand))
             .forEach((node) => CompositeTreeNode.addChild(root, node))
         this.tree.root = root
-        this.rebuildLeafIndex(root)
-
-        // keep leaf "selected" flags in sync after rebuild
-        this.updateLeafSelection(Array.from(this.selectedEntityIds))
     }
 
     // main: stable tree nodes
@@ -612,54 +583,10 @@ export class EntitiesOverviewModel extends TreeModelImpl {
         const children = node.children as TreeNode[]
         const added = sourceChildren.slice(start, end).map((item) => {
             const child = this.itemFactory.toTreeNode(item)
-            if (ExampleTreeLeaf.is(child) && child.data.entityId) {
-                child.data.selected = this.selectedEntityIds.has(child.data.entityId)
-            }
             this.setParent(child, node)
             return child
         })
         children.push(...added)
         return added
-    }
-
-    // branch: update leaf node selection (requires EntitiesOverviewTree.notifyUpdated)
-    private updateLeafSelection(entityIds: string[]): void {
-        if (entityIds.length === 0) return
-        const tree = this.tree as EntitiesOverviewTree
-        const updated: TreeNode[] = []
-        for (const entityId of entityIds) {
-            const nodes = this.leafNodesByEntityId.get(entityId) ?? []
-            if (nodes.length === 0) {
-                continue
-            }
-            for (const node of nodes) {
-                node.data.selected = this.selectedEntityIds.has(entityId)
-                updated.push(node)
-            }
-        }
-        if (updated.length > 0) {
-            tree.notifyUpdated(updated)
-        }
-    }
-
-    private rebuildLeafIndex(root: TreeNode | undefined): void {
-        const next = new Map<string, ExampleTreeLeaf[]>()
-        if (!root) {
-            this.leafNodesByEntityId = next
-            return
-        }
-        for (const node of new DepthFirstTreeIterator(root)) {
-            if (!ExampleTreeLeaf.is(node)) {
-                continue
-            }
-            const entityId = node.data.entityId
-            if (!entityId) {
-                continue
-            }
-            const bucket = next.get(entityId) ?? []
-            bucket.push(node)
-            next.set(entityId, bucket)
-        }
-        this.leafNodesByEntityId = next
     }
 }

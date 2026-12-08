@@ -5,6 +5,7 @@
 // ******************************************************************************************
 
 import { cp, mkdir, mkdtemp, rm, stat, writeFile } from 'node:fs/promises'
+import { cp, mkdir, mkdtemp, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import * as path from 'node:path'
 import { test as base, expect } from '@playwright/test'
@@ -20,6 +21,7 @@ export interface TestWorkspace {
 interface WorkspaceOptions {
   workspaceFixtureFiles: Record<string, string>
   workspaceFixtureName: string
+  globalEntityImport: 'ask' | 'disabled'
 }
 
 interface WorkspaceFixtures {
@@ -42,6 +44,7 @@ const fixturePathFor = (fixtureName: string): string => {
 export const test = base.extend<WorkspaceOptions & WorkspaceFixtures>({
   workspaceFixtureFiles: [{}, { option: true }],
   workspaceFixtureName: ['basic-ro-crate', { option: true }],
+  globalEntityImport: ['disabled', { option: true }],
 
   testWorkspace: async ({ workspaceFixtureFiles, workspaceFixtureName }, use) => {
     const sourcePath = fixturePathFor(workspaceFixtureName)

@@ -222,13 +222,16 @@ async function activate(context) {
     },
     importInput: {
       kind: 'url',
-      title: 'Import Zenodo Record',
-      description:
-        'Enter a Zenodo upload URL in the format https://zenodo.org/uploads/{id}.',
+      title: { key: 'rockit/dataRepository/importZenodoRecord', defaultValue: 'Import Zenodo Record' },
+      description: {
+        key: 'rockit/dataRepository/importZenodoRecordDescription',
+        defaultValue: 'Enter a Zenodo upload URL in the format https://zenodo.org/uploads/{id}.',
+      },
       placeholder: 'https://zenodo.org/uploads/1234567',
-      fieldLabel: 'Zenodo Upload URL',
+      fieldLabel: { key: 'rockit/dataRepository/zenodoUploadUrl', defaultValue: 'Zenodo Upload URL' },
     },
     connection: {
+      authentication: 'apiKey',
       requiresApiKey: true,
     },
   })

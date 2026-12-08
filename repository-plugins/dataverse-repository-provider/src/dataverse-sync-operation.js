@@ -43,7 +43,7 @@ class DataverseSyncOperation extends DataverseUpdateOperation {
         throw new Error('Dataverse sync contains an invalid remote-file entry.')
       }
       progress.report({
-        message: `Downloading ${localPath}...`,
+        messageKey: 'downloadingItem', message: 'Downloading {0}...', messageArgs: [localPath],
         completedSteps,
         totalSteps: files.length,
       })

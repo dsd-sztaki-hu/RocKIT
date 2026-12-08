@@ -17,14 +17,17 @@ import { DataRepositoryConfig, DataRepositoryTableProps } from '../types';
 import { nls } from '@theia/core/lib/common/nls';
 
 import '../styles/data-repository-table.css';
+import { RepositoryAuthenticationIndicator } from './repository-authentication-indicator';
+import type { RepositoryProviderService } from '../repository-provider-service';
 
-export const DataRepositoryTable: React.FC<DataRepositoryTableProps> = React.memo(({ 
+export const DataRepositoryTable: React.FC<DataRepositoryTableProps & { providerService?: RepositoryProviderService }> = React.memo(({
     repositories, 
     isLoading,
     selectedKeys = [],
     onSelectionChange,
     onDelete,
-    onEdit
+    onEdit,
+    providerService
 }) => {
     const tableWrapperRef = React.useRef<HTMLDivElement>(null);
     const searchInput = React.useRef<InputRef>(null);
@@ -85,6 +88,9 @@ export const DataRepositoryTable: React.FC<DataRepositoryTableProps> = React.mem
         {
             title: nls.localize('rockit/dataRepository/repositoryName', 'Repository Name'),
             dataIndex: 'title',
+            render: (title: string, repo: DataRepositoryConfig) => <span>{title}
+                <RepositoryAuthenticationIndicator repository={repo} providerService={providerService} />
+            </span>,
             key: 'title',
             sorter: (a, b) => a.title.localeCompare(b.title),
             ...getColumnSearchProps('title'),

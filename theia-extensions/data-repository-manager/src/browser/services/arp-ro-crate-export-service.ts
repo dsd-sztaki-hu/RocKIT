@@ -28,6 +28,7 @@ import type { NativeDataverseDatasetMetadata } from './native-dataverse-export-s
 import {
   appendExportLogEvent,
   ExportLogEntry,
+  matchesExportRepository,
   normalizeExportLogEntries,
   serializeExportLogEntries,
 } from './export-log'
@@ -350,7 +351,7 @@ export class ArpRoCrateExportService {
       const baseUrl = this.normalizeBaseUrl(repository.baseUrl)
       const latestByMappingFile = new Map<string, DataRepositoryExportTarget>()
       for (const entry of entries) {
-        if (this.normalizeBaseUrl(entry.repository) !== baseUrl) {
+        if (!matchesExportRepository(entry, repository)) {
           continue
         }
         const pid = this.extractPidFromTarget(entry.target)
@@ -361,6 +362,7 @@ export class ArpRoCrateExportService {
           pid,
           target: this.buildDataverseDatasetUrl(baseUrl, pid) ?? entry.target,
           repository: entry.repository,
+          repositoryId: entry.repositoryId,
           mappingFile: entry.mappingFile,
           crosswalkFile: entry.crosswalkFile,
           lastSuccessfulActionAt: entry.lastSuccessfulActionAt,
@@ -545,6 +547,7 @@ export class ArpRoCrateExportService {
       await this.saveEntityIdMapping(rootUri, mappingFileName, metadataIdMapping)
       const restoredCrate = this.buildRestoredCreatedCrate(remote.uploadCrate, remote.uploadIdMapping, remote.pid)
       await this.appendExportLog(rootUri, {
+        repositoryId: repository.id,
         target, repository: baseUrl, mappingFile: mappingFileName,
         crosswalkFile: crosswalkId,
         syncType: 'create', status: 'success', lastSuccessfulActionAt: new Date().toISOString(),
@@ -591,6 +594,7 @@ export class ArpRoCrateExportService {
           active.plan.crate, active.uploadIdMapping, active.originalToUploadIds),
       )
       await this.appendExportLog(active.rootUri, {
+        repositoryId: active.repository.id,
         target: active.target, repository: baseUrl, mappingFile: active.mappingFileName,
         crosswalkFile: active.crosswalkId,
         syncType: 'create', status: 'cancelled',
@@ -774,6 +778,7 @@ export class ArpRoCrateExportService {
     this.activeProviderUpdates.set(operationId, active)
     await this.saveEntityIdMapping(rootUri, plan.mappingFileName, active.metadataIdMapping)
     await this.appendExportLog(rootUri, {
+      repositoryId: repository.id,
       target: plan.target,
       repository: this.normalizeBaseUrl(repository.baseUrl),
       mappingFile: plan.mappingFileName,
@@ -803,6 +808,7 @@ export class ArpRoCrateExportService {
         plan.crate, completeUploadMapping, new Map(Object.entries(plan.originalToUploadIds)))
       await this.saveEntityIdMapping(rootUri, plan.mappingFileName, completeMetadataMapping)
       await this.appendExportLog(rootUri, {
+        repositoryId: repository.id,
         target: plan.target,
         repository: this.normalizeBaseUrl(repository.baseUrl),
         mappingFile: plan.mappingFileName,
@@ -996,6 +1002,7 @@ export class ArpRoCrateExportService {
     })
     await this.appendExportLog(rootUri, {
       ...plan.exportLogEntry,
+      repositoryId: repository.id,
       target: plan.target,
       repository: this.normalizeBaseUrl(repository.baseUrl),
       crosswalkFile: plan.exportLogEntry.crosswalkFile,
@@ -1032,12 +1039,12 @@ export class ArpRoCrateExportService {
       )
       const completeMetadataMapping = extendMappingWithMetadataEntities(
         synchronizedCrate, plan.remoteCrate, plan.metadataMapping)
-      await this.fileService.writeFile(
-        rootUri.resolve('ro-crate-metadata.json'),
-        BinaryBuffer.fromString(`${JSON.stringify(synchronizedCrate, null, 2)}\n`),
-      )
+      this.appStateService.roCrate = synchronizedCrate
+      this.appStateService.dirty = true
+      await this.roCratePersistenceService.write(rootUri, synchronizedCrate)
       await this.saveEntityIdMapping(rootUri, plan.mappingFileName, completeMetadataMapping)
       await this.appendExportLog(rootUri, {
+        repositoryId: repository.id,
         target: plan.target,
         repository: this.normalizeBaseUrl(repository.baseUrl),
         mappingFile: plan.mappingFileName,
@@ -1295,10 +1302,9 @@ export class ArpRoCrateExportService {
     const entries = await this.readExportLogEntries(
       rockitUri.resolve(EXPORT_LOG_FILE_NAME),
     )
-    const baseUrl = this.normalizeBaseUrl(repository.baseUrl)
     const matchingEntries = [...entries]
       .reverse()
-      .filter((entry) => this.normalizeBaseUrl(entry.repository) === baseUrl)
+      .filter((entry) => matchesExportRepository(entry, repository))
     const selectedEntry = selectedTarget
       ? matchingEntries.find(
           (candidate) =>
@@ -1311,6 +1317,7 @@ export class ArpRoCrateExportService {
         ? {
             target: selectedTarget.target,
             repository: selectedTarget.repository,
+            repositoryId: selectedTarget.repositoryId,
             mappingFile: selectedTarget.mappingFile,
             crosswalkFile: selectedTarget.crosswalkFile,
             syncType: selectedTarget.syncType,

@@ -33,6 +33,7 @@
   ],
   "dependencies": {
     "mime-types": "^3.0.2",
+    "rocrate-context-core": "0.1.0",
     "rockit-common": "1.0.0",
     "rfc6902": "^5.2.0"
   },

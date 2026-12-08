@@ -19,7 +19,7 @@ import {
     WidgetManager,
 } from '@theia/core/lib/browser'
 import { ThemeService } from '@theia/core/lib/browser/theming'
-import { FOCUS_CLASS, SELECTED_CLASS } from '@theia/core/lib/browser/widgets'
+import { FOCUS_CLASS } from '@theia/core/lib/browser/widgets'
 import { Disposable } from '@theia/core/lib/common'
 import { nls } from '@theia/core/lib/common/nls'
 import { inject, injectable } from '@theia/core/shared/inversify'
@@ -107,6 +107,7 @@ export class EntitiesOverviewWidget extends TreeWidget {
     ) {
         super(props, model, contextMenuRenderer)
         this.shouldScrollToRow = false
+        this.toDispose.push(this.model.onEntitySelectionChanged(() => this.update()))
 
         this.id = EntitiesOverviewWidget.ID
         this.title.label = EntitiesOverviewWidget.LABEL
@@ -760,25 +761,14 @@ export class EntitiesOverviewWidget extends TreeWidget {
             .concat('theia-example-tree-node')
 
         if (ExampleTreeNode.is(node)) {
-            return classNames.filter(
-                (className) => className !== SELECTED_CLASS && className !== FOCUS_CLASS,
-            )
-        }
-
-        if (ExampleTreeLeaf.is(node) && node.data.selected) {
-            classNames.push('entities-overview-leaf-selected')
-            classNames.push(SELECTED_CLASS)
+            return classNames.filter((className) => className !== FOCUS_CLASS)
         }
 
         return classNames
     }
 
-    protected override rowIsSelected(node: TreeNode, props: NodeProps): boolean {
-        if (ExampleTreeNode.is(node)) {
-            return false
-        }
-
-        return super.rowIsSelected(node, props)
+    protected override rowIsSelected(node: TreeNode): boolean {
+        return ExampleTreeLeaf.is(node) && this.model.isEntitySelected(node.data.entityId)
     }
 
     protected override handleContextMenuEvent(
@@ -787,11 +777,8 @@ export class EntitiesOverviewWidget extends TreeWidget {
     ): void {
         if (node && ExampleTreeLeaf.is(node)) {
             const entityId = node.data.entityId
-            if (entityId) {
-                const selectedIds = new Set(this.model.getSelectedEntityIds())
-                if (!selectedIds.has(entityId)) {
-                    this.model.selectSingle(entityId)
-                }
+            if (entityId && !this.model.isEntitySelected(entityId)) {
+                this.model.selectSingle(entityId)
             }
 
             this.renderNodeContextMenu(node, event)

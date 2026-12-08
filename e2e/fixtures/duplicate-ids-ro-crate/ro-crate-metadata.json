@@ -1,0 +1,36 @@
+{
+  "@context": "https://w3id.org/ro/crate/1.1/context",
+  "@graph": [
+    {
+      "@id": "ro-crate-metadata.json",
+      "@type": "CreativeWork",
+      "name": "RO-Crate Metadata",
+      "about": { "@id": "./" },
+      "conformsTo": { "@id": "https://w3id.org/ro/crate/1.1" }
+    },
+    {
+      "@id": "./",
+      "@type": "Dataset",
+      "name": "./",
+      "creator": { "@id": "#person" }
+    },
+    {
+      "@id": "#person",
+      "@type": "Person",
+      "name": "Entity A",
+      "description": "Original person properties"
+    },
+    {
+      "@id": "#person",
+      "@type": "Organization",
+      "name": "Entity B",
+      "description": "Different organization properties"
+    },
+    {
+      "@id": "#person",
+      "@type": "Person",
+      "name": "Entity C",
+      "description": "Third conflicting entry"
+    }
+  ]
+}

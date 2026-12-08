@@ -39,3 +39,11 @@
   border-color: var(--theia-input-border, var(--theia-panel-border));
   color: var(--theia-input-foreground);
 }
+
+.arp-import-dialog__input.ant-input::placeholder {
+  color: var(
+    --theia-input-placeholderForeground,
+    var(--theia-descriptionForeground, #b3b3b3)
+  );
+  opacity: 1;
+}

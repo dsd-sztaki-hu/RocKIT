@@ -38,6 +38,9 @@ export class RoCratePersistenceService {
     rootUri: URI,
     crate: Record<string, unknown>,
   ): Promise<RoCratePersistenceResult> {
+    if (this.appStateService.roCrateStructuralErrors.length > 0) {
+      throw new Error('Repair RO-Crate structural errors before saving.')
+    }
     if (this.activeWrite) {
       return this.activeWrite
     }

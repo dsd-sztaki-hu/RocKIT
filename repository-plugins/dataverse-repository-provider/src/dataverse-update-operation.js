@@ -29,7 +29,7 @@ class DataverseUpdateOperation extends DataverseCreateOperation {
   }
 
   async inspect(client, persistentId, progress) {
-    progress.report({ message: `Loading Dataverse draft ${persistentId}...` })
+    progress.report({ messageKey: 'loadingDataverseDraft', message: 'Loading Dataverse draft {0}...', messageArgs: [persistentId] })
     const version = await client.getDatasetVersion(persistentId)
     this.requireSuccess(version, 'Dataverse draft lookup')
     const datasetVersionData = this.object(version.payload?.data)
@@ -133,7 +133,7 @@ class DataverseUpdateOperation extends DataverseCreateOperation {
       if (!remoteFileId)
         throw new Error('Dataverse update contains an invalid removed file.')
       progress.report({
-        message: `Removing remote file ${remoteFileId}...`,
+        messageKey: 'removingRemoteFile', message: 'Removing remote file {0}...', messageArgs: [remoteFileId],
         completedSteps,
         totalSteps,
       })
@@ -145,7 +145,7 @@ class DataverseUpdateOperation extends DataverseCreateOperation {
     }
 
     progress.report({
-      message: 'Synchronizing ro-crate-metadata.json...',
+      messageKey: 'synchronizingMetadataFile', message: 'Synchronizing ro-crate-metadata.json...',
       completedSteps,
       totalSteps,
     })
@@ -175,7 +175,7 @@ class DataverseUpdateOperation extends DataverseCreateOperation {
 
     if (this.object(plan.nativeMetadataPayload)) {
       progress.report({
-        message: 'Updating Dataverse dataset metadata...',
+        messageKey: 'updatingDataverseMetadata', message: 'Updating Dataverse dataset metadata...',
         completedSteps,
         totalSteps,
       })
@@ -188,7 +188,7 @@ class DataverseUpdateOperation extends DataverseCreateOperation {
     }
     if (nativeLicensePayload) {
       progress.report({
-        message: 'Updating Dataverse dataset license...',
+        messageKey: 'updatingDataverseLicense', message: 'Updating Dataverse dataset license...',
         completedSteps,
         totalSteps,
       })
@@ -229,7 +229,9 @@ class DataverseUpdateOperation extends DataverseCreateOperation {
       return undefined
     }
     progress.report({
-      message: `${replacement ? 'Replacing' : 'Uploading'} ${entryPath}...`,
+      messageKey: replacement ? 'replacingItem' : 'uploadingItem',
+      message: replacement ? 'Replacing {0}...' : 'Uploading {0}...',
+      messageArgs: [entryPath],
       completedSteps,
       totalSteps,
     })

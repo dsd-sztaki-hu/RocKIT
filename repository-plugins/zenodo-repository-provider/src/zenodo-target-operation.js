@@ -25,7 +25,8 @@ class ZenodoTargetOperation extends ZenodoCreateOperation {
     const latestByMappingFile = new Map()
     for (const entry of entries) {
       if (
-        this.normalizeBaseUrl(entry.repository) !== baseUrl ||
+        (entry.repositoryId ? entry.repositoryId !== repository.id :
+          this.normalizeBaseUrl(entry.repository) !== baseUrl) ||
         !this.text(entry.mappingFile)
       ) {
         continue
@@ -36,6 +37,7 @@ class ZenodoTargetOperation extends ZenodoCreateOperation {
         pid: depositionId,
         target: entry.target,
         repository: entry.repository,
+        repositoryId: entry.repositoryId,
         mappingFile: entry.mappingFile,
         crosswalkFile: entry.crosswalkFile,
         lastSuccessfulActionAt: entry.lastSuccessfulActionAt,

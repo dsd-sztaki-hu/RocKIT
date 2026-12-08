@@ -76,6 +76,12 @@ describe('Dataverse plugin sync orchestration', () => {
       updatedFields: ['keyword', 'author'],
     }))
     const writeFile = jest.fn(async (..._args: unknown[]) => undefined)
+    const appState = { roCrate: localCrate, dirty: false }
+    const persistCrate = jest.fn(async (_root: URI, crate: Record<string, unknown>) => {
+      expect(appState.roCrate).toBe(crate)
+      expect(appState.dirty).toBe(true)
+      appState.dirty = false
+    })
     const saveEntityIdMapping = jest.fn(async () => undefined)
     const appendExportLog = jest.fn(
       async (_root: URI, _entry: Record<string, unknown>) => undefined,
@@ -85,8 +91,8 @@ describe('Dataverse plugin sync orchestration', () => {
       { writeFile } as never,
       { applyMetadataBlocksToRoCrate } as never,
       { readFileHashes: async () => ({}) } as never,
-      {} as never,
-      {} as never,
+      appState as never,
+      { write: persistCrate } as never,
       { read: async () => selectedCrosswalk } as never,
     )
     Object.assign(service, {
@@ -151,11 +157,13 @@ describe('Dataverse plugin sync orchestration', () => {
       inspection.datasetVersionData,
       selectedCrosswalk,
     )
-    expect(writeFile).toHaveBeenCalled()
-    const writtenContent = writeFile.mock.calls[0]?.[1] as { toString(): string }
-    const synchronizedCrate = JSON.parse(writtenContent.toString())
+    expect(writeFile).not.toHaveBeenCalled()
+    expect(persistCrate).toHaveBeenCalledWith(root, appState.roCrate)
+    expect(appState.dirty).toBe(false)
+    const synchronizedCrate = appState.roCrate
     const synchronizedRoot = synchronizedCrate['@graph']
       .find((entity: Record<string, unknown>) => entity['@id'] === './')
+    if (!synchronizedRoot) throw new Error('Synchronized root dataset is missing')
     expect(synchronizedRoot.keyword).toEqual([
       { '@id': '#keyword-remote' },
       { '@id': '#keyword-local' },

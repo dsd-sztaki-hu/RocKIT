@@ -13,11 +13,21 @@ import type { GlobalEntityCollection, GlobalEntityRecord } from './global-entity
 
 const GLOBAL_ENTITIES_FILE_NAME = 'global-entities.json'
 
-export const SUPPORTED_GLOBAL_ENTITY_TYPES = ['author', 'datasetContact'] as const
-export type SupportedGlobalEntityType = typeof SUPPORTED_GLOBAL_ENTITY_TYPES[number]
+export const EXCLUDED_GLOBAL_ENTITY_TYPES = ['File', 'Dataset', 'Description', 'dsDescription'] as const
+export type SupportedGlobalEntityType = string
 
-export const isSupportedGlobalEntityType = (type: string): type is SupportedGlobalEntityType =>
-    SUPPORTED_GLOBAL_ENTITY_TYPES.includes(type as SupportedGlobalEntityType)
+const entityTypeTail = (type: string): string =>
+    type.trim().split(/[\/#]/).pop()?.toLocaleLowerCase() ?? ''
+
+const EXCLUDED_GLOBAL_ENTITY_TYPE_TAILS = new Set(
+    EXCLUDED_GLOBAL_ENTITY_TYPES.map(entityTypeTail),
+)
+
+/** Every entity type is reusable except files, datasets, and description records. */
+export const isSupportedGlobalEntityType = (type: string): type is SupportedGlobalEntityType => {
+    const tail = entityTypeTail(type)
+    return !!tail && !EXCLUDED_GLOBAL_ENTITY_TYPE_TAILS.has(tail)
+}
 
 const compareText = (left: string, right: string): number =>
     left.localeCompare(right, undefined, { sensitivity: 'base' })
@@ -40,6 +50,27 @@ export const getEntityName = (entity: Record<string, unknown>): string => {
     return raw === undefined || raw === null ? '' : String(raw)
 }
 
+export const getEntityRoleName = (
+    entity: Record<string, unknown>,
+    type = getPrimaryEntityType(entity),
+): string => {
+    const property = type === 'author'
+        ? 'authorName'
+        : type === 'datasetContact'
+            ? 'datasetContactName'
+            : undefined
+    if (!property) return getEntityName(entity)
+    const raw = entity[property]
+    if (Array.isArray(raw)) return raw.map(value => String(value)).join(', ')
+    return raw === undefined || raw === null ? '' : String(raw)
+}
+
+/** Display labels are independent from the role-specific metadata name. */
+export const getEntityDisplayName = (
+    entity: Record<string, unknown>,
+    type = getPrimaryEntityType(entity),
+): string => getEntityName(entity).trim() || getEntityRoleName(entity, type).trim()
+
 export const sanitizeGlobalEntity = (
     entity: Record<string, unknown>,
 ): Record<string, unknown> => {
@@ -53,13 +84,24 @@ export const sanitizeGlobalEntity = (
     return safeEntity
 }
 
+export const withDefaultDisplayName = (
+    entity: Record<string, unknown>,
+    type = getPrimaryEntityType(entity),
+): Record<string, unknown> => {
+    const sanitized = sanitizeGlobalEntity(entity)
+    const displayName = getEntityDisplayName(sanitized, type)
+    return displayName && !getEntityName(sanitized).trim()
+        ? { ...sanitized, name: displayName }
+        : sanitized
+}
+
 export const sortGlobalEntityCollection = (
     collection: GlobalEntityCollection,
 ): GlobalEntityCollection => {
     const sorted: GlobalEntityCollection = {}
     for (const type of Object.keys(collection).filter(isSupportedGlobalEntityType).sort(compareText)) {
         sorted[type] = [...collection[type]].sort((left, right) =>
-            compareText(getEntityName(left.entity), getEntityName(right.entity)) ||
+            compareText(getEntityDisplayName(left.entity), getEntityDisplayName(right.entity)) ||
             compareText(left.recordId, right.recordId),
         )
     }
@@ -99,15 +141,18 @@ export class GlobalEntityLibraryStore {
     }
 
     protected async getFileUri(): Promise<URI> {
+        return (await this.getStorageRoot()).resolve(GLOBAL_ENTITIES_FILE_NAME)
+    }
+
+    async getStorageRoot(): Promise<URI> {
         const rootPath = await this.envVariablesServer.getValue('ROCKIT_ROOT_PATH')
         if (!rootPath?.value) {
             throw new Error('ROCKIT_ROOT_PATH is not configured.')
         }
         const normalizedRoot = rootPath.value.replace(/\\/g, '/')
-        const rootUri = normalizedRoot.match(/^[a-zA-Z]:/)
+        return normalizedRoot.match(/^[a-zA-Z]:/)
             ? new URI(`file:///${normalizedRoot}`)
             : new URI(`file://${normalizedRoot}`)
-        return rootUri.resolve(GLOBAL_ENTITIES_FILE_NAME)
     }
 
     protected normalizeCollection(value: unknown): GlobalEntityCollection {
@@ -123,7 +168,7 @@ export class GlobalEntityLibraryStore {
             const records = rawRecords.filter(this.isRecord).map(record => ({
                 recordId: record.recordId,
                 entity: {
-                    ...sanitizeGlobalEntity(record.entity),
+                    ...withDefaultDisplayName(record.entity, type),
                     '@type': [type],
                 },
                 relationships: this.normalizeRelationships(record.relationships),

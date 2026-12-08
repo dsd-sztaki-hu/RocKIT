@@ -80,6 +80,7 @@ function testEnvironment() {
   })
   const input = {
     repository: {
+      id: 'account-a',
       baseUrl: 'https://repo.researchdata.hu',
       apiKey: 'secret',
       providerId: 'arp',
@@ -127,6 +128,24 @@ describe('ARP link operation', () => {
     assert.equal(result.mappedEntityCount, 3)
     assert.deepEqual(result.unmappedEntityIds, [])
     assert.equal(env.calls.length, 1)
+  })
+
+  it('keeps independent links and mappings for accounts sharing a repository URL', async () => {
+    const env = testEnvironment()
+    await env.operation.execute({ ...env.input, mode: 'link' })
+    env.operation.randomId = () => 'account-b-mapping'
+    await env.operation.execute({
+      ...env.input, mode: 'link',
+      repository: { ...env.input.repository, id: 'account-b', apiKey: 'other-secret' },
+    })
+    const log = JSON.parse(decoder.decode(env.written.get('workspace/.rockit/export-log.json')))
+    assert.deepEqual(log.map(entry => entry.repositoryId), ['account-a', 'account-b'])
+    assert.deepEqual(log.map(entry => entry.mappingFile), ['arp-link-mapping.json', 'account-b-mapping.json'])
+    env.operation.randomId = () => { throw new Error('Existing account link should reuse its mapping') }
+    await env.operation.execute({ ...env.input, mode: 'link' })
+    const updated = JSON.parse(decoder.decode(env.written.get('workspace/.rockit/export-log.json')))
+    assert.equal(updated.length, 2)
+    assert.equal(updated.find(entry => entry.repositoryId === 'account-b').mappingFile, 'account-b-mapping.json')
   })
 
   it('rejects an unsuccessful remote RO-Crate response', async () => {
