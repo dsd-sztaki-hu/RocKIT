@@ -5,7 +5,7 @@
 // ******************************************************************************************
 
 const { InvenioUploadPackage, METADATA_FILE } = require('./invenio-upload-package')
-const { prepareInvenioMetadata } = require('./invenio-metadata')
+const { prepareInvenioMetadata, prepareInvenioAccess } = require('./invenio-metadata')
 const { normalizeBaseUrl } = require('./invenio-client')
 
 class InvenioCreateOperation {
@@ -25,12 +25,13 @@ class InvenioCreateOperation {
     if (!rootUri) throw new Error('Open an RO-Crate workspace before exporting to InvenioRDM.')
     progress.report({ message: 'Reading RO-Crate metadata and files...' })
     const crate = await this.readCrate(rootUri)
-    const metadata = prepareInvenioMetadata(crate)
+    const metadata = prepareInvenioMetadata(input?.repositoryMetadata, input)
+    const access = prepareInvenioAccess(input?.repositoryMetadata, input)
     const upload = await this.uploadPackage.prepare(rootUri, crate)
     const client = this.clientFactory(repository)
 
     progress.report({ message: 'Creating InvenioRDM draft record...' })
-    const draft = await client.createDraft(metadata)
+    const draft = await client.createDraft(metadata, access)
     const recordId = typeof draft?.id === 'string' || typeof draft?.id === 'number'
       ? String(draft.id) : undefined
     if (!recordId) throw new Error('InvenioRDM created a draft without returning its record ID.')
@@ -53,7 +54,10 @@ class InvenioCreateOperation {
       ? draft.links.self_html
       : `${baseUrl}/uploads/${encodeURIComponent(recordId)}`
     const mappingFile = `invenio-${recordId.replace(/[^a-zA-Z0-9._-]/g, '_')}-mapping.json`
-    await this.persistExportState({ rootUri, repository, crate, recordId, landingPage, mappingFile, mapping })
+    await this.persistExportState({
+      rootUri, repository, crate, recordId, landingPage, mappingFile, mapping,
+      crosswalkId: input?.crosswalkId,
+    })
     progress.report({ message: 'InvenioRDM draft export complete.' })
     return {
       providerId: 'invenio', remoteId: recordId, state: 'draft',
@@ -77,7 +81,7 @@ class InvenioCreateOperation {
     }
   }
 
-  async persistExportState({ rootUri, repository, crate, recordId, landingPage, mappingFile, mapping }) {
+  async persistExportState({ rootUri, repository, crate, recordId, landingPage, mappingFile, mapping, crosswalkId }) {
     const rockitUri = this.vscode.Uri.joinPath(rootUri, '.rockit')
     await this.vscode.workspace.fs.createDirectory(rockitUri)
     await this.writeJson(this.vscode.Uri.joinPath(rockitUri, mappingFile), mapping)
@@ -94,6 +98,7 @@ class InvenioCreateOperation {
       repository: normalizeBaseUrl(repository.baseUrl),
       repositoryId: repository.id,
       mappingFile,
+      crosswalkFile: crosswalkId,
       syncType: 'create',
       remoteState: 'draft',
       status: 'success',

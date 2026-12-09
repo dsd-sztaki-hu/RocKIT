@@ -59,7 +59,7 @@ describe('InvenioRDM connection', () => {
     expect(fetchImpl).toHaveBeenCalledTimes(1)
   })
 
-  it('registers connection and draft export operations', async () => {
+  it('registers connection, draft export, and delete operations', async () => {
     const commands = new Map()
     const vscode = {
       commands: {
@@ -77,12 +77,34 @@ describe('InvenioRDM connection', () => {
       'rockit.repositories.registerProvider',
       expect.objectContaining({
         id: 'invenio', displayName: 'InvenioRDM',
-        operations: { detect: 'rockit.invenio.detect', validate: 'rockit.invenio.validate', create: 'rockit.invenio.create' },
+        operations: {
+          detect: 'rockit.invenio.detect', validate: 'rockit.invenio.validate',
+          create: 'rockit.invenio.create', delete: 'rockit.invenio.delete',
+          listTargets: 'rockit.invenio.listTargets', createOptions: 'rockit.invenio.createOptions',
+        },
         connection: { authentication: 'apiKey', requiresApiKey: true },
       }),
     )
     expect(commands.has('rockit.invenio.validate')).toBe(true)
     expect(commands.has('rockit.invenio.create')).toBe(true)
+    expect(commands.has('rockit.invenio.delete')).toBe(true)
+    const listResourceTypes = jest.spyOn(InvenioClient.prototype, 'listResourceTypes').mockResolvedValue([
+      { id: 'dataset', title: { en: 'Dataset' } },
+    ])
+    const options = await commands.get('rockit.invenio.createOptions')({ repository: {
+      baseUrl: 'https://repo.example.org', apiKey: 'secret',
+    } })
+    expect(options.fields.map(field => field.id)).toEqual([
+      'title', 'publicationDate', 'resourceTypeId', 'creatorsText', 'description',
+      'licenseId', 'accessRight', 'embargoUntil',
+    ])
+    expect(options.fields.every(field => field.defaultValue === undefined)).toBe(true)
+    expect(options.fields.find(field => field.id === 'resourceTypeId')).toEqual(expect.objectContaining({
+      label: 'Resource type', type: 'select', required: true, searchable: true,
+      options: [{ value: 'dataset', label: 'Dataset (dataset)' }],
+    }))
+    expect(listResourceTypes).toHaveBeenCalledTimes(1)
+    listResourceTypes.mockRestore()
     jest.dontMock('vscode')
   })
 })

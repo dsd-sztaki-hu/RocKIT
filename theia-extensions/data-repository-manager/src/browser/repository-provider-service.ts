@@ -22,6 +22,7 @@ import {
 } from './repository-provider-registry'
 import { DataRepositoryConfig } from './types'
 import { RepositoryCrosswalkService } from './services/repository-crosswalk-service'
+import { buildZenodoMetadataFromCrosswalk } from 'crosswalk-manager/lib/browser/zenodo-crosswalk-engine'
 import { mergeRoCratesForSync } from './services/ro-crate-sync-merge'
 import { RepositorySyncMode } from './types'
 import { RepositoryOperationProgressService } from './repository-operation-progress'
@@ -164,6 +165,12 @@ export class RepositoryProviderService {
         ...(crosswalkId ? { crosswalkId } : {}),
         repositoryMetadata: prepared.metadata,
       }
+    }
+    if (repository.providerId === 'invenio' && operation === 'create' && crosswalkId) {
+      const crate = await this.readCrate(this.workspaceMetadataUri())
+      const crosswalk = await this.crosswalkRegistryService.read(crosswalkId)
+      const repositoryMetadata = buildZenodoMetadataFromCrosswalk(crate, crosswalk).metadata
+      operationInput = { ...(operationInput as JsonObject), repositoryMetadata }
     }
     if (repository.providerId === 'rohub' && operation === 'create') {
       const crate = await this.readCrate(this.workspaceMetadataUri())

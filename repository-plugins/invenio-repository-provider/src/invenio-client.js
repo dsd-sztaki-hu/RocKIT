@@ -48,11 +48,27 @@ class InvenioClient {
     }
   }
 
-  createDraft(metadata) {
+  createDraft(metadata, access) {
     return this.request('/api/records', 'POST', {
-      body: JSON.stringify({ metadata, files: { enabled: true } }),
+      body: JSON.stringify({ metadata, files: { enabled: true }, ...(access ? { access } : {}) }),
       contentType: 'application/json',
     })
+  }
+
+  async listResourceTypes() {
+    const resourceTypes = []
+    let page = 1
+    while (true) {
+      const payload = await this.request(`/api/vocabularies/resourcetypes?size=100&page=${page}`, 'GET')
+      if (!payload || !Array.isArray(payload.hits?.hits)) {
+        throw new Error('The InvenioRDM repository did not return a resource type vocabulary.')
+      }
+      resourceTypes.push(...payload.hits.hits)
+      if (!payload.links?.next || (Number.isFinite(payload.hits.total) && resourceTypes.length >= payload.hits.total)) {
+        return resourceTypes
+      }
+      page += 1
+    }
   }
 
   startFileUpload(recordId, filename) {
@@ -73,7 +89,22 @@ class InvenioClient {
     return this.request(`/api/records/${encodeURIComponent(recordId)}/draft/files/${encodeURIComponent(filename)}/commit`, 'POST')
   }
 
-  async request(path, method, { body, contentType } = {}) {
+  getDraft(recordId) {
+    return this.request(`/api/records/${encodeURIComponent(recordId)}/draft`, 'GET')
+  }
+
+  async hasPublishedRecord(recordId) {
+    const record = await this.request(`/api/records/${encodeURIComponent(recordId)}`, 'GET', {
+      allowNotFound: true,
+    })
+    return record !== undefined
+  }
+
+  deleteDraft(recordId) {
+    return this.request(`/api/records/${encodeURIComponent(recordId)}/draft`, 'DELETE')
+  }
+
+  async request(path, method, { body, contentType, allowNotFound = false } = {}) {
     const url = `${this.baseUrl}${path}`
     const controller = new AbortController()
     const timeout = setTimeout(() => controller.abort(), this.timeoutMs)
@@ -92,6 +123,7 @@ class InvenioClient {
       const raw = await response.text()
       let payload
       try { payload = raw ? JSON.parse(raw) : {} } catch { payload = raw }
+      if (allowNotFound && response.status === 404) return undefined
       if (!response.ok) {
         const detail = payload && typeof payload === 'object'
           ? payload.errors?.map(error => `${error.field}: ${error.messages?.join(', ')}`).join('; ') || payload.message

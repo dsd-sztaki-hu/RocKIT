@@ -9,12 +9,18 @@ const { InvenioClient } = require('./src/invenio-client')
 const { InvenioValidateOperation } = require('./src/invenio-validate-operation')
 const { InvenioDetectOperation } = require('./src/invenio-detect-operation')
 const { InvenioCreateOperation } = require('./src/invenio-create-operation')
+const { InvenioDeleteOperation } = require('./src/invenio-delete-operation')
+const { InvenioTargetOperation } = require('./src/invenio-target-operation')
+const { invenioCreateOptions } = require('./src/invenio-create-options')
 const { withRepositoryProgress } = require('./src/repository-progress')
 
 const PROVIDER_ID = 'invenio'
 const DETECT_COMMAND = 'rockit.invenio.detect'
 const VALIDATE_COMMAND = 'rockit.invenio.validate'
 const CREATE_COMMAND = 'rockit.invenio.create'
+const DELETE_COMMAND = 'rockit.invenio.delete'
+const LIST_TARGETS_COMMAND = 'rockit.invenio.listTargets'
+const CREATE_OPTIONS_COMMAND = 'rockit.invenio.createOptions'
 let registeredExtensionId
 
 async function activate(context) {
@@ -33,6 +39,13 @@ async function activate(context) {
       token: repository.apiKey,
     }),
   })
+  const remove = new InvenioDeleteOperation({
+    clientFactory: repository => new InvenioClient({
+      baseUrl: repository.baseUrl,
+      token: repository.apiKey,
+    }),
+  })
+  const targets = new InvenioTargetOperation({ vscode })
 
   context.subscriptions.push(
     vscode.commands.registerCommand(DETECT_COMMAND, input => detect.execute(input)),
@@ -44,6 +57,21 @@ async function activate(context) {
         cancellable: false,
       }, progress => create.execute(input, progress)),
     ),
+    vscode.commands.registerCommand(DELETE_COMMAND, input =>
+      withRepositoryProgress(vscode, PROVIDER_ID, input, {
+        location: vscode.ProgressLocation.Notification,
+        title: 'Deleting InvenioRDM draft',
+        cancellable: false,
+      }, progress => remove.execute(input, progress)),
+    ),
+    vscode.commands.registerCommand(LIST_TARGETS_COMMAND, input => targets.list(input)),
+    vscode.commands.registerCommand(CREATE_OPTIONS_COMMAND, input => invenioCreateOptions({
+      repository: input.repository,
+      clientFactory: repository => new InvenioClient({
+        baseUrl: repository.baseUrl,
+        token: repository.apiKey,
+      }),
+    })),
   )
 
   await vscode.commands.executeCommand('rockit.repositories.registerProvider', {
@@ -52,7 +80,11 @@ async function activate(context) {
     extensionId: registeredExtensionId,
     protocolVersion: '1.0',
     detectionPriority: -10,
-    operations: { detect: DETECT_COMMAND, validate: VALIDATE_COMMAND, create: CREATE_COMMAND },
+    operations: {
+      detect: DETECT_COMMAND, validate: VALIDATE_COMMAND, create: CREATE_COMMAND,
+      delete: DELETE_COMMAND, listTargets: LIST_TARGETS_COMMAND,
+      createOptions: CREATE_OPTIONS_COMMAND,
+    },
     connection: { authentication: 'apiKey', requiresApiKey: true },
   })
 }

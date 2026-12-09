@@ -6,7 +6,7 @@
 
 const { InvenioClient } = require('../src/invenio-client')
 const { InvenioCreateOperation } = require('../src/invenio-create-operation')
-const { prepareInvenioMetadata } = require('../src/invenio-metadata')
+const { prepareInvenioMetadata, prepareInvenioAccess } = require('../src/invenio-metadata')
 
 const crate = {
   '@graph': [
@@ -17,14 +17,42 @@ const crate = {
 }
 
 describe('InvenioRDM draft export', () => {
-  it('maps required RO-Crate fields and reports missing values', () => {
-    expect(prepareInvenioMetadata(crate)).toEqual({
+  it('converts a Zenodo crosswalk result to InvenioRDM metadata and allows form overrides', () => {
+    const mapped = {
+      title: 'Sample data', publication_date: '2026-12-09', upload_type: 'dataset',
+      creators: [{ name: 'Lovelace, Ada' }],
+    }
+    expect(prepareInvenioMetadata(mapped)).toEqual({
       title: 'Sample data', publication_date: '2026-12-09',
       resource_type: { id: 'dataset' },
       creators: [{ person_or_org: { type: 'personal', given_name: 'Ada', family_name: 'Lovelace' } }],
     })
-    expect(() => prepareInvenioMetadata({ '@graph': [{ '@id': './', '@type': 'Dataset' }] }))
-      .toThrow(/title or name.*publication_date or datePublished.*creator/)
+    expect(prepareInvenioMetadata(mapped, { title: 'Override', licenseId: 'cc-by-4.0' }))
+      .toEqual(expect.objectContaining({ title: 'Override', rights: [{ id: 'cc-by-4.0' }] }))
+    expect(prepareInvenioMetadata({ ...mapped, creators: [{ name: 'Lovelace, Ada', orcid: '0000-0000-0000-0001' }] },
+      { creatorsText: 'Lovelace, Ada' }).creators).toEqual([{ person_or_org: {
+      type: 'personal', given_name: 'Ada', family_name: 'Lovelace',
+      identifiers: [{ scheme: 'orcid', identifier: '0000-0000-0000-0001' }],
+    } }])
+    expect(prepareInvenioMetadata({ ...mapped, upload_type: 'publication', publication_type: 'article' })
+      .resource_type).toEqual({ id: 'publication-article' })
+    expect(prepareInvenioMetadata({}, {
+      title: 'Manual title', publicationDate: '2026-12-10', resourceTypeId: 'dataset',
+      creatorsText: 'Lovelace, Ada\nOrganization: CERN',
+    })).toEqual({
+      title: 'Manual title', publication_date: '2026-12-10', resource_type: { id: 'dataset' },
+      creators: [
+        { person_or_org: { type: 'personal', given_name: 'Ada', family_name: 'Lovelace' } },
+        { person_or_org: { type: 'organizational', name: 'CERN' } },
+      ],
+    })
+    expect(() => prepareInvenioMetadata()).toThrow(/title, publication date, resource type ID, at least one creator/)
+    expect(prepareInvenioAccess({ access_right: 'restricted' })).toEqual({
+      record: 'public', files: 'restricted',
+    })
+    expect(() => prepareInvenioAccess({ access_right: 'embargoed' })).toThrow(/embargo end date/)
+    expect(prepareInvenioAccess({ access_right: 'embargoed', embargo_date: '2027-01-01' }))
+      .toEqual({ record: 'public', files: 'restricted', embargo: { active: true, until: '2027-01-01' } })
   })
 
   it('creates a draft, uploads each file through initialize/content/commit, and records the export', async () => {
@@ -64,7 +92,11 @@ describe('InvenioRDM draft export', () => {
       now: () => new Date('2026-12-09T12:00:00Z'),
     })
     const repository = { id: 'repo-1', baseUrl: 'https://repo.example.org', apiKey: 'secret' }
-    const result = await operation.execute({ repository })
+    const repositoryMetadata = {
+      title: 'Sample data', publication_date: '2026-12-09', upload_type: 'dataset',
+      creators: [{ name: 'Lovelace, Ada' }],
+    }
+    const result = await operation.execute({ repository, repositoryMetadata, crosswalkId: 'zenodo-example' })
 
     expect(calls.map(call => `${call.init.method} ${new URL(call.url).pathname}`)).toEqual([
       'POST /api/records',
@@ -76,7 +108,7 @@ describe('InvenioRDM draft export', () => {
       'POST /api/records/abc12-def34/draft/files/ro-crate-metadata.json/commit',
     ])
     expect(JSON.parse(calls[0].init.body)).toEqual({
-      metadata: prepareInvenioMetadata(crate), files: { enabled: true },
+      metadata: prepareInvenioMetadata(repositoryMetadata), files: { enabled: true },
     })
     expect(calls[2].init.body).toEqual(new Uint8Array([1, 2]))
     expect(result).toEqual({
@@ -91,6 +123,7 @@ describe('InvenioRDM draft export', () => {
     })
     expect(decode('workspace/.rockit/export-log.json')[0]).toEqual(expect.objectContaining({
       pid: 'abc12-def34', repositoryId: 'repo-1', syncType: 'create', remoteState: 'draft',
+      crosswalkFile: 'zenodo-example',
     }))
   })
 })
