@@ -686,7 +686,8 @@ export class DataRepositoryManagerWidget extends BaseWidget implements StatefulW
           selectedRepo, selectedExportTarget, syncOptions.metadataMode)
         return
       }
-      const selectCrosswalk = operation === 'create' && selectedRepo.providerId !== 'zenodo'
+      const selectCrosswalk = operation === 'create' &&
+        selectedRepo.providerId !== 'zenodo' && selectedRepo.providerId !== 'invenio'
       const uploadOptions: {
         crosswalkId?: string | null
         providerOptions?: Record<string, string | string[]>
@@ -1121,7 +1122,7 @@ export class DataRepositoryManagerWidget extends BaseWidget implements StatefulW
         operation,
       )
       if (
-        repository.providerId === 'zenodo' &&
+        (repository.providerId === 'zenodo' || repository.providerId === 'invenio') &&
         (operation === 'create' || operation === 'update') &&
         typeof operationResult?.landingPage === 'string'
       ) {

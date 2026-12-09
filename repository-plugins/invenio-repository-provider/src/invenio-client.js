@@ -47,6 +47,62 @@ class InvenioClient {
       clearTimeout(timeout)
     }
   }
+
+  createDraft(metadata) {
+    return this.request('/api/records', 'POST', {
+      body: JSON.stringify({ metadata, files: { enabled: true } }),
+      contentType: 'application/json',
+    })
+  }
+
+  startFileUpload(recordId, filename) {
+    return this.request(`/api/records/${encodeURIComponent(recordId)}/draft/files`, 'POST', {
+      body: JSON.stringify([{ key: filename }]),
+      contentType: 'application/json',
+    })
+  }
+
+  uploadFileContent(recordId, filename, content) {
+    return this.request(`/api/records/${encodeURIComponent(recordId)}/draft/files/${encodeURIComponent(filename)}/content`, 'PUT', {
+      body: content,
+      contentType: 'application/octet-stream',
+    })
+  }
+
+  commitFileUpload(recordId, filename) {
+    return this.request(`/api/records/${encodeURIComponent(recordId)}/draft/files/${encodeURIComponent(filename)}/commit`, 'POST')
+  }
+
+  async request(path, method, { body, contentType } = {}) {
+    const url = `${this.baseUrl}${path}`
+    const controller = new AbortController()
+    const timeout = setTimeout(() => controller.abort(), this.timeoutMs)
+    try {
+      const response = await this.fetchImpl(url, {
+        method,
+        headers: {
+          accept: 'application/json',
+          authorization: `Bearer ${this.token}`,
+          ...(contentType ? { 'content-type': contentType } : {}),
+        },
+        ...(body === undefined ? {} : { body }),
+        redirect: 'error',
+        signal: controller.signal,
+      })
+      const raw = await response.text()
+      let payload
+      try { payload = raw ? JSON.parse(raw) : {} } catch { payload = raw }
+      if (!response.ok) {
+        const detail = payload && typeof payload === 'object'
+          ? payload.errors?.map(error => `${error.field}: ${error.messages?.join(', ')}`).join('; ') || payload.message
+          : undefined
+        throw new Error(`InvenioRDM ${method} ${path} failed (HTTP ${response.status})${detail ? `: ${detail}` : '.'}`)
+      }
+      return payload
+    } finally {
+      clearTimeout(timeout)
+    }
+  }
 }
 
 module.exports = { InvenioClient, normalizeBaseUrl }

@@ -59,7 +59,7 @@ describe('InvenioRDM connection', () => {
     expect(fetchImpl).toHaveBeenCalledTimes(1)
   })
 
-  it('registers only connection operations', async () => {
+  it('registers connection and draft export operations', async () => {
     const commands = new Map()
     const vscode = {
       commands: {
@@ -77,11 +77,12 @@ describe('InvenioRDM connection', () => {
       'rockit.repositories.registerProvider',
       expect.objectContaining({
         id: 'invenio', displayName: 'InvenioRDM',
-        operations: { detect: 'rockit.invenio.detect', validate: 'rockit.invenio.validate' },
+        operations: { detect: 'rockit.invenio.detect', validate: 'rockit.invenio.validate', create: 'rockit.invenio.create' },
         connection: { authentication: 'apiKey', requiresApiKey: true },
       }),
     )
     expect(commands.has('rockit.invenio.validate')).toBe(true)
+    expect(commands.has('rockit.invenio.create')).toBe(true)
     jest.dontMock('vscode')
   })
 })
