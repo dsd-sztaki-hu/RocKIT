@@ -75,7 +75,7 @@ export class DataRepositoryConfigDialog extends AbstractDialog<DataRepositoryCon
             this.baseUrlValue = repoToEdit.baseUrl;
             this.apiKeyValue = repoToEdit.apiKey || '';
             this.providerIdValue = repoToEdit.providerId || '';
-            this.isEditingKey = false; 
+            this.isEditingKey = !repoToEdit.apiKey;
         }
     }
 
@@ -102,11 +102,6 @@ export class DataRepositoryConfigDialog extends AbstractDialog<DataRepositoryCon
             this.render(); return;
         }
         const authentication = this.authenticationMode(selectedProvider);
-        if (!cleanApiKey && authentication === 'apiKey' && selectedProvider.connection?.requiresApiKey) {
-            this.errorMsg = nls.localize('rockit/dataRepository/tokenRequired', 'API Token is required.');
-            this.render(); return;
-        }
-
         try {
             const parsedUrl = new URL(cleanBaseUrl);
             if (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') {
@@ -130,6 +125,14 @@ export class DataRepositoryConfigDialog extends AbstractDialog<DataRepositoryCon
             apiKey: authentication === 'apiKey' ? cleanApiKey : undefined,
             providerId: this.providerIdValue,
         };
+
+        // A repository can be configured before its API token is available.
+        // Provider validation checks credentials, so run it once a token is supplied.
+        if (authentication === 'apiKey' && !cleanApiKey) {
+            this.result = repository;
+            this.accept();
+            return;
+        }
 
         try {
             if (!this.providerService) {

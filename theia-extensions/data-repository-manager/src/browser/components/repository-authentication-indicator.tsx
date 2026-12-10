@@ -19,6 +19,8 @@ type Status = 'checking' | 'signed-in' | 'signed-out' | 'unavailable'
 
 export const RepositoryAuthenticationIndicator: React.FC<Props> = ({ repository, providerService }) => {
   const provider = providerService?.getProviderForRepository(repository)
+  const missingApiKey = !!provider && (provider.connection?.authentication ?? 'apiKey') === 'apiKey' &&
+    !repository.apiKey?.trim()
   const enabled = provider?.connection?.authentication === 'provider' &&
     !!provider.operations.authenticationStatus
   const [status, setStatus] = React.useState<Status>('checking')
@@ -70,6 +72,12 @@ export const RepositoryAuthenticationIndicator: React.FC<Props> = ({ repository,
     }
   }, [repository, providerService, enabled])
 
+  if (missingApiKey) {
+    const label = nls.localize('rockit/dataRepository/apiTokenMissing',
+      'No API token for {0}. Edit this repository to add one.', repository.title)
+    return <span className="repository-authentication-indicator repository-authentication-indicator--signed-out"
+      role="img" aria-label={label} title={label}><PersonOffOutlinedIcon /></span>
+  }
   if (!enabled) return null
   const name = provider?.displayName || repository.title
   const label = authenticating

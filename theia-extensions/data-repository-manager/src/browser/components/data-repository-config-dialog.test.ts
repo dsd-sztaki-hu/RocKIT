@@ -45,6 +45,34 @@ describe('DataRepositoryConfigDialog', () => {
     document.body.innerHTML = ''
   })
 
+  it('saves an API-key repository without a token and skips credential validation', async () => {
+    const executeForRepository = jest.fn()
+    const dialog = new DataRepositoryConfigDialog(
+      undefined,
+      [{ ...provider('arp'), connection: { authentication: 'apiKey', requiresApiKey: true } }],
+      { executeForRepository } as any,
+    ) as any
+    dialog.titleValue = 'ARP production'
+    dialog.baseUrlValue = 'https://repo.researchdata.hu/'
+    dialog.providerIdValue = 'arp'
+
+    await act(async () => {
+      dialog.render()
+      await dialog.handleSaveAttempt()
+    })
+
+    expect(dialog.value).toEqual({
+      id: expect.any(String),
+      title: 'ARP production',
+      baseUrl: 'https://repo.researchdata.hu',
+      apiKey: '',
+      providerId: 'arp',
+    })
+    expect(executeForRepository).not.toHaveBeenCalled()
+    expect(dialog.contentNode.textContent).not.toContain('API Token is required.')
+    act(() => dialog.reactRoot.unmount())
+  })
+
   it('shows an empty repository type field and disables Save without providers', () => {
     const dialog = renderDialog([])
     const providerSelect = dialog.contentNode.querySelector('select') as HTMLSelectElement

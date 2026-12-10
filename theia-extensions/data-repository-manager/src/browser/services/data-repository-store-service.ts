@@ -14,6 +14,12 @@ import { nls } from '@theia/core/lib/common/nls';
 import { SecureStorageService } from 'rockit-common/lib/browser';
 import { DataRepositoryConfig } from '../types';
 
+const DEFAULT_REPOSITORIES: DataRepositoryConfig[] = [
+    { id: 'preconfigured-arp', title: 'ARP', baseUrl: 'https://repo.researchdata.hu/', providerId: 'arp' },
+    { id: 'preconfigured-harvard-dataverse', title: 'Harvard Dataverse', baseUrl: 'https://dataverse.harvard.edu/', providerId: 'dataverse' },
+    { id: 'preconfigured-zenodo', title: 'Zenodo', baseUrl: 'https://zenodo.org/', providerId: 'zenodo' },
+];
+
 @injectable()
 export class DataRepositoryStoreService {
 
@@ -80,6 +86,10 @@ export class DataRepositoryStoreService {
             if (await this.fileService.exists(uri)) {
                 const content = await this.fileService.read(uri);
                 configs = JSON.parse(content.value);
+            }
+            if (configs.length === 0) {
+                configs = DEFAULT_REPOSITORIES.map(repository => ({ ...repository }));
+                await this.saveRepositories(configs);
             }
         } catch (error) {
             console.error('Failed to read data repository config file:', error);
