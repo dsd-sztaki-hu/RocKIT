@@ -93,6 +93,21 @@ class InvenioClient {
     return this.request(`/api/records/${encodeURIComponent(recordId)}/draft`, 'GET')
   }
 
+  updateDraft(recordId, payload) {
+    return this.request(`/api/records/${encodeURIComponent(recordId)}/draft`, 'PUT', {
+      body: JSON.stringify(payload),
+      contentType: 'application/json',
+    })
+  }
+
+  listDraftFiles(recordId) {
+    return this.request(`/api/records/${encodeURIComponent(recordId)}/draft/files`, 'GET')
+  }
+
+  deleteDraftFile(recordId, filename) {
+    return this.request(`/api/records/${encodeURIComponent(recordId)}/draft/files/${encodeURIComponent(filename)}`, 'DELETE')
+  }
+
   async hasPublishedRecord(recordId) {
     const record = await this.request(`/api/records/${encodeURIComponent(recordId)}`, 'GET', {
       allowNotFound: true,

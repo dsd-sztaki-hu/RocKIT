@@ -166,7 +166,7 @@ export class RepositoryProviderService {
         repositoryMetadata: prepared.metadata,
       }
     }
-    if (repository.providerId === 'invenio' && operation === 'create' && crosswalkId) {
+    if (repository.providerId === 'invenio' && ['create', 'update'].includes(operation) && crosswalkId) {
       const crate = await this.readCrate(this.workspaceMetadataUri())
       const crosswalk = await this.crosswalkRegistryService.read(crosswalkId)
       const repositoryMetadata = buildZenodoMetadataFromCrosswalk(crate, crosswalk).metadata

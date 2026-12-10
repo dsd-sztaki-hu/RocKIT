@@ -16,7 +16,7 @@ import { RepositoryCrosswalkService } from './services/repository-crosswalk-serv
 import { RepositoryOperationProgressService } from './repository-operation-progress'
 import { LoadMaskService } from 'rockit-loadmask/lib/browser/loadmask-service'
 import arpRohubCrosswalk = require('./crosswalks/arp-rohub-crosswalk.json')
-import schemaZenodoCrosswalk = require('./crosswalks/schema-org-zenodo-crosswalk.json')
+import schemaInvenioCrosswalk = require('./crosswalks/schema-org-invenio-crosswalk.json')
 
 jest.mock('@theia/workspace/lib/browser/workspace-service', () => ({
   WorkspaceService: class WorkspaceService {},
@@ -272,7 +272,7 @@ describe('RepositoryProviderService', () => {
     registry.register({
       id: 'invenio', displayName: 'InvenioRDM',
       extensionId: 'SZTAKI-DSD.invenio-repository-provider', protocolVersion: '1.0',
-      operations: { create: 'rockit.invenio.create' },
+      operations: { create: 'rockit.invenio.create', update: 'rockit.invenio.update' },
     })
     const executeCommand = jest.fn().mockResolvedValue({ remoteId: 'abc12-def34' })
     const crate = { '@context': 'https://w3id.org/ro/crate/1.1/context', '@graph': [
@@ -283,7 +283,7 @@ describe('RepositoryProviderService', () => {
     const service = new RepositoryProviderService(
       registry,
       { executeCommand } as unknown as CommandService,
-      { read: jest.fn(async () => schemaZenodoCrosswalk) } as unknown as CrosswalkRegistry,
+      { read: jest.fn(async () => schemaInvenioCrosswalk) } as unknown as CrosswalkRegistry,
       {} as RepositoryCrosswalkService,
       { readFile: async () => ({ value: { toString: () => JSON.stringify(crate) } }) } as unknown as FileService,
       { tryGetRoots: () => [{ resource: new URI('file:///workspace') }] } as unknown as WorkspaceService,
@@ -291,14 +291,22 @@ describe('RepositoryProviderService', () => {
     const repository = { id: 'invenio-connection', title: 'InvenioRDM',
       baseUrl: 'https://repo.example.org', providerId: 'invenio' }
     await service.executeForRepository(repository, 'create', {
-      repository, crosswalkId: 'schema-org-zenodo', title: 'Form override',
+      repository, crosswalkId: 'schema-org-invenio', title: 'Form override',
     })
     expect(executeCommand).toHaveBeenCalledWith('rockit.invenio.create', expect.objectContaining({
-      repository, crosswalkId: 'schema-org-zenodo', title: 'Form override',
+      repository, crosswalkId: 'schema-org-invenio', title: 'Form override',
       repositoryMetadata: expect.objectContaining({
         title: 'Crosswalk dataset', publication_date: '2026-12-09',
         upload_type: 'dataset', creators: [{ name: 'Ada Lovelace' }],
       }),
+    }))
+    await service.executeForRepository(repository, 'update', {
+      repository, exportTarget: { pid: 'abc12-def34', mappingFile: 'invenio-abc12-def34-mapping.json',
+        crosswalkFile: 'schema-org-invenio' }, crosswalkId: 'schema-org-invenio',
+    })
+    expect(executeCommand).toHaveBeenCalledWith('rockit.invenio.update', expect.objectContaining({
+      repository, crosswalkId: 'schema-org-invenio',
+      repositoryMetadata: expect.objectContaining({ title: 'Crosswalk dataset', upload_type: 'dataset' }),
     }))
   })
 

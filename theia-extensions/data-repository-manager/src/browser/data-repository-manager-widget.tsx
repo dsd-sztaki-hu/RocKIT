@@ -800,8 +800,7 @@ export class DataRepositoryManagerWidget extends BaseWidget implements StatefulW
   ): Promise<CrosswalkRegistryEntry[]> {
     const crosswalks = await this.crosswalkRegistryService.list()
     if (!providerId) return crosswalks
-    const normalizedProviderId = providerId.toLocaleLowerCase() === 'invenio'
-      ? 'zenodo' : providerId.toLocaleLowerCase()
+    const normalizedProviderId = providerId.toLocaleLowerCase()
     const compatible = crosswalks.filter((crosswalk) =>
       crosswalk.repositories?.some(
         (repository) => repository.toLocaleLowerCase() === normalizedProviderId,

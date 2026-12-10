@@ -7,14 +7,14 @@ account with no records is valid. URL detection checks the public records endpoi
 
 The provider creates an unpublished draft and uploads files referenced by the
 RO-Crate, including `ro-crate-metadata.json`. The export form shows editable
-RO-Crate values and offers compatible Zenodo crosswalks. The resource type is
+RO-Crate values and offers the InvenioRDM crosswalks. The resource type is
 selected from the connected repository's vocabulary. Form values override
 crosswalk values. Zenodo access rights are translated to InvenioRDM record and
 file visibility; embargoed exports require an end date.
 
-## Zenodo crosswalk output in an InvenioRDM create request
+## Crosswalk output in an InvenioRDM create request
 
-The crosswalk produces Zenodo legacy deposit metadata. The provider converts
+The copied crosswalks currently produce Zenodo legacy deposit metadata. The provider converts
 the following fields before `POST /api/records`:
 
 | Crosswalk field | InvenioRDM request field |
@@ -41,9 +41,14 @@ The crosswalk's DOI, access conditions, and some vocabulary-dependent fields
 also need separate handling. Crosswalk mappings marked `needsReview` normally
 produce no value unless a declared Schema.org source supplies one.
 
-Saved draft exports appear on repository cards. Delete removes an unpublished
+Saved draft exports appear on repository cards. Update reconciles files and
+updates metadata on an unpublished draft using the saved crosswalk. Without a
+crosswalk, it updates the RO-Crate root title, publication date, and description.
+It keeps the draft's access settings and other repository metadata. The ARP and
+Schema.org InvenioRDM crosswalks are independent copies of the Zenodo mappings.
+Delete removes an unpublished
 draft from InvenioRDM and then RocKIT removes its local export link. Published
-records cannot be deleted through this provider. Import, update, sync, and
+records cannot be updated or deleted through this provider. Import, sync, and
 link are not yet available.
 
 Run focused tests with `yarn --cwd repository-plugins/invenio-repository-provider test`.

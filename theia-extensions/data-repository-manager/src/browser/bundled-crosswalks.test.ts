@@ -59,8 +59,11 @@ describe('Bundled repository crosswalks', () => {
     const entries = await store.list()
 
     expect(entries.map(entry => entry.id).sort()).toEqual([
-      'arp-dataverse', 'arp-rohub', 'arp-zenodo', 'schema-org-dataverse', 'schema-org-zenodo',
+      'arp-dataverse', 'arp-invenio', 'arp-rohub', 'arp-zenodo',
+      'schema-org-dataverse', 'schema-org-invenio', 'schema-org-zenodo',
     ])
+    expect(entries.find(entry => entry.id === 'arp-invenio')?.repositories).toEqual(['invenio'])
+    expect(entries.find(entry => entry.id === 'schema-org-invenio')?.repositories).toEqual(['invenio'])
     expect(entries.every(entry => entry.builtIn && entry.ruleCount! > 0)).toBe(true)
     for (const bundled of BUNDLED_REPOSITORY_CROSSWALKS) {
       expect(await store.read(bundled.document.id)).toEqual(bundled.document)

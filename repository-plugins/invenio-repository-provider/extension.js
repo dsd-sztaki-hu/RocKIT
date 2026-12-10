@@ -9,6 +9,7 @@ const { InvenioClient } = require('./src/invenio-client')
 const { InvenioValidateOperation } = require('./src/invenio-validate-operation')
 const { InvenioDetectOperation } = require('./src/invenio-detect-operation')
 const { InvenioCreateOperation } = require('./src/invenio-create-operation')
+const { InvenioUpdateOperation } = require('./src/invenio-update-operation')
 const { InvenioDeleteOperation } = require('./src/invenio-delete-operation')
 const { InvenioTargetOperation } = require('./src/invenio-target-operation')
 const { invenioCreateOptions } = require('./src/invenio-create-options')
@@ -18,6 +19,7 @@ const PROVIDER_ID = 'invenio'
 const DETECT_COMMAND = 'rockit.invenio.detect'
 const VALIDATE_COMMAND = 'rockit.invenio.validate'
 const CREATE_COMMAND = 'rockit.invenio.create'
+const UPDATE_COMMAND = 'rockit.invenio.update'
 const DELETE_COMMAND = 'rockit.invenio.delete'
 const LIST_TARGETS_COMMAND = 'rockit.invenio.listTargets'
 const CREATE_OPTIONS_COMMAND = 'rockit.invenio.createOptions'
@@ -33,6 +35,13 @@ async function activate(context) {
     }),
   })
   const create = new InvenioCreateOperation({
+    vscode,
+    clientFactory: repository => new InvenioClient({
+      baseUrl: repository.baseUrl,
+      token: repository.apiKey,
+    }),
+  })
+  const update = new InvenioUpdateOperation({
     vscode,
     clientFactory: repository => new InvenioClient({
       baseUrl: repository.baseUrl,
@@ -56,6 +65,13 @@ async function activate(context) {
         title: 'Exporting RO-Crate to InvenioRDM',
         cancellable: false,
       }, progress => create.execute(input, progress)),
+    ),
+    vscode.commands.registerCommand(UPDATE_COMMAND, input =>
+      withRepositoryProgress(vscode, PROVIDER_ID, input, {
+        location: vscode.ProgressLocation.Notification,
+        title: 'Updating InvenioRDM draft',
+        cancellable: false,
+      }, progress => update.execute(input, progress)),
     ),
     vscode.commands.registerCommand(DELETE_COMMAND, input =>
       withRepositoryProgress(vscode, PROVIDER_ID, input, {
@@ -82,6 +98,7 @@ async function activate(context) {
     detectionPriority: -10,
     operations: {
       detect: DETECT_COMMAND, validate: VALIDATE_COMMAND, create: CREATE_COMMAND,
+      update: UPDATE_COMMAND,
       delete: DELETE_COMMAND, listTargets: LIST_TARGETS_COMMAND,
       createOptions: CREATE_OPTIONS_COMMAND,
     },
