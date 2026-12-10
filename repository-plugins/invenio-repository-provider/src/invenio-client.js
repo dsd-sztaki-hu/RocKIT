@@ -93,6 +93,34 @@ class InvenioClient {
     return this.request(`/api/records/${encodeURIComponent(recordId)}/draft`, 'GET')
   }
 
+  getRecord(recordId) {
+    return this.request(`/api/records/${encodeURIComponent(recordId)}`, 'GET')
+  }
+
+  listRecordFiles(recordId) {
+    return this.request(`/api/records/${encodeURIComponent(recordId)}/files`, 'GET')
+  }
+
+  async downloadFileContent(recordId, filename, published = false) {
+    const path = `/api/records/${encodeURIComponent(recordId)}/${published ? '' : 'draft/'}files/${encodeURIComponent(filename)}/content`
+    const controller = new AbortController()
+    const timeout = setTimeout(() => controller.abort(), this.timeoutMs)
+    try {
+      const response = await this.fetchImpl(`${this.baseUrl}${path}`, {
+        method: 'GET',
+        headers: { authorization: `Bearer ${this.token}` },
+        redirect: 'error',
+        signal: controller.signal,
+      })
+      if (!response.ok) {
+        throw new Error(`InvenioRDM GET ${path} failed (HTTP ${response.status}).`)
+      }
+      return new Uint8Array(await response.arrayBuffer())
+    } finally {
+      clearTimeout(timeout)
+    }
+  }
+
   updateDraft(recordId, payload) {
     return this.request(`/api/records/${encodeURIComponent(recordId)}/draft`, 'PUT', {
       body: JSON.stringify(payload),

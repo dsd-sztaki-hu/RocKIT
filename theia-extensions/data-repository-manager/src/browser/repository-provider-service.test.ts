@@ -493,6 +493,50 @@ describe('RepositoryProviderService', () => {
     expect(JSON.parse(writeFile.mock.calls[0][1].toString())).toEqual(crate)
   })
 
+  it('maps InvenioRDM metadata into the imported RO-Crate and opens the workspace', async () => {
+    const registry = new RepositoryProviderRegistry()
+    registry.register({
+      id: 'invenio', displayName: 'InvenioRDM',
+      extensionId: 'SZTAKI-DSD.invenio-repository-provider', protocolVersion: '1.0',
+      operations: { import: 'rockit.invenio.import' },
+    })
+    const crate = { '@graph': [{ '@id': './', name: 'Uploaded title' }] }
+    const repositoryMetadata = { title: 'Repository title', keywords: ['research'] }
+    const executeCommand = jest.fn(async () => ({
+      importedWorkspaceUri: 'file:///imports/invenio-abc12', remoteId: 'abc12',
+      landingPage: 'https://repo.example.org/records/abc12',
+      mappingFile: 'invenio-abc12-mapping.json', crate, repositoryMetadata,
+    }))
+    const applyRepositoryMetadata = jest.fn(async () => ({
+      crate: { '@graph': [{ '@id': './', name: 'Repository title' }] },
+    }))
+    const writeFile = jest.fn()
+    const open = jest.fn()
+    const service = new RepositoryProviderService(
+      registry,
+      { executeCommand } as unknown as CommandService,
+      { read: async () => schemaInvenioCrosswalk } as unknown as CrosswalkRegistry,
+      { applyRepositoryMetadata } as unknown as RepositoryCrosswalkService,
+      { readFile: async () => ({ value: { toString: () => '[]' } }), writeFile } as unknown as FileService,
+      { open } as unknown as WorkspaceService,
+    )
+    const repository = { id: 'repo-1', title: 'InvenioRDM',
+      baseUrl: 'https://repo.example.org', providerId: 'invenio' }
+    const result = await service.executeForRepository(repository, 'import', {
+      repository, recordUrl: 'https://repo.example.org/records/abc12', crosswalkId: 'schema-org-invenio',
+    })
+    expect(executeCommand).toHaveBeenCalledWith('rockit.invenio.import', expect.objectContaining({
+      crosswalkId: 'schema-org-invenio',
+    }))
+    expect(applyRepositoryMetadata).toHaveBeenCalledWith({
+      repositoryType: 'zenodo', crosswalkId: 'schema-org-invenio', crate, metadata: repositoryMetadata,
+    })
+    expect(JSON.parse(writeFile.mock.calls[0][1].toString()))
+      .toEqual({ '@graph': [{ '@id': './', name: 'Repository title' }] })
+    expect(open).toHaveBeenCalled()
+    expect(result).toMatchObject({ remoteId: 'abc12', openedWorkspace: true })
+  })
+
   it('maps remote metadata before applying the selected sync merge policy', async () => {
     const registry = new RepositoryProviderRegistry()
     registry.register({
@@ -592,5 +636,53 @@ describe('RepositoryProviderService', () => {
     expect(appState.dirty).toBe(true)
     expect(appState.roCrate).toEqual(remoteCrate)
     expect(writeFile).toHaveBeenCalledTimes(logWritesBeforeFailure)
+  })
+
+  it('applies the selected InvenioRDM crosswalk during sync', async () => {
+    const registry = new RepositoryProviderRegistry()
+    registry.register({
+      id: 'invenio', displayName: 'InvenioRDM',
+      extensionId: 'SZTAKI-DSD.invenio-repository-provider', protocolVersion: '1.0',
+      operations: { sync: 'rockit.invenio.sync' },
+    })
+    const localCrate = { '@graph': [{ '@id': './', name: 'Local title' }] }
+    const remoteCrate = { '@graph': [{ '@id': './', name: 'Uploaded title' }] }
+    const repositoryMetadata = { title: 'Repository title', keywords: ['research'] }
+    const executeCommand = jest.fn(async () => ({
+      remoteId: 'abc12', landingPage: 'https://repo.example.org/uploads/abc12',
+      mappingFile: 'invenio-abc12-mapping.json', metadataSource: 'complete',
+      localCrate, remoteCrate, repositoryMetadata,
+    }))
+    const applyRepositoryMetadata = jest.fn(async () => ({
+      crate: { '@graph': [{ '@id': './', name: 'Repository title' }] },
+      updatedFields: ['title'],
+    }))
+    const fileService = {
+      readFile: jest.fn(async () => ({ value: { toString: () => '[]' } })),
+      writeFile: jest.fn(),
+    }
+    const service = new RepositoryProviderService(
+      registry,
+      { executeCommand } as unknown as CommandService,
+      { read: async () => schemaInvenioCrosswalk } as unknown as CrosswalkRegistry,
+      { applyRepositoryMetadata } as unknown as RepositoryCrosswalkService,
+      fileService as unknown as FileService,
+      { tryGetRoots: () => [{ resource: new URI('file:///workspace') }] } as unknown as WorkspaceService,
+    )
+    const repository = { id: 'repo-1', title: 'InvenioRDM',
+      baseUrl: 'https://repo.example.org', providerId: 'invenio' }
+    const { appState } = attachSyncPersistence(service, localCrate)
+    const result = await service.executeForRepository(repository, 'sync', {
+      repository, syncMode: 'complete', crosswalkId: 'schema-org-invenio',
+    })
+    expect(executeCommand).toHaveBeenCalledWith('rockit.invenio.sync', expect.objectContaining({
+      repository, syncMode: 'complete', crosswalkId: 'schema-org-invenio',
+    }))
+    expect(applyRepositoryMetadata).toHaveBeenCalledWith({
+      repositoryType: 'zenodo', crosswalkId: 'schema-org-invenio',
+      crate: remoteCrate, metadata: repositoryMetadata,
+    })
+    expect(appState.roCrate['@graph']).toEqual([{ '@id': './', name: 'Repository title' }])
+    expect(result).toMatchObject({ updatedMetadataFields: ['title'] })
   })
 })

@@ -262,6 +262,14 @@ export class DataRepositoryManagerWidget extends BaseWidget implements StatefulW
       await this.handlePluginArpImport(selectedRepo, importDialogInput.datasetUrl)
     } else if (selectedRepo.providerId === 'dataverse') {
       await this.handlePluginDataverseImport(selectedRepo, importDialogInput.datasetUrl)
+    } else if (selectedRepo.providerId === 'invenio') {
+      const crosswalkId = await this.selectCrosswalkForImport(selectedRepo)
+      if (crosswalkId === undefined) return
+      await this.executePluginRepositoryOperation(selectedRepo, 'import', {
+        repository: selectedRepo,
+        recordUrl: importDialogInput.datasetUrl,
+        ...(crosswalkId ? { crosswalkId } : {}),
+      })
     } else {
       await this.executePluginRepositoryOperation(selectedRepo, 'import', {
         repository: selectedRepo,
@@ -814,6 +822,34 @@ export class DataRepositoryManagerWidget extends BaseWidget implements StatefulW
   ): Promise<string | null | undefined> {
     const result = await this.openUploadOptions(repository)
     return result?.crosswalkId
+  }
+
+  protected async selectCrosswalkForImport(
+    repository: DataRepositoryConfig,
+  ): Promise<string | null | undefined> {
+    const crosswalks = await this.compatibleCrosswalks(repository.providerId)
+    const noCrosswalkValue = '__rockit_no_crosswalk__'
+    const result = await new RepositoryRequiredMetadataDialog({
+      kind: 'form',
+      title: nls.localize('rockit/dataRepository/importOptions', 'Import Options'),
+      description: nls.localize('rockit/dataRepository/importCrosswalkDescription',
+        'Select a metadata crosswalk to map repository metadata into the imported RO-Crate.'),
+      acceptLabel: nls.localize('rockit/dataRepository/continue', 'Continue'),
+      fields: [{
+        id: 'crosswalkId',
+        label: nls.localize('rockit/dataRepository/crosswalk', 'Metadata Crosswalk'),
+        type: 'select',
+        defaultValue: noCrosswalkValue,
+        options: [
+          { value: noCrosswalkValue,
+            label: nls.localize('rockit/dataRepository/noCrosswalk', 'No crosswalk') },
+          ...crosswalks.map(crosswalk => ({ value: crosswalk.id, label: crosswalk.name })),
+        ],
+      }],
+    }).open()
+    if (!result) return undefined
+    return result.crosswalkId === noCrosswalkValue ? null
+      : typeof result.crosswalkId === 'string' ? result.crosswalkId : null
   }
 
   protected async selectUploadOptionsForCreate(

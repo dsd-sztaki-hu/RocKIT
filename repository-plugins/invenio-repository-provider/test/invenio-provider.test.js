@@ -59,7 +59,7 @@ describe('InvenioRDM connection', () => {
     expect(fetchImpl).toHaveBeenCalledTimes(1)
   })
 
-  it('registers connection, draft export, update, and delete operations', async () => {
+  it('registers connection, draft export, update, sync, import, link, and delete operations', async () => {
     const commands = new Map()
     const vscode = {
       commands: {
@@ -80,6 +80,8 @@ describe('InvenioRDM connection', () => {
         operations: {
           detect: 'rockit.invenio.detect', validate: 'rockit.invenio.validate',
           create: 'rockit.invenio.create', update: 'rockit.invenio.update',
+          sync: 'rockit.invenio.sync',
+          import: 'rockit.invenio.import', link: 'rockit.invenio.link',
           delete: 'rockit.invenio.delete',
           listTargets: 'rockit.invenio.listTargets', createOptions: 'rockit.invenio.createOptions',
         },
@@ -89,6 +91,9 @@ describe('InvenioRDM connection', () => {
     expect(commands.has('rockit.invenio.validate')).toBe(true)
     expect(commands.has('rockit.invenio.create')).toBe(true)
     expect(commands.has('rockit.invenio.update')).toBe(true)
+    expect(commands.has('rockit.invenio.sync')).toBe(true)
+    expect(commands.has('rockit.invenio.import')).toBe(true)
+    expect(commands.has('rockit.invenio.link')).toBe(true)
     expect(commands.has('rockit.invenio.delete')).toBe(true)
     const listResourceTypes = jest.spyOn(InvenioClient.prototype, 'listResourceTypes').mockResolvedValue([
       { id: 'dataset', title: { en: 'Dataset' } },

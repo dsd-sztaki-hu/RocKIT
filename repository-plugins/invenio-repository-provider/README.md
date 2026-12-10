@@ -48,7 +48,10 @@ It keeps the draft's access settings and other repository metadata. The ARP and
 Schema.org InvenioRDM crosswalks are independent copies of the Zenodo mappings.
 Delete removes an unpublished
 draft from InvenioRDM and then RocKIT removes its local export link. Published
-records cannot be updated or deleted through this provider. Import, sync, and
-link are not yet available.
+records cannot be updated or deleted through this provider. Sync reads draft or
+published records, downloads remote files, and merges metadata according to the
+selected mode. Import creates a new local RO-Crate workspace from a record URL,
+and Link associates an open RO-Crate with an existing record after showing a
+title comparison. Both accept InvenioRDM record and upload URLs.
 
 Run focused tests with `yarn --cwd repository-plugins/invenio-repository-provider test`.

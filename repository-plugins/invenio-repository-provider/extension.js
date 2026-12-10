@@ -10,6 +10,9 @@ const { InvenioValidateOperation } = require('./src/invenio-validate-operation')
 const { InvenioDetectOperation } = require('./src/invenio-detect-operation')
 const { InvenioCreateOperation } = require('./src/invenio-create-operation')
 const { InvenioUpdateOperation } = require('./src/invenio-update-operation')
+const { InvenioSyncOperation } = require('./src/invenio-sync-operation')
+const { InvenioImportOperation } = require('./src/invenio-import-operation')
+const { InvenioLinkOperation } = require('./src/invenio-link-operation')
 const { InvenioDeleteOperation } = require('./src/invenio-delete-operation')
 const { InvenioTargetOperation } = require('./src/invenio-target-operation')
 const { invenioCreateOptions } = require('./src/invenio-create-options')
@@ -20,6 +23,9 @@ const DETECT_COMMAND = 'rockit.invenio.detect'
 const VALIDATE_COMMAND = 'rockit.invenio.validate'
 const CREATE_COMMAND = 'rockit.invenio.create'
 const UPDATE_COMMAND = 'rockit.invenio.update'
+const SYNC_COMMAND = 'rockit.invenio.sync'
+const IMPORT_COMMAND = 'rockit.invenio.import'
+const LINK_COMMAND = 'rockit.invenio.link'
 const DELETE_COMMAND = 'rockit.invenio.delete'
 const LIST_TARGETS_COMMAND = 'rockit.invenio.listTargets'
 const CREATE_OPTIONS_COMMAND = 'rockit.invenio.createOptions'
@@ -42,6 +48,27 @@ async function activate(context) {
     }),
   })
   const update = new InvenioUpdateOperation({
+    vscode,
+    clientFactory: repository => new InvenioClient({
+      baseUrl: repository.baseUrl,
+      token: repository.apiKey,
+    }),
+  })
+  const sync = new InvenioSyncOperation({
+    vscode,
+    clientFactory: repository => new InvenioClient({
+      baseUrl: repository.baseUrl,
+      token: repository.apiKey,
+    }),
+  })
+  const importRecord = new InvenioImportOperation({
+    vscode,
+    clientFactory: repository => new InvenioClient({
+      baseUrl: repository.baseUrl,
+      token: repository.apiKey,
+    }),
+  })
+  const link = new InvenioLinkOperation({
     vscode,
     clientFactory: repository => new InvenioClient({
       baseUrl: repository.baseUrl,
@@ -73,6 +100,27 @@ async function activate(context) {
         cancellable: false,
       }, progress => update.execute(input, progress)),
     ),
+    vscode.commands.registerCommand(SYNC_COMMAND, input =>
+      withRepositoryProgress(vscode, PROVIDER_ID, input, {
+        location: vscode.ProgressLocation.Notification,
+        title: 'Syncing InvenioRDM record',
+        cancellable: false,
+      }, progress => sync.execute(input, progress)),
+    ),
+    vscode.commands.registerCommand(IMPORT_COMMAND, input =>
+      withRepositoryProgress(vscode, PROVIDER_ID, input, {
+        location: vscode.ProgressLocation.Notification,
+        title: 'Importing InvenioRDM record',
+        cancellable: false,
+      }, progress => importRecord.execute(input, progress)),
+    ),
+    vscode.commands.registerCommand(LINK_COMMAND, input =>
+      withRepositoryProgress(vscode, PROVIDER_ID, input, {
+        location: vscode.ProgressLocation.Notification,
+        title: input?.mode === 'preview' ? 'Checking InvenioRDM record' : 'Linking InvenioRDM record',
+        cancellable: false,
+      }, progress => link.execute(input, progress)),
+    ),
     vscode.commands.registerCommand(DELETE_COMMAND, input =>
       withRepositoryProgress(vscode, PROVIDER_ID, input, {
         location: vscode.ProgressLocation.Notification,
@@ -98,9 +146,17 @@ async function activate(context) {
     detectionPriority: -10,
     operations: {
       detect: DETECT_COMMAND, validate: VALIDATE_COMMAND, create: CREATE_COMMAND,
-      update: UPDATE_COMMAND,
+      update: UPDATE_COMMAND, sync: SYNC_COMMAND, import: IMPORT_COMMAND, link: LINK_COMMAND,
       delete: DELETE_COMMAND, listTargets: LIST_TARGETS_COMMAND,
       createOptions: CREATE_OPTIONS_COMMAND,
+    },
+    importInput: {
+      kind: 'url',
+      title: { key: 'rockit/dataRepository/importInvenioRecord', defaultValue: 'Import InvenioRDM Record' },
+      description: { key: 'rockit/dataRepository/importInvenioRecordDescription',
+        defaultValue: 'Enter an InvenioRDM record or upload URL from this repository.' },
+      placeholder: 'https://repo.example.org/records/abc12-def34',
+      fieldLabel: { key: 'rockit/dataRepository/invenioRecordUrl', defaultValue: 'InvenioRDM Record URL' },
     },
     connection: { authentication: 'apiKey', requiresApiKey: true },
   })
