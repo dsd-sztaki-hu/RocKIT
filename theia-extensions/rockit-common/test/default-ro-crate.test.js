@@ -10,6 +10,7 @@ const {
   createDefaultRoCrateWorkspace,
   withDefaultIgnoredEntries,
 } = require('../lib/common/default-ro-crate')
+const { encodePathEntityId } = require('../lib/common/path-entity-id')
 const {
   findMissingRoCrateEntityNames,
   repairMissingRoCrateEntityNames,
@@ -21,6 +22,16 @@ const {
 } = require('../lib/common/ro-crate-export-file-references')
 
 async function main() {
+  for (const [input, expected] of [
+    ['café/東京 file.txt', 'caf%C3%A9/%E6%9D%B1%E4%BA%AC%20file.txt'],
+    ['data/"quoted" and \'single\'.txt', 'data/%22quoted%22%20and%20%27single%27.txt'],
+    ['data/already%20escaped.txt', 'data/already%20escaped.txt'],
+    ['data/partial%20and raw%.txt', 'data/partial%20and%20raw%25.txt'],
+  ]) {
+    assert.equal(encodePathEntityId(input), expected)
+    assert.equal(encodePathEntityId(expected), expected)
+  }
+
   const files = new Map([
     ['readme.txt', { content: 'hello\n', size: 6, mtimeMs: 1700000000000 }],
     ['data/example.txt', { content: 'hello\n', size: 6, mtimeMs: 1700000000000 }],
@@ -106,6 +117,22 @@ async function main() {
   assert.equal(file.encodingFormat, 'text/plain')
   assert.equal(file.contentSize, '6')
   assert.equal(file.hash, undefined)
+  const specialPath = 'café folder/"quote" %20 and 東京.txt'
+  const specialId = encodePathEntityId(specialPath)
+  const specialCrate = await createDefaultRoCrateWorkspace({
+    rootName: 'special',
+    async listChildren(parent) {
+      if (!parent) return [{ name: 'café folder', relativePath: 'café folder', kind: 'directory' }]
+      if (parent === 'café folder') return [{ name: '"quote" %20 and 東京.txt', relativePath: specialPath, kind: 'file' }]
+      return []
+    },
+  }, { writeIgnoredFile: false })
+  const specialGraph = specialCrate.crate['@graph']
+  assert.ok(specialGraph.some((entity) => entity['@id'] === specialId))
+  assert.deepEqual(
+    specialGraph.find((entity) => entity['@id'] === 'caf%C3%A9%20folder/').hasPart,
+    [{ '@id': specialId }],
+  )
   assert.ok(!graph.some((entity) => entity['@id'] === '.hidden'), 'Root dotfiles are skipped')
   assert.ok(
     !graph.some((entity) => entity['@id'] === 'ro-crate-preview.html'),

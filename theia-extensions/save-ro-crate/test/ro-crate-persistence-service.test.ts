@@ -21,6 +21,7 @@ jest.mock('rockit-loadmask/lib/browser/loadmask-service', () => ({
   LoadMaskService: class LoadMaskService {},
 }))
 jest.mock('rockit-common/lib/browser', () => ({
+  ...jest.requireActual('rockit-common/lib/browser/ro-crate-file-write'),
   RoCrateHtmlGenerator: class RoCrateHtmlGenerator {},
   writeJsonObjectFile: jest.fn(),
   writeUtf8TextFile: jest.fn(),
@@ -112,6 +113,32 @@ describe('RoCratePersistenceService', () => {
     )
     expect(state.isRoCrateDirty(state.roCrate)).toBe(false)
     expect(state.dirty).toBe(false)
+  })
+
+  test('saves large crates with a limited preview without rendering the full graph', async () => {
+    const state = new AppStateService()
+    const crate = {
+      '@graph': Array.from({ length: 5_001 }, (_, index) => ({ '@id': `#${index}` })),
+    }
+    state.roCrate = crate
+    state.dirty = true
+    const generate = jest.fn()
+    const dispose = jest.fn()
+    const persistence = createPersistence(state, generate, dispose)
+    jest.spyOn(persistence as any, 'waitForLoadMaskPaint').mockResolvedValue(undefined)
+    const root = new URI('file:///Users/example/Dataset')
+
+    await expect(persistence.write(root, crate)).resolves.toEqual({ previewLimited: true })
+
+    expect(writeJsonObjectFile).toHaveBeenCalledWith(
+      {}, root.resolve('ro-crate-metadata.json'), crate, expect.any(Function), undefined,
+    )
+    expect(writeUtf8TextFile).toHaveBeenCalledWith(
+      {}, root.resolve('ro-crate-preview.html'), expect.stringContaining('too large'),
+    )
+    expect(generate).not.toHaveBeenCalled()
+    expect(state.isRoCrateDirty(state.roCrate)).toBe(false)
+    expect(dispose).toHaveBeenCalledTimes(1)
   })
 
   test('checks a mounted Drive file before writing and keeps the crate dirty on rejection', async () => {

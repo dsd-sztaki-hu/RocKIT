@@ -15,13 +15,13 @@ import {
   RemoteStorageSaveTarget,
 } from 'remote-storage/lib/browser/remote-storage-save-api'
 import {
+  createLimitedPreview,
+  FULL_PREVIEW_ENTITY_LIMIT,
   RoCrateHtmlGenerator,
   writeJsonObjectFile,
   writeUtf8TextFile,
 } from 'rockit-common/lib/browser'
 import { LoadMaskService } from 'rockit-loadmask/lib/browser/loadmask-service'
-
-const FULL_PREVIEW_ENTITY_LIMIT = 5_000
 
 export interface RoCratePersistenceResult {
   previewLimited: boolean
@@ -205,7 +205,7 @@ export class RoCratePersistenceService {
       })
       const previewUri = rootUri.resolve('ro-crate-preview.html')
       const preview = isLarge
-        ? this.createLimitedPreview(graph.length)
+        ? createLimitedPreview(graph.length)
         : this.htmlGenerator.generate(savedCrate)
       await writeUtf8TextFile(this.fileService, previewUri, preview)
 
@@ -218,26 +218,6 @@ export class RoCratePersistenceService {
       this.appStateService.endRoCrateSave()
       loadMask.dispose()
     }
-  }
-
-  protected createLimitedPreview(entityCount: number): string {
-    const locale = nls.isSelectedLocale('hu') ? 'hu' : 'en'
-    const title = nls.localize('rockit/roCratePreview/title', 'RO-Crate Preview')
-    const entityCountText = entityCount.toLocaleString(locale)
-    const entitySummary = nls.localize(
-      'rockit/roCratePreview/entitySummary',
-      'This crate contains {0} entities.',
-      entityCountText,
-    )
-    const limitedPreview = nls.localize(
-      'rockit/roCratePreview/limitedPreview',
-      'The full HTML preview was not generated because the crate is too large. See {0}.',
-      '<a href="ro-crate-metadata.json">ro-crate-metadata.json</a>',
-    )
-    return `<!doctype html>
-<html lang="${locale}"><head><meta charset="utf-8"><title>${title}</title></head>
-<body><h1>${title}</h1><p>${entitySummary}</p>
-<p>${limitedPreview}</p></body></html>\n`
   }
 
   protected async waitForLoadMaskPaint(): Promise<void> {

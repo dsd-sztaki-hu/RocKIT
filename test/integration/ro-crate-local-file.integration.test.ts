@@ -18,6 +18,7 @@ jest.mock('rockit-loadmask/lib/browser/loadmask-service', () => ({
 }))
 jest.mock('rockit-common/lib/browser', () => ({
   ...jest.requireActual('rockit-common/lib/browser/utf8-text-file'),
+  ...jest.requireActual('rockit-common/lib/browser/ro-crate-file-write'),
   MetadataProfileManager: class MetadataProfileManager {},
   RoCrateHtmlGenerator: class RoCrateHtmlGenerator {},
 }))
@@ -44,6 +45,7 @@ import { RoCrateHistoryService } from 'app-state/lib/browser/state/ro-crate-hist
 import { RoCrateLoaderContribution } from 'app-state/lib/browser/state/ro-crate-loader'
 import { RoCrateHtmlGeneratorImpl } from 'save-ro-crate/lib/browser/ro-crate-html-generator'
 import { RoCratePersistenceService } from 'save-ro-crate/lib/browser/ro-crate-persistence-service'
+import { writeRoCrateFiles } from 'rockit-common/lib/browser'
 
 type Crate = Record<string, any>
 
@@ -75,6 +77,10 @@ const originalCrate: Crate = {
 }
 
 class TemporaryFileService {
+  async resolve(resource: URI): Promise<{ isDirectory: boolean }> {
+    return { isDirectory: (await stat(FileUri.fsPath(resource))).isDirectory() }
+  }
+
   async exists(resource: URI): Promise<boolean> {
     try {
       await stat(FileUri.fsPath(resource))
@@ -208,6 +214,31 @@ const readMetadata = async (workspacePath: string): Promise<Crate> =>
   JSON.parse(await readFile(path.join(workspacePath, 'ro-crate-metadata.json'), 'utf8'))
 
 describe('RO-Crate local file inclusion and omission persistence', () => {
+  it('generates UTF-8-safe anchors for Unicode and quoted IDs', () => {
+    const id = 'caf%C3%A9/東京 "quote".txt'
+    const html = new RoCrateHtmlGeneratorImpl().generate({
+      '@graph': [
+        { '@id': './', '@type': 'Dataset', name: 'Root', hasPart: [{ '@id': id }] },
+        { '@id': id, '@type': 'File', name: '東京 "quote".txt' },
+      ],
+    })
+    const safeId = Buffer.from(id, 'utf8').toString('base64url')
+    expect(html).toContain(`id="entity-${safeId}"`)
+    expect(html).toContain(`href="#${encodeURIComponent(id)}"`)
+    expect(html).toContain('new TextEncoder().encode(id)')
+  })
+
+  it('preserves the actual preview generator error after writing metadata', async () => {
+    const generatorError = new Error('Preview rendering failed for a specific entity')
+    await expect(writeRoCrateFiles(
+      fileService as any,
+      rootUri,
+      originalCrate,
+      { generate: () => { throw generatorError } },
+    )).rejects.toBe(generatorError)
+    expect(await readMetadata(workspacePath)).toEqual(originalCrate)
+  })
+
   let workspacePath: string
   let rootUri: URI
   let fileService: TemporaryFileService
@@ -292,21 +323,21 @@ describe('RO-Crate local file inclusion and omission persistence', () => {
       reopened.appState,
       reopened.history,
     )
-    const metadataBeforeInclude = await readFile(
-      path.join(workspacePath, 'ro-crate-metadata.json'),
-      'utf8',
-    )
     const includeResult = await reopenedServices.operations.includeResources([
       { path: localFilePath, isDirectory: false },
     ])
-    await reopenedServices.operations.persistCurrentState(false)
+    await reopenedServices.operations.persistCurrentState(includeResult.updatedMetadata)
 
-    expect(includeResult).toEqual({ updatedIgnoredRules: true })
+    expect(includeResult).toEqual({
+      updatedIgnoredRules: true,
+      addedDescriptionCount: 2,
+      updatedMetadata: true,
+    })
     expect(reopenedServices.ignoredFiles.isIgnoredPath(localFilePath)).toBe(false)
-    expect(findEntity(reopened.appState.roCrate!, localFilePath)).toBeUndefined()
-    expect(
-      await readFile(path.join(workspacePath, 'ro-crate-metadata.json'), 'utf8'),
-    ).toBe(metadataBeforeInclude)
+    expect(findEntity(reopened.appState.roCrate!, localFilePath)).toMatchObject({ '@type': 'File' })
+    expect(findEntity(reopened.appState.roCrate!, './')?.hasPart).toEqual([{ '@id': 'data/' }])
+    expect(findEntity(reopened.appState.roCrate!, 'data/')?.hasPart).toEqual([{ '@id': localFilePath }])
+    expect(await readMetadata(workspacePath)).toEqual(reopened.appState.roCrate)
     expect(
       await readFile(path.join(workspacePath, '.rockit', 'ignored.txt'), 'utf8'),
     ).not.toContain(localFilePath)
@@ -322,6 +353,6 @@ describe('RO-Crate local file inclusion and omission persistence', () => {
       includedReopen.history,
     ).refresh()
     expect(includedReopen.appState.ignoreList).not.toContain(localFilePath)
-    expect(findEntity(includedReopen.appState.roCrate!, localFilePath)).toBeUndefined()
+    expect(findEntity(includedReopen.appState.roCrate!, localFilePath)).toMatchObject({ '@type': 'File' })
   })
 })
