@@ -202,6 +202,57 @@ describe('RoCrateEditorWidget profile removal history', () => {
 })
 
 describe('RoCrateEditorWidget dirty state', () => {
+  it('forces the embedded editor to remount after a Drive reload', () => {
+    const widget = new RoCrateEditorWidget() as any
+    const mergedCrate = crateWithFileId('merged.jpg')
+    widget.appStateService = { dirty: false, roCrate: mergedCrate, roCrateStructuralErrors: [] }
+    widget.assignedEntityId = './'
+    widget.setDirtyState = jest.fn()
+    widget.updateTitleLabel = jest.fn()
+    widget.update = jest.fn()
+    widget.localCrate = crateWithFileId('original.jpg')
+    const before = (widget.render() as any).props.children
+
+    widget.resetDirtyStateAfterRoCrateReload(mergedCrate)
+    const after = (widget.render() as any).props.children
+
+    expect(widget.localCrate).toBe(mergedCrate)
+    expect(widget.recrateReloadRevision).toBe(1)
+    expect(after.props.crate).toBe(mergedCrate)
+    expect(after.key).not.toBe(before.key)
+    expect(widget.setDirtyState).toHaveBeenCalledWith(false)
+    expect(widget.update).toHaveBeenCalledTimes(1)
+  })
+
+  it('shows a merge preview while keeping the editor unsaved', () => {
+    const widget = new RoCrateEditorWidget() as any
+    const mergedCrate = crateWithFileId('drive-edit.jpg')
+    widget.appStateService = { dirty: true, roCrate: mergedCrate, roCrateStructuralErrors: [] }
+    widget.assignedEntityId = './'
+    widget.setDirtyState = jest.fn()
+    widget.updateTitleLabel = jest.fn()
+    widget.update = jest.fn()
+
+    widget.resetDirtyStateAfterRoCrateReload(mergedCrate)
+    const editor = (widget.render() as any).props.children
+
+    expect(editor.props.crate).toBe(mergedCrate)
+    expect(widget.setDirtyState).toHaveBeenCalledWith(true)
+  })
+
+  it('does not write an approval sidecar merely because approval state was loaded', () => {
+    const widget = new RoCrateEditorWidget() as any
+    const approval = [{ '@id': './', approval: [] }]
+    widget.update = jest.fn()
+    widget.writeRoCrateApprovalFile = jest.fn()
+
+    widget.handleRoCrateApprovalStateChange(approval)
+
+    expect(widget.localRoCrateApproval).toBe(approval)
+    expect(widget.writeRoCrateApprovalFile).not.toHaveBeenCalled()
+    expect(widget.update).toHaveBeenCalledTimes(1)
+  })
+
   it('keeps approval decisions in memory until the editor is saved', async () => {
     const crate = crateWithFileId('dino.jpg')
     const widget = new RoCrateEditorWidget() as any
@@ -300,6 +351,7 @@ describe('RoCrateEditorWidget dirty state', () => {
     widget.persistenceService = {
       write: jest.fn().mockRejectedValueOnce(persistenceError),
     }
+    widget.messageService = { error: jest.fn() }
     widget.writeRoCrateApprovalFile = jest.fn().mockResolvedValue(undefined)
     widget.captureEntityBaseline = jest.fn()
     const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => undefined)
@@ -308,6 +360,9 @@ describe('RoCrateEditorWidget dirty state', () => {
       await widget.save()
 
       expect(widget.appStateService.dirty).toBe(true)
+      expect(widget.messageService.error).toHaveBeenCalledWith(
+        expect.stringContaining('disk unavailable'),
+      )
       expect(widget.captureEntityBaseline).not.toHaveBeenCalled()
       expect(widget.persistPromise).toBeUndefined()
 

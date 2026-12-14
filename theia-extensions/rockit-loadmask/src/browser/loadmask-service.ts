@@ -66,6 +66,7 @@ export class LoadMaskService {
   protected readonly onDidChangeEmitter = new Emitter<LoadMaskState>()
   protected nextId = 0
   protected visible = false
+  protected suspensionCount = 0
   protected showTimer?: ReturnType<typeof setTimeout>
 
   readonly onDidChange: Event<LoadMaskState> = this.onDidChangeEmitter.event
@@ -74,7 +75,8 @@ export class LoadMaskService {
     const operations = Array.from(this.operations.values())
     const current = operations[operations.length - 1]
     return {
-      visible: this.visible && this.operations.size > 0,
+      visible:
+        this.visible && this.operations.size > 0 && this.suspensionCount === 0,
       activeCount: this.operations.size,
       message: current?.message?.trim() || DEFAULT_MESSAGE,
       progress: this.normalizeProgress(current?.progress),
@@ -175,6 +177,24 @@ export class LoadMaskService {
     } finally {
       handle.dispose()
     }
+  }
+
+  /**
+   * Temporarily hides the overlay without completing the operations behind it.
+   * This is intended for modal user interaction required by an active operation.
+   */
+  suspend(): Disposable {
+    ++this.suspensionCount
+    this.fireDidChange()
+    let disposed = false
+    return Disposable.create(() => {
+      if (disposed) {
+        return
+      }
+      disposed = true
+      this.suspensionCount = Math.max(0, this.suspensionCount - 1)
+      this.fireDidChange()
+    })
   }
 
   async cancelCurrent(): Promise<void> {

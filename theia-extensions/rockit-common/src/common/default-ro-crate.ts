@@ -5,6 +5,7 @@
 // ******************************************************************************************
 
 import * as mime from 'mime-types'
+import { encodePathEntityId } from './path-entity-id'
 import {
   DEFAULT_IGNORED_ENTRIES,
   ROCKIT_IGNORE_DIR,
@@ -315,11 +316,11 @@ function buildEntityId(
   if (isDirectory && !combined.endsWith('/')) {
     combined = `${combined}/`
   }
-  return combined
+  return encodePathEntityId(combined)
 }
 
 function normalizeRelativePathForId(inputPath: string): string {
-  let normalized = (inputPath || '').replace(/\\/g, '/').trim()
+  let normalized = (inputPath || '').replace(/\\/g, '/')
   normalized = normalized.replace(/^\.\//, '')
   normalized = normalized.replace(/^\/+/, '')
   normalized = normalized.replace(/\/{2,}/g, '/')

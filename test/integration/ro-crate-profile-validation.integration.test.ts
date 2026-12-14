@@ -18,6 +18,7 @@ jest.mock('rockit-loadmask/lib/browser/loadmask-service', () => ({
 }))
 jest.mock('rockit-common/lib/browser', () => ({
   ...jest.requireActual('rockit-common/lib/browser/utf8-text-file'),
+  ...jest.requireActual('rockit-common/lib/browser/ro-crate-file-write'),
   MetadataProfileManager: class MetadataProfileManager {},
   RoCrateHtmlGenerator: class RoCrateHtmlGenerator {},
 }))
@@ -97,6 +98,10 @@ const originalCrate: Crate = {
 }
 
 class TemporaryFileService {
+  async resolve(resource: URI): Promise<{ isDirectory: boolean }> {
+    return { isDirectory: (await stat(FileUri.fsPath(resource))).isDirectory() }
+  }
+
   async exists(resource: URI): Promise<boolean> {
     try {
       await stat(FileUri.fsPath(resource))
@@ -217,6 +222,7 @@ const createPersistence = (
   persistence.fileService = fileService
   persistence.htmlGenerator = new RoCrateHtmlGeneratorImpl()
   persistence.appStateService = appState
+  persistence.remoteSaveCoordinator = { handles: () => false }
   persistence.loadMaskService = {
     show: jest.fn(() => ({ update: jest.fn(), dispose: jest.fn() })),
   }
@@ -224,12 +230,16 @@ const createPersistence = (
 }
 
 const createValidator = (
+  rootUri: URI,
+  fileService: TemporaryFileService,
   appState: AppStateService,
   profileManager: ReturnType<typeof createProfileManager>,
 ) => {
   const validator = new SchemaValidatorService() as any
   validator.appStateService = appState
   validator.profileManagerService = profileManager
+  validator.workspaceService = { tryGetRoots: () => [{ resource: rootUri }] }
+  validator.fileService = fileService
   return validator as SchemaValidatorService
 }
 
@@ -304,7 +314,7 @@ describe('RO-Crate profile selection and validation persistence', () => {
       convertedPath,
     )
 
-    const validator = createValidator(reopened.appState, reopenedProfileManager)
+    const validator = createValidator(rootUri, fileService, reopened.appState, reopenedProfileManager)
     const errors = await validator.validateEntities(
       reopened.appState.roCrate!,
       baseProfile,
@@ -340,7 +350,7 @@ describe('RO-Crate profile selection and validation persistence', () => {
     )
     expect(correctedReopen.appState.profileList?.[0]?.id).toBe(profileUrl)
     await expect(
-      createValidator(correctedReopen.appState, correctedProfileManager).validateEntities(
+      createValidator(rootUri, fileService, correctedReopen.appState, correctedProfileManager).validateEntities(
         correctedReopen.appState.roCrate!,
         baseProfile,
       ),

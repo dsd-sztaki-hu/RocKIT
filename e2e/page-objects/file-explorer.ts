@@ -51,7 +51,12 @@ export class RocKitFileExplorer {
   }
 
   async addDataSource(label: string): Promise<Locator> {
-    await this.shell.runCommand('Add New Data Source')
+    await this.shell.theia.quickCommandPalette.open()
+    await this.shell.theia.quickCommandPalette.type('Add New Data Source', true)
+    await this.shell.page
+      .locator('.quick-input-widget')
+      .getByText('Local folder', { exact: true })
+      .click()
     const node = this.dataSourceNode(label)
     await node.waitFor({ state: 'visible' })
     return node
