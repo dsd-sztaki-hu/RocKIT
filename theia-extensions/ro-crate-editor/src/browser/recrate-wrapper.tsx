@@ -40,6 +40,7 @@ export const RecrateCrateBuilderWrapper = ({
                                                 entityId,
                                                 scrollToFieldRequest,
                                                 instanceId,
+                                                stateScopeRevision,
                                                 onSaveCrate,
                                                 onSaveRoCrateApproval,
                                                 onNavigation,
@@ -60,6 +61,7 @@ export const RecrateCrateBuilderWrapper = ({
         nonce: number
     }
     instanceId: string
+    stateScopeRevision?: number
     onSaveCrate: (data: any) => void
     onSaveRoCrateApproval: (data: any) => void
     onNavigation: (entity: any) => void
@@ -365,7 +367,7 @@ export const RecrateCrateBuilderWrapper = ({
                 roCrateApproval={roCrateApproval}
                 profile={profile}
                 scrollToFieldRequest={scrollToFieldRequest}
-                stateScopeKey={`theia:${instanceId}`}
+                stateScopeKey={`theia:${instanceId}:reload-${stateScopeRevision ?? 0}`}
                 onAddNewProfileRequest={handleAddNewProfileRequest}
                 onRemoveProfile={onRemoveProfile}
                 entityId={currentEntityId}

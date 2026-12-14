@@ -60,7 +60,7 @@ describe('SchemaValidatorService', () => {
       profileList: [],
     }
     const root = {
-      resolve: jest.fn((id: string) => ({ id })),
+      resolve: jest.fn((id: string) => ({ id, normalizePath() { return this } })),
       isEqualOrParent: jest.fn(() => true),
     }
     ;(service as any).workspaceService = {
@@ -286,6 +286,89 @@ describe('SchemaValidatorService', () => {
         errorCode: 'LOCAL_PAYLOAD_NOT_FOUND',
       }),
     ]))
+  })
+
+  describe('URI-encoded local payloads', () => {
+    const fs = require('node:fs') as typeof import('node:fs')
+    const os = require('node:os') as typeof import('node:os')
+    const path = require('node:path') as typeof import('node:path')
+    const URI = require('@theia/core/lib/common/uri').default
+    let workspacePath: string
+
+    beforeEach(() => {
+      workspacePath = fs.mkdtempSync(path.join(os.tmpdir(), 'rockit-validation-'))
+    })
+
+    afterEach(() => {
+      fs.rmSync(workspacePath, { recursive: true, force: true })
+    })
+
+    function createFilesystemService(): any {
+      const service = createService()
+      service.workspaceService.tryGetRoots.mockReturnValue([
+        { resource: URI.fromFilePath(workspacePath) },
+      ])
+      service.fileService.exists.mockImplementation(async (uri: any) =>
+        fs.existsSync(uri.path.fsPath()),
+      )
+      return service
+    }
+
+    it.each([
+      'árvíztűrő tükörfúrógép',
+      'folder with spaces',
+      '100% complete',
+      'literal%20name',
+      'literal%C3%A1name',
+      'hash#and?question',
+    ])('accepts existing folders and files named %s after metadata edits', async (folder) => {
+      const file = `${folder}.txt`
+      fs.mkdirSync(path.join(workspacePath, folder))
+      fs.writeFileSync(path.join(workspacePath, folder, file), 'example')
+      const folderId = `${encodeURIComponent(folder)}/`
+      const fileId = `${folderId}${encodeURIComponent(file)}`
+      const crate = {
+        '@graph': [
+          { '@id': './', '@type': 'Dataset', name: 'Root' },
+          { '@id': folderId, '@type': 'Dataset', name: folder },
+          { '@id': fileId, '@type': 'File', name: file },
+        ],
+      }
+      const service = createFilesystemService()
+
+      expect(await service.validateEntities(crate, profile)).toBeUndefined()
+      crate['@graph'][0].name = 'Updated title'
+      expect(await service.validateEntitiesTargeted(crate, profile, ['./'])).toBeUndefined()
+      expect(await service.validateEntities(crate, profile)).toBeUndefined()
+      expect(crate['@graph'][2]['@id']).toBe(fileId)
+
+      fs.unlinkSync(path.join(workspacePath, folder, file))
+      const errors = await service.validateEntities(crate, profile)
+      expect(errors).toEqual([
+        expect.objectContaining({
+          entityId: fileId,
+          errorCode: 'LOCAL_PAYLOAD_NOT_FOUND',
+          error: expect.stringContaining(`${folder}/${file}`),
+        }),
+      ])
+    })
+
+    it('accepts an unencoded local path containing a literal percent sign', async () => {
+      fs.writeFileSync(path.join(workspacePath, '100%.txt'), 'example')
+      const service = createFilesystemService()
+
+      expect(await service.validateEntities({
+        '@graph': [{ '@id': '100%.txt', '@type': 'File', name: 'Percent file' }],
+      }, profile)).toBeUndefined()
+    })
+
+    it('keeps decoded relative paths within the workspace', () => {
+      const service = createFilesystemService()
+      const root = URI.fromFilePath(workspacePath)
+
+      expect(service.toLocalPayloadUri(root, '%2E%2E/outside.txt')).toBeUndefined()
+      expect(service.toLocalPayloadUri(root, '%2E%2E%2Foutside.txt')).toBeUndefined()
+    })
   })
 
   it('rechecks local payloads when metadata validation is cached', async () => {

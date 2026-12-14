@@ -38,9 +38,7 @@ export class RoCrateIdConversionDialog extends ReactDialog<boolean> {
         <p>
           {nls.localize(
             'rockit/appState/idConversion/identifierExplanation',
-            'The RO-Crate metadata uses entity identifiers like {0} instead of {1} paths.',
-            'name',
-            'file://./…',
+            'Some file or dataset identifiers in this RO-Crate are not workspace-relative paths.',
           )}
         </p>
         <p>
@@ -53,7 +51,7 @@ export class RoCrateIdConversionDialog extends ReactDialog<boolean> {
         <p>
           {nls.localize(
             'rockit/appState/idConversion/mappingExplanation',
-            'ARP file identifiers will be stored in the workspace export mapping so future updates can target the original remote dataset.',
+            'If this is an ARP RO-Crate, its original file identifiers will also be stored for future repository updates.',
           )}
         </p>
         <p>

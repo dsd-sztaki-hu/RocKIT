@@ -130,6 +130,7 @@ export class RoCrateEditorWidget extends ReactWidget implements Navigatable {
     protected baseProfile: Record<string, any> | undefined
     protected localCompleteProfile: Record<string, any> | undefined
     protected localSelectedEntityId: string | undefined
+    protected recrateReloadRevision = 0
     protected isRefreshingProfile = false
     protected pendingSchemasRefresh = false
     protected pendingSchemasRefreshBaseProfile?: Record<string, any>
@@ -549,11 +550,12 @@ export class RoCrateEditorWidget extends ReactWidget implements Navigatable {
       this.approvalSubscription = this.appStateService.onDidChangeSelector(
           (s) => s.roCrateApproval,
       )((approval) => {
-          this.localRoCrateApproval = approval as RoCrateApprovalFile | undefined
+          this.handleRoCrateApprovalStateChange(
+              approval as RoCrateApprovalFile | undefined,
+          )
           const isDirty = this.appStateService.isRoCrateDirty(this.appStateService.roCrate)
           this.appStateService.dirty = isDirty
           this.setDirtyState(isDirty)
-          this.update()
       })
 
       this.structuralErrorsSubscription = this.appStateService.onDidChangeSelector(
@@ -804,6 +806,17 @@ export class RoCrateEditorWidget extends ReactWidget implements Navigatable {
         this.appStateService.dirty = isDirty
         this.setDirtyState(isDirty)
         this.onContentChangedEmitter.fire()
+        this.update()
+    }
+
+    protected handleRoCrateApprovalStateChange(
+        approval: RoCrateApprovalFile | undefined,
+    ): void {
+        this.localRoCrateApproval = approval
+        // State changes can be caused by loading a workspace and are observed
+        // by every open editor widget. Writing here creates duplicate/racing
+        // Drive saves. Approval decisions stay in memory until a normal
+        // RO-Crate save persists the current sidecar once.
         this.update()
     }
 
@@ -1194,6 +1207,7 @@ export class RoCrateEditorWidget extends ReactWidget implements Navigatable {
                     }}
                 >
                     <RecrateCrateBuilderWrapper
+                        key={`recrate-reload-${this.recrateReloadRevision}`}
                         globalEntityLibraryService={this.globalEntityLibraryService}
                         crate={this.localCrate}
                         roCrateApproval={this.localRoCrateApproval}
@@ -1201,6 +1215,7 @@ export class RoCrateEditorWidget extends ReactWidget implements Navigatable {
                         entityId={this.getActiveEntityId()}
                         scrollToFieldRequest={this.validationFieldScrollRequest}
                         instanceId={this.id}
+                        stateScopeRevision={this.recrateReloadRevision}
                         onSaveCrate={this.handleSaveCrate}
                         onSaveRoCrateApproval={this.handleSaveRoCrateApproval}
                         onNavigation={this.handleNavigation}
@@ -1311,6 +1326,7 @@ export class RoCrateEditorWidget extends ReactWidget implements Navigatable {
     crate: Record<string, any> | undefined = this.appStateService.roCrate,
   ): void {
     this.localCrate = crate
+    ++this.recrateReloadRevision
     const entityId = this.assignedEntityId ?? this.localSelectedEntityId
     if (entityId) {
       this.captureEntityBaseline(entityId, crate)
@@ -2114,6 +2130,11 @@ export class RoCrateEditorWidget extends ReactWidget implements Navigatable {
       await this.persistenceService.write(rootUri, crateData)
     } catch (error) {
       console.error('Failed to persist RO-Crate metadata:', error)
+      this.messageService.error(nls.localize(
+        'rockit/roCrateEditor/saveFailed',
+        'Could not save the RO-Crate: {0}',
+        error instanceof Error ? error.message : String(error),
+      ))
       return
     }
 
@@ -2128,7 +2149,7 @@ export class RoCrateEditorWidget extends ReactWidget implements Navigatable {
 
     this.captureEntityBaseline(
       this.assignedEntityId ?? this.localSelectedEntityId ?? './',
-      crateData,
+      this.appStateService.roCrate,
     )
   }
 

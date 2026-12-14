@@ -326,21 +326,35 @@ export class SchemaValidatorService implements SchemaValidator {
     if (/^[a-z][a-z\d+.-]*:/i.test(trimmed)) {
       return undefined;
     }
-    const resolved = rootUri.resolve(trimmed);
+    // Entity IDs are URI references; resolve expects a decoded filesystem path.
+    // Decode once so a literal percent escape in a filename remains literal.
+    let relativePath = trimmed;
+    try {
+      relativePath = decodeURIComponent(trimmed);
+    } catch {
+      // Also accept existing, unencoded paths containing a literal percent sign.
+    }
+    const resolved = rootUri.resolve(relativePath).normalizePath();
     return rootUri.isEqualOrParent(resolved) ? resolved : undefined;
   }
 
   protected payloadError(entity: Record<string, any>, id: string): ValidationError {
     const rawType = Array.isArray(entity['@type']) ? entity['@type'][0] : entity['@type'];
     const entityType = String(rawType ?? '').split(/[\/#]/).pop() || String(rawType ?? '');
+    let displayPath = id;
+    try {
+      displayPath = decodeURIComponent(id);
+    } catch {
+      // Keep malformed URI references readable without interrupting validation.
+    }
     return {
       path: `$.@graph[${id}].@id`,
       entityId: id,
       entityType,
       fieldName: '@id',
       fieldLabel: 'Local path',
-      error: `The local file or folder referenced by “${id}” does not exist. It may have been moved, renamed, or deleted outside RocKIT.`,
-      error_hu: `A(z) „${id}” hivatkozásban megadott helyi fájl vagy mappa nem létezik. Lehetséges, hogy a RocKIT-en kívül áthelyezték, átnevezték vagy törölték.`,
+      error: `Local file or folder not found: “${displayPath}”. It may have been moved, renamed, or deleted outside RocKIT.`,
+      error_hu: `A helyi fájl vagy mappa nem található: „${displayPath}”. Lehetséges, hogy a RocKIT-en kívül áthelyezték, átnevezték vagy törölték.`,
       errorCode: 'LOCAL_PAYLOAD_NOT_FOUND',
     };
   }

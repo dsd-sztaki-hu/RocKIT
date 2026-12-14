@@ -157,6 +157,7 @@ const createWidget = () => {
   }
   const workspaceService = { tryGetRoots: jest.fn(() => []) }
   const messageService = { info: jest.fn(), warn: jest.fn(), error: jest.fn() }
+  const appStateService = { roCrateStructuralErrors: [] }
 
   const widget = new DataRepositoryManagerWidget(
     messageService as any,
@@ -167,7 +168,7 @@ const createWidget = () => {
     {} as any,
     {} as any,
     {} as any,
-    {} as any,
+    appStateService as any,
     {} as any,
     {} as any,
     {} as any,

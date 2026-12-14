@@ -16,6 +16,7 @@ export default async (): Promise<Config.InitialOptions> => ({
   testEnvironment: 'jsdom',
   setupFiles: ['<rootDir>/configs/jest.integration.setup.js'],
   moduleNameMapper: {
+    '\\.css$': '<rootDir>/configs/jest-style-mock.js',
     '^vscode-languageserver-types': require.resolve('vscode-languageserver-types'),
     '^msgpackr': require.resolve('msgpackr'),
   },

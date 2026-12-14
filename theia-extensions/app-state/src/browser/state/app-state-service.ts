@@ -259,6 +259,20 @@ export class AppStateService {
         }
     }
 
+    getRoCrateSnapshotJson(): string | undefined {
+        if (this.roCrateSnapshot) {
+            return this.roCrateSnapshot
+        }
+        if (this.roCrateSnapshotReference) {
+            try {
+                return JSON.stringify(this.roCrateSnapshotReference)
+            } catch (error) {
+                console.warn('Failed to serialize RO-Crate snapshot:', error)
+            }
+        }
+        return undefined
+    }
+
     markRoCrateSaved(value: AppState['roCrate']): void {
         this.setRoCrateSnapshot(value)
         this.dirty = this.isRoCrateApprovalDirty(this.roCrateApproval)
