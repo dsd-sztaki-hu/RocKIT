@@ -222,7 +222,7 @@ describe('RO-Crate local file inclusion and omission persistence', () => {
         { '@id': id, '@type': 'File', name: '東京 "quote".txt' },
       ],
     })
-    const safeId = Buffer.from(id, 'utf8').toString('base64url')
+    const safeId = Buffer.from(id, 'utf8').toString('hex')
     expect(html).toContain(`id="entity-${safeId}"`)
     expect(html).toContain(`href="#${encodeURIComponent(id)}"`)
     expect(html).toContain('new TextEncoder().encode(id)')
