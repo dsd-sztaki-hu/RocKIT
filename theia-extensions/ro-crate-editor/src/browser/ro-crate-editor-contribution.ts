@@ -109,9 +109,11 @@ export class RoCrateEditorContribution
 
     registry.registerCommand(InitializeRoCrateCommand, {
       isEnabled: () =>
-        !this.appStateService.roCrate || this.appStateService.isROCrateInvalid,
+        (!this.appStateService.roCrate || this.appStateService.isROCrateInvalid) &&
+        this.appStateService.roCrateStructuralErrors.length === 0,
       isVisible: () =>
-        !this.appStateService.roCrate || this.appStateService.isROCrateInvalid,
+        (!this.appStateService.roCrate || this.appStateService.isROCrateInvalid) &&
+        this.appStateService.roCrateStructuralErrors.length === 0,
       execute: async () => {
         const dialog = new ROCrateDialog(
           this.workspaceService,

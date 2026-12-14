@@ -23,7 +23,7 @@ class ArpDeleteOperation {
       throw new Error('The ARP dataset PID is missing from the export target.')
     }
 
-    progress.report({ message: `Deleting ARP draft ${pid}...` })
+    progress.report({ messageKey: 'deletingDraft', message: 'Deleting {0} draft {1}...', messageArgs: ['ARP', pid] })
     const result = await this.clientFactory(repository).deleteDraft(pid)
     if (!result?.ok || this.isError(result.payload)) {
       throw new Error(

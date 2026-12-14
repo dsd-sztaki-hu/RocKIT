@@ -9,6 +9,7 @@ import type { Event } from '@theia/core/lib/common'
 import { inject, injectable, postConstruct } from 'inversify'
 import { type AppState, defaultAppState } from './app-state'
 import { SimpleStateStore, type StateChange } from './state-store'
+import type { RoCrateStructuralError } from '../../common/ro-crate-structural-errors'
 
 const STORAGE_KEY = 'theia-app-state-extension:app-state'
 const LARGE_CRATE_SNAPSHOT_ENTITY_LIMIT = 5_000
@@ -19,6 +20,7 @@ export function cloneDefaultAppState(): AppState {
         ...defaultAppState,
         // copy array to avoid mutation sharing
         notifications: [...defaultAppState.notifications],
+        roCrateStructuralErrors: [...defaultAppState.roCrateStructuralErrors],
     }
 }
 
@@ -28,6 +30,7 @@ export class AppStateService {
     private readonly store = new SimpleStateStore<AppState>(cloneDefaultAppState())
     private roCrateSnapshot?: string
     private roCrateSnapshotReference?: AppState['roCrate']
+    private roCrateApprovalSnapshot = '[]'
     private lastInternalRoCrateSaveAt = 0
     private internalRoCrateSaveCount = 0
     private ignoreListSnapshot?: string
@@ -68,6 +71,8 @@ export class AppStateService {
                         profileList,
                         completeProfile,
                         validationErrors,
+                        profileValidationErrors,
+                        roCrateStructuralErrors,
                         ...restStored
                     } = stored as AppState
 
@@ -149,6 +154,8 @@ export class AppStateService {
             selectedEntityId,
             schemaSelectorContext,
             validationErrors,
+            profileValidationErrors,
+            roCrateStructuralErrors,
             ...persistable
         } = state
         return persistable
@@ -204,6 +211,9 @@ export class AppStateService {
         }
     }
 
+    // Identifies the file that supplied the in-memory crate during workspace changes.
+    roCrateMetadataUri: string | undefined
+
     get roCrate(): AppState['roCrate'] {
         return this.getState().roCrate
     }
@@ -249,10 +259,47 @@ export class AppStateService {
         }
     }
 
+    getRoCrateSnapshotJson(): string | undefined {
+        if (this.roCrateSnapshot) {
+            return this.roCrateSnapshot
+        }
+        if (this.roCrateSnapshotReference) {
+            try {
+                return JSON.stringify(this.roCrateSnapshotReference)
+            } catch (error) {
+                console.warn('Failed to serialize RO-Crate snapshot:', error)
+            }
+        }
+        return undefined
+    }
+
     markRoCrateSaved(value: AppState['roCrate']): void {
         this.setRoCrateSnapshot(value)
-        this.dirty = false
+        this.dirty = this.isRoCrateApprovalDirty(this.roCrateApproval)
         this.lastInternalRoCrateSaveAt = Date.now()
+    }
+
+    setRoCrateApprovalSnapshot(value: AppState['roCrateApproval']): void {
+        try {
+            this.roCrateApprovalSnapshot = JSON.stringify(value ?? [])
+        } catch (error) {
+            console.warn('Failed to snapshot RO-Crate approval state:', error)
+            this.roCrateApprovalSnapshot = '[]'
+        }
+    }
+
+    markRoCrateApprovalSaved(value: AppState['roCrateApproval']): void {
+        this.setRoCrateApprovalSnapshot(value)
+        this.dirty = this.isRoCrateDirty(this.roCrate)
+    }
+
+    isRoCrateApprovalDirty(value: AppState['roCrateApproval']): boolean {
+        try {
+            return JSON.stringify(value ?? []) !== this.roCrateApprovalSnapshot
+        } catch (error) {
+            console.warn('Failed to compare RO-Crate approval snapshot:', error)
+            return true
+        }
     }
 
     beginRoCrateSave(): void {
@@ -273,18 +320,21 @@ export class AppStateService {
 
     isRoCrateDirty(value: AppState['roCrate']): boolean {
         if (!value) {
-            return false
+            return this.isRoCrateApprovalDirty(this.roCrateApproval)
         }
+        let crateDirty: boolean
         if (this.roCrateSnapshotReference) {
-            return this.roCrateSnapshotReference !== value
+            crateDirty = this.roCrateSnapshotReference !== value
+        } else {
+            try {
+                const current = JSON.stringify(value)
+                crateDirty = this.roCrateSnapshot !== current
+            } catch (error) {
+                console.warn('Failed to compare RO-Crate snapshot:', error)
+                crateDirty = true
+            }
         }
-        try {
-            const current = JSON.stringify(value)
-            return this.roCrateSnapshot !== current
-        } catch (error) {
-            console.warn('Failed to compare RO-Crate snapshot:', error)
-            return true
-        }
+        return crateDirty || this.isRoCrateApprovalDirty(this.roCrateApproval)
     }
 
     setIgnoreListSnapshot(value: AppState['ignoreList']): void {
@@ -369,6 +419,43 @@ export class AppStateService {
         this.updateState({ isROCrateInvalid: value })
     }
 
+    get roCrateStructuralErrors(): AppState['roCrateStructuralErrors'] {
+        return this.getState().roCrateStructuralErrors
+    }
+    set roCrateStructuralErrors(value: AppState['roCrateStructuralErrors']) {
+        this.updateState((previous) => ({
+            roCrateStructuralErrors: value,
+            validationErrors: this.combineValidationErrors(value, previous.profileValidationErrors),
+        }))
+    }
+
+    /** A newly loaded crate must not inherit profile errors from the previous crate. */
+    resetValidationForLoadedCrate(structuralErrors: RoCrateStructuralError[]): void {
+        this.updateState({
+            roCrateStructuralErrors: structuralErrors,
+            profileValidationErrors: [],
+            validationErrors: this.combineValidationErrors(structuralErrors, []),
+        })
+    }
+
+    private combineValidationErrors(
+        structural: RoCrateStructuralError[],
+        profile: AppState['profileValidationErrors'],
+    ): AppState['validationErrors'] {
+        const structuralEntries: NonNullable<AppState['validationErrors']> = structural.map((issue) => ({
+            path: issue.code === 'missing-context' ? '$.@context' : '$.@graph',
+            entityId: '',
+            entityType: 'RO-Crate structure',
+            fieldName: issue.code === 'missing-context' ? '@context' : '@graph',
+            fieldLabel: issue.code === 'missing-descriptor' ? 'Metadata descriptor' :
+                issue.code === 'missing-context' ? '@context' : '@graph',
+            error: issue.message,
+            error_hu: '',
+            errorCode: `RO_CRATE_${issue.code.replace(/-/g, '_').toUpperCase()}`,
+        }))
+        return [...structuralEntries, ...(profile ?? [])]
+    }
+
     get dirty(): AppState['dirty'] {
         return this.getState().dirty
     }
@@ -446,7 +533,10 @@ export class AppStateService {
         return this.getState().validationErrors
     }
     set validationErrors(value: AppState['validationErrors']) {
-        this.updateState({ validationErrors: value })
+        this.updateState((previous) => ({
+            profileValidationErrors: value,
+            validationErrors: this.combineValidationErrors(previous.roCrateStructuralErrors, value),
+        }))
     }
 
     get fileExplorerFiltersVisible(): AppState['fileExplorerFiltersVisible'] {
@@ -469,4 +559,12 @@ export class AppStateService {
     set nativeAgentActivityExpanded(value: AppState['nativeAgentActivityExpanded']) {
         this.updateState({ nativeAgentActivityExpanded: value })
     }
+
+    get profileValidationErrors(): AppState['profileValidationErrors'] {
+        return this.getState().profileValidationErrors;
+    }
+    set profileValidationErrors(value: AppState['profileValidationErrors']) {
+        this.validationErrors = value;
+    }
+
 }

@@ -30,6 +30,7 @@ import { DataverseMetadataMappingService } from './dataverse-metadata-mapping-se
 import {
   appendExportLogEvent,
   ExportLogEntry,
+  matchesExportRepository,
   normalizeExportLogEntries,
   serializeExportLogEntries,
 } from './export-log'
@@ -453,6 +454,7 @@ export class NativeDataverseExportService {
       || this.buildPidTarget(persistentId)
       || persistentId
     await this.appendExportLog(rootUri, {
+      repositoryId: repository.id,
       target,
       repository: baseUrl,
       mappingFile: mappingFileName,
@@ -597,6 +599,7 @@ export class NativeDataverseExportService {
         remote.persistentId
       await this.saveEntityIdMapping(rootUri, mappingFileName, active.mapping)
       await this.appendExportLog(rootUri, {
+        repositoryId: repository.id,
         target,
         repository: baseUrl,
         mappingFile: mappingFileName,
@@ -638,6 +641,7 @@ export class NativeDataverseExportService {
     } catch (error) {
       if (active.logStarted && active.target) {
         await this.appendExportLog(rootUri, {
+          repositoryId: repository.id,
           target: active.target,
           repository: this.normalizeBaseUrl(repository.baseUrl),
           mappingFile: mappingFileName,
@@ -688,6 +692,7 @@ export class NativeDataverseExportService {
         active.mapping,
       )
       await this.appendExportLog(active.rootUri, {
+        repositoryId: active.repository.id,
         target: active.target,
         repository: baseUrl,
         mappingFile: active.mappingFileName,
@@ -893,6 +898,7 @@ export class NativeDataverseExportService {
     this.activeProviderUpdates.set(operationId, active)
     await this.saveEntityIdMapping(rootUri, plan.mappingFileName, active.mapping)
     await this.appendExportLog(rootUri, {
+      repositoryId: repository.id,
       target,
       repository: baseUrl,
       mappingFile: plan.mappingFileName,
@@ -950,6 +956,7 @@ export class NativeDataverseExportService {
       }
       await this.saveEntityIdMapping(rootUri, plan.mappingFileName, active.mapping)
       await this.appendExportLog(rootUri, {
+        repositoryId: repository.id,
         target,
         repository: baseUrl,
         mappingFile: plan.mappingFileName,
@@ -970,6 +977,7 @@ export class NativeDataverseExportService {
       }
     } catch (error) {
       await this.appendExportLog(rootUri, {
+        repositoryId: repository.id,
         target,
         repository: baseUrl,
         mappingFile: plan.mappingFileName,
@@ -1170,6 +1178,7 @@ export class NativeDataverseExportService {
       this.buildPidTarget(exportTarget.persistentId) || exportTarget.persistentId
     await this.appendExportLog(rootUri, {
       ...exportTarget.exportLogEntry,
+      repositoryId: repository.id,
       target,
       crosswalkFile: crosswalkId,
       syncType: 'sync',
@@ -1212,13 +1221,13 @@ export class NativeDataverseExportService {
         mappedRemoteResult.crate,
         options.metadataMode,
       )
-      await this.fileService.writeFile(
-        metadataUri,
-        BinaryBuffer.fromString(`${JSON.stringify(synchronizedCrate, null, 2)}\n`),
-      )
+      this.appStateService.roCrate = synchronizedCrate
+      this.appStateService.dirty = true
+      await this.roCratePersistenceService.write(rootUri, synchronizedCrate)
       await this.saveEntityIdMapping(
         rootUri, exportTarget.exportLogEntry.mappingFile, exportTarget.mapping)
       await this.appendExportLog(rootUri, {
+        repositoryId: repository.id,
         target,
         repository: baseUrl,
         mappingFile: exportTarget.exportLogEntry.mappingFile,
@@ -1241,6 +1250,7 @@ export class NativeDataverseExportService {
       }
     } catch (error) {
       await this.appendExportLog(rootUri, {
+        repositoryId: repository.id,
         target,
         repository: baseUrl,
         mappingFile: exportTarget.exportLogEntry.mappingFile,
@@ -1534,7 +1544,7 @@ export class NativeDataverseExportService {
       const baseUrl = this.normalizeBaseUrl(repository.baseUrl)
       const latestByMappingFile = new Map<string, DataRepositoryExportTarget>()
       for (const entry of entries) {
-        if (this.normalizeBaseUrl(entry.repository) !== baseUrl) {
+        if (!matchesExportRepository(entry, repository)) {
           continue
         }
         const pid = this.extractPidFromTarget(entry.target)
@@ -1545,6 +1555,7 @@ export class NativeDataverseExportService {
           pid,
           target: this.buildDataverseDatasetUrl(baseUrl, pid) ?? entry.target,
           repository: entry.repository,
+          repositoryId: entry.repositoryId,
           mappingFile: entry.mappingFile,
           crosswalkFile: entry.crosswalkFile,
           lastSuccessfulActionAt: entry.lastSuccessfulActionAt,
@@ -2335,12 +2346,11 @@ export class NativeDataverseExportService {
     const entries = await this.readExportLogEntries(
       rootUri.resolve('.rockit').resolve(EXPORT_LOG_FILE_NAME),
     )
-    const baseUrl = this.normalizeBaseUrl(repository.baseUrl)
     const matchingEntries = [...entries]
       .reverse()
       .filter(
         (candidate) =>
-          this.normalizeBaseUrl(candidate.repository) === baseUrl &&
+          matchesExportRepository(candidate, repository) &&
           !!this.extractPidFromTarget(candidate.target),
       )
     const selectedEntry = selectedTarget
@@ -2356,6 +2366,7 @@ export class NativeDataverseExportService {
         ? {
             target: selectedTarget.target,
             repository: selectedTarget.repository,
+            repositoryId: selectedTarget.repositoryId,
             mappingFile: selectedTarget.mappingFile,
             crosswalkFile: selectedTarget.crosswalkFile,
             syncType: selectedTarget.syncType,
@@ -2664,7 +2675,7 @@ export class NativeDataverseExportService {
     if (!trimmed) {
       return undefined
     }
-    if (/^file:\/\//i.test(trimmed)) {
+    if (/^(?:file|gdrive):\/\//i.test(trimmed)) {
       return new URI(trimmed)
     }
     if (

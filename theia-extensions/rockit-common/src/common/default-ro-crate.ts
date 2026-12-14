@@ -5,6 +5,7 @@
 // ******************************************************************************************
 
 import * as mime from 'mime-types'
+import { encodePathEntityId } from './path-entity-id'
 import {
   DEFAULT_IGNORED_ENTRIES,
   ROCKIT_IGNORE_DIR,
@@ -34,10 +35,8 @@ export interface DefaultRoCrateWorkspaceAdapter {
 }
 
 export interface DefaultRoCrateWorkspaceOptions {
-  datePublished?: string
   existingIgnoredEntries?: readonly string[]
   writeIgnoredFile?: boolean
-  rootDatasetDescription?: string
 }
 
 export interface DefaultRoCrateIgnoredFilePlan {
@@ -80,10 +79,7 @@ export async function createDefaultRoCrateWorkspace(
   graph.push({
     '@id': './',
     '@type': 'Dataset',
-    name: humanizeDatasetName(adapter.rootName) || 'Root Dataset',
-    description:
-      options.rootDatasetDescription ?? `RO-Crate for the workspace: ${adapter.rootName}`,
-    datePublished: options.datePublished ?? new Date().toISOString(),
+    name: './',
     hasPart: rootHasPart,
   })
 
@@ -92,7 +88,6 @@ export async function createDefaultRoCrateWorkspace(
     '@type': 'CreativeWork',
     conformsTo: { '@id': 'https://w3id.org/ro/crate/1.1' },
     about: { '@id': './' },
-    directoryLabel: '',
     name: RO_CRATE_METADATA_FILE,
   })
 
@@ -250,7 +245,7 @@ async function scanEntry(
       '@id': entityId,
       '@type': 'Dataset',
       name: humanizeDatasetName(name),
-      directoryLabel,
+      ...(directoryLabel ? { directoryLabel } : {}),
       hasPart,
     }
     context.graph.push(dirEntity)
@@ -279,11 +274,9 @@ async function scanEntry(
     '@id': entityId,
     '@type': 'File',
     name,
-    directoryLabel,
+    ...(directoryLabel ? { directoryLabel } : {}),
     encodingFormat: mime.lookup(name) || 'application/octet-stream',
     contentSize: typeof entry.size === 'number' ? `${entry.size}` : undefined,
-    dateModified:
-      typeof entry.mtimeMs === 'number' ? new Date(entry.mtimeMs).toISOString() : undefined,
     ...(hash ? { hash } : {}),
   }
   adapter.onFileScanned?.()
@@ -323,11 +316,11 @@ function buildEntityId(
   if (isDirectory && !combined.endsWith('/')) {
     combined = `${combined}/`
   }
-  return combined
+  return encodePathEntityId(combined)
 }
 
 function normalizeRelativePathForId(inputPath: string): string {
-  let normalized = (inputPath || '').replace(/\\/g, '/').trim()
+  let normalized = (inputPath || '').replace(/\\/g, '/')
   normalized = normalized.replace(/^\.\//, '')
   normalized = normalized.replace(/^\/+/, '')
   normalized = normalized.replace(/\/{2,}/g, '/')

@@ -47,6 +47,26 @@ class InMemoryStorageService implements StorageService {
 }
 
 describe('AppStateService', () => {
+  it('keeps structural errors visible when profile validation is updated', () => {
+    const service = new AppStateService()
+    service.resetValidationForLoadedCrate([{ code: 'missing-context', message: 'Missing @context' }])
+    expect(service.validationErrors?.map((error) => error.errorCode)).toEqual(['RO_CRATE_MISSING_CONTEXT'])
+
+    const profileError = {
+      path: '$.@graph[./].name', entityId: './', entityType: 'Dataset',
+      fieldName: 'name', fieldLabel: 'Name', error: 'Required', error_hu: '', errorCode: 'REQUIRED',
+    }
+    service.validationErrors = [profileError]
+    expect(service.validationErrors?.map((error) => error.errorCode)).toEqual([
+      'RO_CRATE_MISSING_CONTEXT', 'REQUIRED',
+    ])
+
+    service.validationErrors = []
+    expect(service.validationErrors?.map((error) => error.errorCode)).toEqual(['RO_CRATE_MISSING_CONTEXT'])
+    service.resetValidationForLoadedCrate([])
+    expect(service.validationErrors).toEqual([])
+  })
+
   it('can update and read state', async () => {
     const container = new Container()
     container.bind(StorageService).to(InMemoryStorageService).inSingletonScope()
@@ -98,16 +118,55 @@ describe('AppStateService', () => {
 
     service.roCrate = original
     service.markRoCrateSaved(original)
+    expect(JSON.parse(service.getRoCrateSnapshotJson()!)).toEqual(original)
     expect(service.dirty).toBe(false)
     expect(service.isRoCrateDirty(original)).toBe(false)
 
     service.roCrate = edited
     service.dirty = service.isRoCrateDirty(edited)
     expect(service.dirty).toBe(true)
+    expect(JSON.parse(service.getRoCrateSnapshotJson()!)).toEqual(original)
 
     service.markRoCrateSaved(edited)
+    expect(JSON.parse(service.getRoCrateSnapshotJson()!)).toEqual(edited)
     expect(service.dirty).toBe(false)
     expect(service.isRoCrateDirty(edited)).toBe(false)
     expect(service.isRoCrateDirty(original)).toBe(true)
+  })
+
+  it('keeps approval changes dirty until the approval sidecar is saved', () => {
+    const container = new Container()
+    container.bind(StorageService).to(InMemoryStorageService).inSingletonScope()
+    container.bind(AppStateService).toSelf().inSingletonScope()
+    const service = container.get(AppStateService)
+    const crate = {
+      '@graph': [{ '@id': './', '@type': 'Dataset', name: 'Dataset' }],
+    }
+    const pendingApproval = [{
+      '@id': './',
+      approval: [{
+        propertyName: 'name',
+        previousValue: 'Original',
+        operation: 'update' as const,
+        approved: false,
+        timestamp: '2026-11-17T00:00:00.000Z',
+      }],
+    }]
+
+    service.roCrate = crate
+    service.roCrateApproval = pendingApproval
+    service.setRoCrateSnapshot(crate)
+    service.setRoCrateApprovalSnapshot(pendingApproval)
+    service.dirty = false
+
+    service.roCrateApproval = []
+    expect(service.isRoCrateDirty(crate)).toBe(true)
+
+    service.markRoCrateSaved(crate)
+    expect(service.dirty).toBe(true)
+
+    service.markRoCrateApprovalSaved([])
+    expect(service.dirty).toBe(false)
+    expect(service.isRoCrateDirty(crate)).toBe(false)
   })
 })

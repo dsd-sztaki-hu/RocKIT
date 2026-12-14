@@ -4,19 +4,30 @@
 // SPDX-License-Identifier: Apache-2.0
 // ******************************************************************************************
 
-import { injectable } from '@theia/core/shared/inversify'
+import { inject, injectable } from '@theia/core/shared/inversify'
 import { MenuModelRegistry, nls } from '@theia/core'
 import { GlobalEntityLibraryWidget } from './global-entity-library-widget'
 import { AbstractViewContribution } from '@theia/core/lib/browser'
 import { Command, CommandRegistry } from '@theia/core/lib/common/command'
+import { GlobalEntityLibraryService } from './global-entity-library-service'
 
 export const GlobalEntityLibraryCommand: Command = {
     id: 'global-entity-library:open',
     label: nls.localize('rockit/globalEntities/open', 'Open Global Entity Library'),
 }
 
+export const ToggleAutomaticGlobalEntityImport: Command = {
+    id: 'global-entity-library:toggle-automatic-import',
+    label: nls.localize(
+        'rockit/menu/automaticGlobalEntityImport',
+        'Toggle Global Entity Sync',
+    ),
+}
+
 @injectable()
 export class GlobalEntityLibraryContribution extends AbstractViewContribution<GlobalEntityLibraryWidget> {
+    @inject(GlobalEntityLibraryService)
+    protected readonly libraryService: GlobalEntityLibraryService
 
     /**
      * `AbstractViewContribution` handles the creation and registering
@@ -56,6 +67,11 @@ export class GlobalEntityLibraryContribution extends AbstractViewContribution<Gl
     registerCommands(commands: CommandRegistry): void {
         commands.registerCommand(GlobalEntityLibraryCommand, {
             execute: () => this.openView({ activate: true, reveal: true }),
+        })
+        commands.registerCommand(ToggleAutomaticGlobalEntityImport, {
+            execute: () => this.libraryService.toggleAutomaticImport(),
+            isEnabled: () => this.libraryService.canToggleAutomaticImport(),
+            isToggled: () => this.libraryService.isAutomaticImportEnabled(),
         })
     }
 

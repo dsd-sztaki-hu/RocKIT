@@ -25,7 +25,7 @@ import { FrontendApplicationStateService } from '@theia/core/lib/browser/fronten
 import { ProgressService } from '@theia/core/lib/common/progress-service';
 import { Deferred } from '@theia/core/lib/common/promise-util';
 import { Disposable } from '@theia/core/lib/common/disposable';
-import { DataSourceService } from 'data-sources/lib/browser/data-source-service';
+import { DataSourceService } from 'data-sources/lib/browser';
 import { nls } from '@theia/core/lib/common/nls';
 
 @injectable()
@@ -48,6 +48,8 @@ export class FileNavigatorModel extends FileTreeModel {
     }
 
     protected readonly pendingBusyProgress = new Map<string, Deferred<void>>();
+    protected rootInitialized = false;
+    protected rootUpdateSequence = 0;
     protected reportBusyProgress(): void {
         this.toDispose.push(this.onDidChangeBusy(node => {
             const pending = this.pendingBusyProgress.get(node.id);
@@ -73,18 +75,35 @@ export class FileNavigatorModel extends FileTreeModel {
     }
 
     protected async initializeRoot(): Promise<void> {
+        // Remote workspaces publish a provisional root while their filesystem
+        // provider activates, then fire the real workspace change once the
+        // folder resolves. Subscribe before awaiting startup so that transition
+        // cannot happen between the initial tree build and listener setup.
+        this.toDispose.push(this.workspaceService.onWorkspaceChanged(() => {
+            if (this.rootInitialized) {
+                void this.updateRoot();
+            }
+        }));
+        this.toDispose.push(this.workspaceService.onWorkspaceLocationChanged(() => {
+            if (this.rootInitialized) {
+                void this.updateRoot();
+            }
+        }));
+        this.toDispose.push(this.dataSourceService.onDidChange(() => {
+            if (this.rootInitialized) {
+                void this.updateRoot();
+            }
+        }));
         await Promise.all([
             this.applicationState.reachedState('initialized_layout'),
             this.workspaceService.roots,
             this.dataSourceService.ready
         ]);
+        this.rootInitialized = true;
         await this.updateRoot();
         if (this.toDispose.disposed) {
             return;
         }
-        this.toDispose.push(this.workspaceService.onWorkspaceChanged(() => this.updateRoot()));
-        this.toDispose.push(this.workspaceService.onWorkspaceLocationChanged(() => this.updateRoot()));
-        this.toDispose.push(this.dataSourceService.onDidChange(() => this.updateRoot()));
         if (this.selectedNodes.length) {
             return;
         }
@@ -130,7 +149,13 @@ export class FileNavigatorModel extends FileTreeModel {
     }
 
     protected async updateRoot(): Promise<void> {
-        this.root = await this.createRoot();
+        const sequence = ++this.rootUpdateSequence;
+        const root = await this.createRoot();
+        // Resolving remote folders and data sources is asynchronous. Never let
+        // an older, incomplete tree overwrite a newer workspace update.
+        if (sequence === this.rootUpdateSequence && !this.toDispose.disposed) {
+            this.root = root;
+        }
     }
 
     protected async createRoot(): Promise<TreeNode | undefined> {
@@ -181,7 +206,7 @@ export class FileNavigatorModel extends FileTreeModel {
             }
             try {
                 const stat = await this.fileService.resolve(uri);
-                if (!stat || !stat.isDirectory) {
+                if (!stat) {
                     continue;
                 }
                 const node = await this.tree.createDataSourceRoot(stat, workspaceNode);
@@ -258,8 +283,8 @@ export class FileNavigatorModel extends FileTreeModel {
                 }
                 return node;
             }
-            // shouldn't happen, root node is always directory, i.e. expandable
-            return undefined;
+            // A single-file data source is itself the root.
+            return node;
         }
 
         // fail stop condition

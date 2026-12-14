@@ -37,6 +37,10 @@ file, then includes it back and verifies it remains intentionally undescribed.
 both missing and malformed metadata, then verifies the generated crate, preview,
 ignore store, editor state, and preservation of the real local payload.
 
+`electron-structural-recovery.e2e.spec.ts` opens crates missing `@context` or
+`@graph`, checks the Validation Errors panel and blocked editor, then verifies
+consented repair or regeneration, an untouched backup, and restored editor access.
+
 `electron-package-commands.e2e.spec.ts` creates and inspects a normal ZIP via a
 mocked native Save dialog, then verifies the Electron-only reveal and system-
 editor commands reach mocked main-process shell boundaries without opening OS
