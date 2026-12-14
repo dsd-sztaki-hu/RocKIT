@@ -132,5 +132,6 @@ function printCoverageTable() {
   console.log('HTML reports are in each measured workspace’s coverage directory.')
 }
 
+run(process.execPath, ['--test', path.join(root, 'scripts/ensure-electron-runtime.test.cjs')])
 for (const suite of suites) runWorkspace(suite)
 if (coverage) printCoverageTable()

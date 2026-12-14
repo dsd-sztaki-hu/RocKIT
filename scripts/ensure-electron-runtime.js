@@ -10,10 +10,6 @@ const electronPackagePath = require.resolve('electron/package.json', {
 })
 const electronPackageRoot = path.dirname(electronPackagePath)
 const electronPackage = require(electronPackagePath)
-const ffmpegPackagePath = require.resolve('@theia/ffmpeg/package.json', {
-  paths: [projectRoot],
-})
-const ffmpegPackageRoot = path.dirname(ffmpegPackagePath)
 const nodeGypPackageRoot = path.dirname(
   require.resolve('node-gyp/package.json', {
     paths: [projectRoot],
@@ -119,54 +115,61 @@ const ensureRipgrepBinary = () => {
   )
 }
 
-const canLoadFfmpegAddon = () => {
-  try {
-    const ffmpeg = require(path.join(ffmpegPackageRoot, 'lib', 'ffmpeg.js'))
-    ffmpeg._loadFfmpegNativeAddon()
-    return true
-  } catch {
-    return false
-  }
-}
+// These addons use Node-API, so a build for the current Node runtime is also
+// compatible with Electron. Check each binary rather than Theia's rebuild cache:
+// Yarn can replace a package without removing the .browser_modules cache marker.
+const nativeAddons = [
+  { name: '@theia/ffmpeg', binary: 'ffmpeg.node', exportName: 'codecs' },
+  { name: 'native-keymap', binary: 'keymapping.node', exportName: 'getKeyMap' },
+  { name: 'drivelist', binary: 'drivelist.node', exportName: 'list', napiVersion: 8 },
+  { name: 'keytar', binary: 'keytar.node', exportName: 'getPassword', napiVersion: 3 },
+]
 
-const ensureFfmpegAddon = () => {
-  if (canLoadFfmpegAddon()) {
+const ensureNativeAddon = ({ name, binary, exportName, napiVersion }) => {
+  const packageRoot = path.dirname(
+    require.resolve(`${name}/package.json`, { paths: [projectRoot] }),
+  )
+  const bindingPath = path.join(packageRoot, 'build', 'Release', binary)
+  const canLoad = () => {
+    try {
+      // Some public entry points load lazily and swallow binding errors.
+      // Loading the binary directly detects missing and incompatible addons.
+      return typeof require(bindingPath)[exportName] === 'function'
+    } catch {
+      return false
+    }
+  }
+
+  if (canLoad()) {
     return
   }
 
-  console.log(
-    'Theia FFmpeg native helper is missing or incompatible; rebuilding it now...',
-  )
-
-  const rebuildResult = spawnSync(
-    process.execPath,
-    [path.join(nodeGypPackageRoot, 'bin', 'node-gyp.js'), 'rebuild'],
-    {
-      cwd: ffmpegPackageRoot,
-      env: process.env,
-      stdio: 'inherit',
-    },
-  )
+  console.log(`${name} native helper is missing or incompatible; rebuilding it now...`)
+  const args = [path.join(nodeGypPackageRoot, 'bin', 'node-gyp.js'), 'rebuild']
+  if (napiVersion !== undefined) {
+    args.push(`--napi_build_version=${napiVersion}`)
+  }
+  const rebuildResult = spawnSync(process.execPath, args, {
+    cwd: packageRoot,
+    env: process.env,
+    stdio: 'inherit',
+  })
 
   if (rebuildResult.error) {
-    throw new Error(
-      `Failed to run node-gyp for @theia/ffmpeg: ${rebuildResult.error.message}`,
-    )
+    throw new Error(`Failed to run node-gyp for ${name}: ${rebuildResult.error.message}`)
   }
 
-  if (rebuildResult.status !== 0 || !canLoadFfmpegAddon()) {
-    throw new Error(
-      'Theia FFmpeg native helper could not be built. Check the native build prerequisites for your platform.',
-    )
+  if (rebuildResult.status !== 0 || !canLoad()) {
+    throw new Error(`${name} native helper could not be built. Check the native build prerequisites for your platform.`)
   }
 
-  console.log('Theia FFmpeg native helper is ready.')
+  console.log(`${name} native helper is ready.`)
 }
 
 try {
   ensureRipgrepBinary()
   ensureElectronRuntime()
-  ensureFfmpegAddon()
+  nativeAddons.forEach(ensureNativeAddon)
 } catch (error) {
   console.error(error.message)
   process.exit(1)
