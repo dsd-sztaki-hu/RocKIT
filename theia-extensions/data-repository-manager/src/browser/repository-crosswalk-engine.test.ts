@@ -12,6 +12,8 @@ import {
 } from 'crosswalk-manager/lib/browser/zenodo-crosswalk-engine'
 import registeredCrosswalk = require('./crosswalks/arp-zenodo-crosswalk.json')
 import schemaCrosswalk = require('./crosswalks/schema-org-zenodo-crosswalk.json')
+import arpInvenioCrosswalk = require('./crosswalks/arp-invenio-crosswalk.json')
+import schemaInvenioCrosswalk = require('./crosswalks/schema-org-invenio-crosswalk.json')
 
 const minimalCrate = (): Record<string, unknown> => ({
   '@context': 'https://w3id.org/ro/crate/1.1/context',
@@ -27,6 +29,15 @@ const minimalCrate = (): Record<string, unknown> => ({
 })
 
 describe('application repository crosswalk engine', () => {
+  it('keeps independent InvenioRDM copies with the same initial mappings', () => {
+    expect(arpInvenioCrosswalk.id).toBe('arp-invenio')
+    expect(schemaInvenioCrosswalk.id).toBe('schema-org-invenio')
+    expect(buildZenodoMetadataFromCrosswalk(minimalCrate(), arpInvenioCrosswalk).metadata)
+      .toEqual(buildZenodoMetadataFromCrosswalk(minimalCrate(), registeredCrosswalk).metadata)
+    expect(buildZenodoMetadataFromCrosswalk(minimalCrate(), schemaInvenioCrosswalk).metadata)
+      .toEqual(buildZenodoMetadataFromCrosswalk(minimalCrate(), schemaCrosswalk).metadata)
+  })
+
   it('maps an RO-Crate root dataset to repository metadata', () => {
     const result = buildZenodoMetadataFromCrosswalk(minimalCrate(), schemaCrosswalk)
 

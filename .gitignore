@@ -29,6 +29,7 @@ dist
 !electron-app/electron-main.js
 *.tsbuildinfo
 .env
+/storage-plugins/google-drive-storage-provider/src/google-drive-oauth-build.json
 .claude/
 .venv-crosswalk/
 .pystow-crosswalk/

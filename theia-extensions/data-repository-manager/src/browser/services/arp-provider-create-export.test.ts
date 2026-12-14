@@ -58,6 +58,24 @@ function fixture() {
 }
 
 describe('ARP plugin create export completion', () => {
+  it('records ARP percent-encoded folder Dataset IDs in the mapping', async () => {
+    const f = fixture()
+    const localId = 'árvíztűrő tükörfúrógép'
+    const remoteId = `${encodeURIComponent(localId)}/`
+    f.plan.crate['@graph'].push({ '@id': localId, '@type': 'Dataset' })
+    f.remote.processedRemoteCrate = { '@graph': [
+      { '@id': './', '@type': 'Dataset' },
+      { '@id': remoteId, '@type': 'Dataset' },
+    ] }
+    f.remote.uploadIdMapping[localId] = localId
+
+    await f.service.exportToArpWithProvider(
+      f.repository, f.collection, f.metadata, async () => f.remote, 'crosswalk-id')
+
+    expect(f.saveEntityIdMapping).toHaveBeenLastCalledWith(
+      expect.anything(), 'mapping.json', expect.objectContaining({ [localId]: remoteId }))
+  })
+
   it('uses the selected crosswalk for create and the logged crosswalk for update and sync', async () => {
     const { service, repository } = fixture()
     const root = new URI('file:///workspace')

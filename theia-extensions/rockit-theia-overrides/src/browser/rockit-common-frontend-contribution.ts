@@ -16,7 +16,9 @@ import {
 import { Widget } from '@theia/core/lib/browser/widgets'
 import { UNTITLED_SCHEME } from '@theia/core/lib/common'
 import { nls } from '@theia/core/lib/common/nls'
-import { injectable } from '@theia/core/shared/inversify'
+import { inject, injectable } from '@theia/core/shared/inversify'
+import { AppStateService } from 'app-state/lib/browser/state/app-state-service'
+import { RemoteChangesReviewService } from 'remote-storage/lib/browser/remote-changes-review-service'
 import { RoCrateEditorWidget } from 'ro-crate-editor/lib/browser/ro-crate-editor-widget'
 
 /**
@@ -26,6 +28,50 @@ import { RoCrateEditorWidget } from 'ro-crate-editor/lib/browser/ro-crate-editor
  */
 @injectable()
 export class RockitCommonFrontendContribution extends CommonFrontendContribution {
+  @inject(AppStateService)
+  protected readonly appState: AppStateService
+
+  @inject(RemoteChangesReviewService)
+  protected readonly remoteReviews: RemoteChangesReviewService
+
+  protected override async configureDisplayLanguage(): Promise<void> {
+    // Theia's default implementation marks the window safe to shut down,
+    // bypassing the normal unsaved-file checks. Review state is memory-only.
+    if (await this.preventLanguageReload()) return
+    const language = await this.languageQuickPickService.pickDisplayLanguage()
+    if (!language || nls.isSelectedLocale(language.languageId)) return
+    if (!await this.confirmRestart(
+      language.localizedLanguageName ?? language.languageName ?? language.languageId,
+    )) return
+    // A watcher or an editor can change state while either dialog is open.
+    if (await this.preventLanguageReload()) return
+    nls.setLocale(language.languageId)
+    this.windowService.setSafeToShutDown()
+    this.windowService.reload()
+  }
+
+  protected async preventLanguageReload(): Promise<boolean> {
+    const review = this.remoteReviews.current
+    if (review && review.phase !== 'applied') {
+      await this.remoteReviews.reopen()
+      void this.messageService.warn(nls.localize(
+        'rockit/file/languagePendingReview',
+        'Finish reviewing the remote changes and save or discard your edits before changing the display language.',
+      ))
+      return true
+    }
+    if (this.appState.dirty ||
+        this.appState.isIgnoreListDirty(this.appState.ignoreList) ||
+        this.shell.widgets.some(widget => this.saveResourceService.canSave(widget))) {
+      void this.messageService.warn(nls.localize(
+        'rockit/file/languageUnsavedChanges',
+        'Save or discard your changes before changing the display language.',
+      ))
+      return true
+    }
+    return false
+  }
+
   override onWillStop(): OnWillStopAction | undefined {
     if (!this.shouldPreventClose && this.dirtyFileWidgets().length === 0) {
       return undefined

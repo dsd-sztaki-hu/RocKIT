@@ -5,6 +5,7 @@
 // ******************************************************************************************
 
 import * as React from 'react';
+import { Virtuoso, type VirtuosoHandle } from '@theia/core/shared/react-virtuoso';
 import { injectable, postConstruct, inject } from '@theia/core/shared/inversify';
 import { AlertMessage } from '@theia/core/lib/browser/widgets/alert-message';
 import { ReactWidget } from '@theia/core/lib/browser/widgets/react-widget';
@@ -30,10 +31,6 @@ type ValidationError = {
     errorCode?: string
 }
 
-const ERROR_ROW_HEIGHT = 94;
-const ERROR_ROW_GAP = 8;
-const ERROR_ROW_OVERSCAN = 8;
-
 const formatCount = (value: number): string => new Intl.NumberFormat().format(value);
 
 const getErrorKey = (error: ValidationError, index: number): string => [
@@ -53,94 +50,59 @@ const ValidationErrorList = ({
     errors: ValidationError[]
     onSelect: (error: ValidationError) => void
 }) => {
-    const viewportRef = React.useRef<HTMLDivElement>(null);
-    const [scrollTop, setScrollTop] = React.useState(0);
-    const [viewportHeight, setViewportHeight] = React.useState(420);
-
-    React.useLayoutEffect(() => {
-        const node = viewportRef.current;
-        if (!node) {
-            return;
-        }
-
-        const updateHeight = () => {
-            setViewportHeight(node.clientHeight || 420);
-        };
-        updateHeight();
-
-        if (typeof ResizeObserver === 'undefined') {
-            window.addEventListener('resize', updateHeight);
-            return () => window.removeEventListener('resize', updateHeight);
-        }
-
-        const observer = new ResizeObserver(updateHeight);
-        observer.observe(node);
-        return () => observer.disconnect();
-    }, []);
+    const listRef = React.useRef<VirtuosoHandle>(null);
 
     React.useEffect(() => {
-        setScrollTop(0);
-        if (viewportRef.current) {
-            viewportRef.current.scrollTop = 0;
-        }
+        listRef.current?.scrollTo({ top: 0 });
     }, [errors]);
-
-    const totalHeight = errors.length * ERROR_ROW_HEIGHT;
-    const startIndex = Math.max(0, Math.floor(scrollTop / ERROR_ROW_HEIGHT) - ERROR_ROW_OVERSCAN);
-    const visibleCount = Math.ceil(viewportHeight / ERROR_ROW_HEIGHT) + ERROR_ROW_OVERSCAN * 2;
-    const endIndex = Math.min(errors.length, startIndex + visibleCount);
-    const visibleErrors = errors.slice(startIndex, endIndex);
 
     return (
         <div className="schema-validator-error-list">
-            <div
-                ref={viewportRef}
+            <Virtuoso
+                ref={listRef}
                 className="schema-validator-error-viewport"
-                onScroll={(event: React.UIEvent<HTMLDivElement>) => {
-                    setScrollTop(event.currentTarget.scrollTop);
-                }}
-            >
-                <div
-                    className="schema-validator-error-spacer"
-                    style={{ height: totalHeight }}
-                >
-                    {visibleErrors.map((error, visibleIndex) => {
-                        const index = startIndex + visibleIndex;
-                        const entityType = error.entityType
-                            ? localizeRoCrateEntityType(error.entityType)
-                            : nls.localize('rockit/validation/unknown', 'Unknown');
-                        const isStructural = error.errorCode?.startsWith('RO_CRATE_') ?? false;
-                        const entityId = error.entityId || (isStructural
-                            ? nls.localize('rockit/validation/metadataFile', 'Metadata file')
-                            : nls.localize('rockit/validation/unknown', 'Unknown'));
-                        const field = error.fieldLabel || error.fieldName || nls.localize('rockit/validation/unknownField', 'Unknown field');
-                        const message = localizeValidationErrorMessage(error)
-                            || nls.localize('rockit/validation/unknownError', 'Unknown error');
-                        return (
+                data={errors}
+                defaultItemHeight={120}
+                increaseViewportBy={800}
+                computeItemKey={(index, error) => getErrorKey(error, index)}
+                itemContent={(_index, error) => {
+                    const entityType = error.entityType
+                        ? localizeRoCrateEntityType(error.entityType)
+                        : nls.localize('rockit/validation/unknown', 'Unknown');
+                    const isStructural = error.errorCode?.startsWith('RO_CRATE_') ?? false;
+                    const entityId = error.entityId || (isStructural
+                        ? nls.localize('rockit/validation/metadataFile', 'Metadata file')
+                        : nls.localize('rockit/validation/unknown', 'Unknown'));
+                    let displayId = entityId;
+                    try {
+                        displayId = decodeURIComponent(entityId);
+                    } catch {
+                        // Preserve IDs containing an unencoded percent sign.
+                    }
+                    const field = error.fieldLabel || error.fieldName || nls.localize('rockit/validation/unknownField', 'Unknown field');
+                    const message = localizeValidationErrorMessage(error)
+                        || nls.localize('rockit/validation/unknownError', 'Unknown error');
+                    return (
+                        <div className="schema-validator-error-item">
                             <button
-                                key={getErrorKey(error, index)}
                                 type="button"
                                 className={`schema-validator-error-row${isStructural ? ' schema-validator-error-row-structural' : ''}`}
-                                style={{
-                                    height: ERROR_ROW_HEIGHT - ERROR_ROW_GAP,
-                                    transform: `translateY(${index * ERROR_ROW_HEIGHT}px)`,
-                                }}
                                 onClick={() => onSelect(error)}
                                 disabled={!error.entityId}
                             >
                                 <span className="schema-validator-error-row-top">
                                     <span className="schema-validator-error-type">{entityType}</span>
-                                    <span className="schema-validator-error-id">{entityId}</span>
+                                    <span className="schema-validator-error-id" title={entityId}>{displayId}</span>
                                 </span>
                                 <span className="schema-validator-error-field" title={field}>{field}</span>
                                 <span className="schema-validator-error-message" title={message}>
                                     {message}
                                 </span>
                             </button>
-                        );
-                    })}
-                </div>
-            </div>
+                        </div>
+                    );
+                }}
+            />
         </div>
     );
 };

@@ -11,7 +11,7 @@ import { Alert, Button, DatePicker, Input, Select, Switch } from 'antd'
 import { AppStateService } from 'app-state/lib/browser/state/app-state-service'
 import { RoCrateHistoryService } from 'app-state/lib/browser/state/ro-crate-history-service'
 import type { GlobalEntityLibraryService } from 'global-entity-library/lib/browser/global-entity-library-service'
-import type { MetadataProfileManager, ProfileInfo } from 'rockit-common/lib/browser'
+import { encodePathEntityId, type MetadataProfileManager, type ProfileInfo } from 'rockit-common/lib/browser'
 import {
   type LoadMaskHandle,
   LoadMaskService,
@@ -4087,7 +4087,9 @@ export class MultiEditDialog extends ReactDialog<string> {
     const trimmed = String(label ?? '').trim()
     const fallback = `${entityType || 'Thing'}-${Date.now()}`
     const rawId = trimmed || fallback
-    const encoded = this.isUriEncoded(rawId) ? rawId : encodeURI(rawId)
+    const encoded = /file|dataset/i.test(entityType) && !/^[A-Za-z][A-Za-z0-9+.-]*:/.test(rawId)
+      ? encodePathEntityId(rawId)
+      : this.isUriEncoded(rawId) ? rawId : encodeURI(rawId)
     const normalizedType = String(entityType ?? '').toLowerCase()
     const isDataset = normalizedType.includes('dataset')
     const isFile = normalizedType.includes('file')

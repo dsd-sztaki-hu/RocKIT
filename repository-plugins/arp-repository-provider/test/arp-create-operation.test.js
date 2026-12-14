@@ -94,6 +94,34 @@ describe('ARP create operation', () => {
     assert.equal(checkpoints[1].fileResult.remoteId, remoteId)
   })
 
+  it('uploads Unicode paths under an ASCII alias while mapping the original entity', async () => {
+    const originalPath = 'árvíztűrő tükörfúrógép/testing.txt'
+    const { operation, input, calls } = fixture({
+      uploadFile: async (pid, path) => {
+        calls.push(['upload', pid, path])
+        return { ok: true, status: 200, payload: { data: { files: [{
+          dataFile: { id: 123 },
+        }] } } }
+      },
+    })
+    input.plan.fileSources[0].entityId = originalPath
+    input.plan.fileSources[0].entryPath = originalPath
+    input.plan.uploadCrate['@graph'][1]['@id'] = originalPath
+    input.plan.uploadCrate['@graph'][1].name = 'testing.txt'
+    input.plan.uploadCrate['@graph'][1].directoryLabel = 'árvíztűrő tükörfúrógép'
+
+    const result = await operation.execute(input)
+
+    assert.equal(result.interrupted, undefined)
+    const remotePath = calls.find(call => call[0] === 'upload')[2]
+    assert.match(remotePath, /^arvizturo-tukorfurogep--[a-f0-9]{12}\/testing\.txt$/)
+    const uploadedEntity = calls.find(call => call[0] === 'update')[2]['@graph'][1]
+    assert.equal(uploadedEntity.directoryLabel, remotePath.split('/')[0])
+    assert.equal(uploadedEntity.name, 'testing.txt')
+    assert.equal(result.uploadCrate['@graph'][1].directoryLabel, 'árvíztűrő tükörfúrógép')
+    assert.ok(result.uploadIdMapping[originalPath])
+  })
+
   it('stops before dataset creation when ARP rejects the crate', async () => {
     const { operation, input, calls } = fixture({
       validateRoCrate: async () => {

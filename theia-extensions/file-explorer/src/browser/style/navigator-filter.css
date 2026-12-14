@@ -271,28 +271,28 @@ body.navigator-search-visible
   border-top: 1px solid var(--theia-ui-border);
 }
 
-.navigator-filter-panel .theia-TreeNode.navigator-data-source-root.theia-mod-selected,
+.navigator-filter-panel .theia-TreeNode.navigator-data-source-root:not(.navigator-data-source-file-root).theia-mod-selected,
 .navigator-filter-panel
-  .theia-TreeNode.navigator-data-source-root.theia-mod-selected:hover,
+  .theia-TreeNode.navigator-data-source-root:not(.navigator-data-source-file-root).theia-mod-selected:hover,
 .navigator-filter-panel
   .theia-Tree:focus-within
-  .theia-TreeNode.navigator-data-source-root.theia-mod-selected {
+  .theia-TreeNode.navigator-data-source-root:not(.navigator-data-source-file-root).theia-mod-selected {
   background: transparent;
   color: inherit;
   outline: none;
 }
 
 .navigator-filter-panel
-  .theia-TreeNode.navigator-data-source-root.theia-mod-selected
+  .theia-TreeNode.navigator-data-source-root:not(.navigator-data-source-file-root).theia-mod-selected
   .theia-TreeNodeContent,
 .navigator-filter-panel
-  .theia-TreeNode.navigator-data-source-root.theia-mod-selected
+  .theia-TreeNode.navigator-data-source-root:not(.navigator-data-source-file-root).theia-mod-selected
   .theia-TreeNodeTail,
 .navigator-filter-panel
-  .theia-TreeNode.navigator-data-source-root.theia-mod-selected
+  .theia-TreeNode.navigator-data-source-root:not(.navigator-data-source-file-root).theia-mod-selected
   .theia-TreeNodeInfo,
 .navigator-filter-panel
-  .theia-TreeNode.navigator-data-source-root.theia-mod-selected
+  .theia-TreeNode.navigator-data-source-root:not(.navigator-data-source-file-root).theia-mod-selected
   .theia-TreeNodeSegment {
   color: inherit !important;
 }

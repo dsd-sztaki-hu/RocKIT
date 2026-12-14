@@ -5,6 +5,7 @@
 // ******************************************************************************************
 
 import { ApplicationShell, CommonCommands, CommonMenus } from '@theia/core/lib/browser'
+import { SaveableService } from '@theia/core/lib/browser/saveable-service'
 import type { Widget } from '@theia/core/lib/browser'
 import {
   Command,
@@ -17,17 +18,17 @@ import {
 } from '@theia/core/lib/common'
 import URI from '@theia/core/lib/common/uri'
 import { inject, injectable } from '@theia/core/shared/inversify'
+import { EditorWidget } from '@theia/editor/lib/browser'
 import { FileService } from '@theia/filesystem/lib/browser/file-service'
 import { WorkspaceService } from '@theia/workspace/lib/browser'
 import { AppStateService } from 'app-state/lib/browser/state/app-state-service'
+import { RemoteStorageSaveCoordinator } from 'remote-storage/lib/browser/remote-storage-save-api'
 import { withDefaultIgnoredEntries, writeUtf8TextFile } from 'rockit-common/lib/browser'
-import { RoCratePersistenceService } from './ro-crate-persistence-service'
 import {
   ROCKIT_IGNORE_DIR,
   ROCKIT_IGNORE_FILE,
 } from 'rockit-common/lib/common/ro-crate-technical-files'
-import { EditorWidget } from '@theia/editor/lib/browser'
-import { SaveableService } from '@theia/core/lib/browser/saveable-service'
+import { RoCratePersistenceService } from './ro-crate-persistence-service'
 
 const RO_CRATE_EDITOR_ID = 'rocrate-editor-widget'
 const STRUCTURE_PANEL_ID = 'dataset-panel:widget'
@@ -64,6 +65,9 @@ export class SaveRoCrateContribution implements CommandContribution, MenuContrib
 
   @inject(SaveableService)
   protected readonly saveableService!: SaveableService
+
+  @inject(RemoteStorageSaveCoordinator)
+  protected readonly remoteSaveCoordinator!: RemoteStorageSaveCoordinator
 
   registerCommands(registry: CommandRegistry): void {
     registry.registerCommand(SaveRoCrateCommand, {
@@ -117,12 +121,28 @@ export class SaveRoCrateContribution implements CommandContribution, MenuContrib
     if (!roots || roots.length === 0) return
 
     const rootUri = roots[0].resource
+    const remoteTarget = this.remoteSaveCoordinator.target(rootUri)
     const crateData = this.appStateService.roCrate
     const ignoredEntries = this.appStateService.ignoreList
 
     try {
+      let remoteAction: 'merged' | 'reloaded' | undefined
       if (crateData) {
-        await this.persistenceService.write(rootUri, crateData)
+        const result = await this.persistenceService.write(rootUri, crateData)
+        remoteAction = result.remoteAction
+      }
+
+      if (remoteAction === 'reloaded') {
+        await this.messageService.info(
+          nls.localize(
+            'rockit/saveRoCrate/reloadedRemote',
+            'Reloaded the newer {0} version. Unsaved local metadata changes were discarded.',
+            remoteTarget?.providerLabel ??
+              nls.localize('rockit/remoteStorage/provider', 'remote storage'),
+          ),
+          { timeout: 5000 },
+        )
+        return
       }
 
       if (Array.isArray(ignoredEntries)) {
@@ -131,36 +151,58 @@ export class SaveRoCrateContribution implements CommandContribution, MenuContrib
 
       if (crateData && Array.isArray(ignoredEntries)) {
         await this.messageService.info(
-          nls.localize(
-            'rockit/saveRoCrate/savedAll',
-            'RO-Crate, HTML preview, and ignored rules saved!',
-          ),
+          remoteTarget
+            ? nls.localize(
+                'rockit/saveRoCrate/savedAllRemote',
+                'RO-Crate, HTML preview, and ignored rules saved to {0}.',
+                remoteTarget.providerLabel,
+              )
+            : nls.localize(
+                'rockit/saveRoCrate/savedAll',
+                'RO-Crate, HTML preview, and ignored rules saved!',
+              ),
           {
             timeout: 3000,
           },
         )
       } else if (crateData) {
         await this.messageService.info(
-          nls.localize(
-            'rockit/saveRoCrate/savedCrate',
-            'RO-Crate and HTML preview file saved!',
-          ),
+          remoteTarget
+            ? nls.localize(
+                'rockit/saveRoCrate/savedCrateRemote',
+                'RO-Crate and HTML preview saved to {0}.',
+                remoteTarget.providerLabel,
+              )
+            : nls.localize(
+                'rockit/saveRoCrate/savedCrate',
+                'RO-Crate and HTML preview file saved!',
+              ),
           { timeout: 3000 },
         )
       } else if (Array.isArray(ignoredEntries)) {
         await this.messageService.info(
-          nls.localize('rockit/saveRoCrate/savedIgnored', 'Ignored rules saved!'),
+          remoteTarget
+            ? nls.localize(
+                'rockit/saveRoCrate/savedIgnoredRemote',
+                'Ignored rules saved to {0}.',
+                remoteTarget.providerLabel,
+              )
+            : nls.localize('rockit/saveRoCrate/savedIgnored', 'Ignored rules saved!'),
           { timeout: 3000 },
         )
       }
 
-      if (crateData) {
-        this.appStateService.setRoCrateSnapshot(crateData)
-        this.appStateService.dirty = false
-      }
+      // Persistence owns the saved snapshot, which may be a merged crate.
     } catch (error) {
       await this.messageService.error(
-        nls.localize('rockit/saveRoCrate/failed', 'Save failed: {0}', String(error)),
+        remoteTarget
+          ? nls.localize(
+              'rockit/saveRoCrate/failedRemote',
+              'Could not save the RO-Crate to {0}: {1}',
+              remoteTarget.providerLabel,
+              String(error),
+            )
+          : nls.localize('rockit/saveRoCrate/failed', 'Save failed: {0}', String(error)),
       )
     }
   }

@@ -1,0 +1,281 @@
+.google-drive-changes-widget {
+  overflow: hidden;
+  color: var(--theia-foreground);
+  background: var(--theia-editor-background);
+}
+
+.google-drive-changes-content {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 220px;
+}
+
+.google-drive-changes-header,
+.google-drive-changes-filters,
+.google-drive-changes-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--theia-panel-border);
+}
+
+.google-drive-changes-header {
+  justify-content: space-between;
+}
+
+.google-drive-changes-time,
+.google-drive-change-entity-id {
+  margin-left: 8px;
+  color: var(--theia-descriptionForeground);
+  font-size: 0.9em;
+}
+
+.google-drive-changes-summary {
+  display: flex;
+  gap: 6px;
+}
+
+.google-drive-change-badge {
+  display: inline-flex;
+  align-items: center;
+  border-radius: 10px;
+  padding: 2px 8px;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  background: var(--theia-badge-background);
+  color: var(--theia-badge-foreground);
+}
+
+.google-drive-change-badge.remote {
+  background: var(--theia-charts-blue);
+  color: white;
+}
+.google-drive-change-badge.local {
+  background: var(--theia-charts-green);
+  color: white;
+}
+.google-drive-change-badge.both {
+  background: var(--theia-charts-purple);
+  color: white;
+}
+.google-drive-change-badge.conflict {
+  background: var(--theia-charts-red);
+  color: white;
+}
+
+.google-drive-changes-filter {
+  border: 0;
+  border-bottom: 2px solid transparent;
+  padding: 5px 8px;
+  color: var(--theia-foreground);
+  background: transparent;
+  cursor: pointer;
+}
+
+.google-drive-changes-filter.selected {
+  border-bottom-color: var(--theia-focusBorder);
+  color: var(--theia-focusBorder);
+}
+
+.google-drive-changes-list {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 10px 14px;
+}
+
+.google-drive-change-entry {
+  margin-bottom: 10px;
+  border: 1px solid var(--theia-panel-border);
+  border-radius: 4px;
+  background: var(--theia-sideBar-background);
+}
+
+.google-drive-change-entry-heading {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--theia-panel-border);
+}
+
+.google-drive-change-property {
+  padding: 7px 10px 0;
+  font-weight: 600;
+}
+
+.google-drive-change-values {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 8px;
+  padding: 8px 10px 10px;
+}
+
+.google-drive-change-value > span {
+  color: var(--theia-descriptionForeground);
+  font-size: 11px;
+  text-transform: uppercase;
+}
+
+.google-drive-change-value pre {
+  max-height: 150px;
+  margin: 4px 0 0;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  padding: 7px;
+  border-radius: 3px;
+  background: var(--theia-editor-background);
+  font-family: var(--theia-code-font-family);
+  font-size: var(--theia-code-font-size);
+}
+
+.google-drive-conflict-choices {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 0 10px 10px;
+}
+
+.google-drive-conflict-description {
+  padding: 5px 10px 0;
+  color: var(--theia-charts-red);
+}
+
+.google-drive-resolution-summary {
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--theia-panel-border);
+  background: var(--theia-sideBar-background);
+}
+
+.google-drive-resolution-summary > span {
+  color: var(--theia-descriptionForeground);
+}
+
+.google-drive-resolution-bulk-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.google-drive-changes-preserved {
+  padding: 7px 14px;
+  color: var(--theia-charts-blue);
+  border-bottom: 1px solid var(--theia-panel-border);
+}
+
+.google-drive-list-resolution,
+.google-drive-custom-resolution {
+  flex: 0 0 100%;
+  box-sizing: border-box;
+  padding: 8px;
+  border-radius: 3px;
+  background: var(--theia-editor-background);
+}
+
+.google-drive-list-resolution-title {
+  margin-bottom: 6px;
+  font-weight: 600;
+}
+
+.google-drive-list-resolution label {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 24px;
+}
+
+.google-drive-list-resolution code {
+  overflow-wrap: anywhere;
+}
+
+.google-drive-list-origin {
+  border-radius: 8px;
+  padding: 1px 6px;
+  color: white;
+  font-size: 9px;
+  font-weight: 600;
+}
+
+.google-drive-list-origin.local {
+  background: var(--theia-charts-green);
+}
+.google-drive-list-origin.remote {
+  background: var(--theia-charts-blue);
+}
+
+.google-drive-list-resolution > .theia-button {
+  margin-top: 8px;
+}
+
+.google-drive-custom-resolution textarea {
+  box-sizing: border-box;
+  width: 100%;
+  resize: vertical;
+  padding: 7px;
+  color: var(--theia-input-foreground);
+  background: var(--theia-input-background);
+  border: 1px solid var(--theia-input-border);
+  font-family: var(--theia-code-font-family);
+}
+
+.google-drive-custom-error {
+  margin: 5px 0;
+  color: var(--theia-errorForeground);
+}
+
+.google-drive-custom-resolution > .theia-button {
+  margin-top: 7px;
+}
+
+.google-drive-change-value details {
+  margin-top: 4px;
+}
+
+.google-drive-change-value summary {
+  cursor: pointer;
+  color: var(--theia-textLink-foreground);
+}
+
+.google-drive-conflict-choices > span {
+  margin-right: auto;
+  color: var(--theia-descriptionForeground);
+}
+
+.google-drive-conflict-choices .theia-button.selected {
+  outline: 2px solid var(--theia-focusBorder);
+  outline-offset: 1px;
+}
+
+.google-drive-changes-actions {
+  justify-content: flex-end;
+  border-top: 1px solid var(--theia-panel-border);
+  border-bottom: 0;
+}
+
+.google-drive-changes-error,
+.google-drive-changes-applied {
+  padding: 8px 14px;
+}
+
+.google-drive-changes-error {
+  color: var(--theia-errorForeground);
+}
+.google-drive-changes-applied {
+  color: var(--theia-charts-green);
+}
+
+.google-drive-changes-empty,
+.google-drive-changes-empty-filter {
+  padding: 24px;
+  color: var(--theia-descriptionForeground);
+  text-align: center;
+}

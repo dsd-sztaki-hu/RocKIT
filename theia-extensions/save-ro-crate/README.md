@@ -10,7 +10,8 @@ application state updates while saving.
 ## Development
 
 ```bash
-yarn build
+yarn workspace save-ro-crate build
+yarn workspace save-ro-crate test
 ```
 
 ## Authorship

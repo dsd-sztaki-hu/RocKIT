@@ -4,13 +4,15 @@
 // SPDX-License-Identifier: Apache-2.0
 // ******************************************************************************************
 
-import { ContainerModule } from '@theia/core/shared/inversify'
 import { CommandContribution, MenuContribution } from '@theia/core/lib/common'
-import { DataSourcesContribution } from './data-sources-contribution'
+import { ContainerModule } from '@theia/core/shared/inversify'
 import { DataSourceService } from './data-source-service'
+import { DataSourceTypeRegistry } from './data-source-type-registry'
+import { DataSourcesContribution } from './data-sources-contribution'
 
 export default new ContainerModule((bind) => {
   bind(DataSourceService).toSelf().inSingletonScope()
+  bind(DataSourceTypeRegistry).toSelf().inSingletonScope()
   bind(DataSourcesContribution).toSelf().inSingletonScope()
   bind(CommandContribution).toService(DataSourcesContribution)
   bind(MenuContribution).toService(DataSourcesContribution)

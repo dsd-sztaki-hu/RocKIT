@@ -18,6 +18,7 @@ jest.mock('rockit-loadmask/lib/browser/loadmask-service', () => ({
 }))
 jest.mock('rockit-common/lib/browser', () => ({
   ...jest.requireActual('rockit-common/lib/browser/utf8-text-file'),
+  ...jest.requireActual('rockit-common/lib/browser/ro-crate-file-write'),
   MetadataProfileManager: class MetadataProfileManager {},
   RoCrateHtmlGenerator: class RoCrateHtmlGenerator {},
 }))
@@ -73,6 +74,10 @@ const originalCrate: Crate = {
 class TemporaryFileService {
   failNextMetadataWrite = false
   failNextPreviewWrite = false
+
+  async resolve(resource: URI): Promise<{ isDirectory: boolean }> {
+    return { isDirectory: (await stat(FileUri.fsPath(resource))).isDirectory() }
+  }
 
   async exists(resource: URI): Promise<boolean> {
     try {
@@ -170,6 +175,7 @@ const createPersistence = (
   persistence.fileService = fileService
   persistence.htmlGenerator = new RoCrateHtmlGeneratorImpl()
   persistence.appStateService = appState
+  persistence.remoteSaveCoordinator = { handles: () => false }
   persistence.loadMaskService = {
     show: jest.fn(() => {
       const mask = { update: jest.fn(), dispose: jest.fn() }

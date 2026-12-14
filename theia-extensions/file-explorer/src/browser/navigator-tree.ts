@@ -16,7 +16,7 @@
 // ******************************************************************************************
 
 import { injectable, inject, postConstruct } from '@theia/core/shared/inversify';
-import { FileTree, DirNode } from '@theia/filesystem/lib/browser';
+import { FileTree, DirNode, FileStatNode } from '@theia/filesystem/lib/browser';
 import { FileStat } from '@theia/filesystem/lib/common/files';
 import URI from '@theia/core/lib/common/uri';
 import { TreeNode, CompositeTreeNode, SelectableTreeNode, CompressionToggle } from '@theia/core/lib/browser';
@@ -63,7 +63,7 @@ export class FileNavigatorTree extends FileTree {
         return super.toNodeId(uri, parent);
     }
     createId(root: NavigatorRootNode, uri: URI): string {
-        const id = super.toNodeId(uri, root);
+        const id = super.toNodeId(uri, CompositeTreeNode.is(root) ? root : root.parent);
         return id === root.id ? id : `${root.id}:${id}`;
     }
 
@@ -171,14 +171,14 @@ export namespace WorkspaceRootNode {
     }
 }
 
-export interface DataSourceRootNode extends DirNode {
+export interface DataSourceRootNode extends FileStatNode {
     parent: WorkspaceNode;
     rootType: 'data-source';
 }
 export namespace DataSourceRootNode {
     export function is(node: unknown): node is DataSourceRootNode {
         return (
-            DirNode.is(node) &&
+            FileStatNode.is(node) &&
             WorkspaceNode.is(node.parent) &&
             (node as { rootType?: string }).rootType === 'data-source'
         );

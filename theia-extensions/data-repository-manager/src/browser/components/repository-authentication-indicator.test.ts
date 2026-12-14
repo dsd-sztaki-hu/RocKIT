@@ -89,8 +89,21 @@ it('distinguishes a failed status check from a logged-out account and retries on
 
 it('does not request token status for API-key repositories', async () => {
   const execute = jest.fn()
-  expect(await render(execute, { ...provider, connection: { authentication: 'apiKey' } })).toBeNull()
+  const indicator = await render(execute, { ...provider, connection: { authentication: 'apiKey' } })
+  expect(indicator.className).toContain('--signed-out')
+  expect(indicator.title).toBe('No API token for My ROHub. Edit this repository to add one.')
+  expect(indicator.tagName).toBe('SPAN')
   expect(execute).not.toHaveBeenCalled()
+})
+
+it('does not show an unauthorized icon once an API key is configured', async () => {
+  const service = { getProviderForRepository: () => ({ ...provider, connection: { authentication: 'apiKey' } }),
+    executeForRepository: jest.fn() }
+  await act(async () => root.render(React.createElement(RepositoryAuthenticationIndicator, {
+    repository: { ...repository, apiKey: 'secret' }, providerService: service as any,
+  })))
+  expect(container.querySelector('.repository-authentication-indicator')).toBeNull()
+  expect(service.executeForRepository).not.toHaveBeenCalled()
 })
 
 it('shows each configured account’s own status', async () => {
