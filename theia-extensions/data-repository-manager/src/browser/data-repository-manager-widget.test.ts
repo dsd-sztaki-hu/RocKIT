@@ -177,6 +177,7 @@ const createWidget = () => {
     crosswalkRegistryService as any,
   ) as any
   widget.update = jest.fn()
+  widget.appStateService = { roCrateStructuralErrors: [] }
 
   return {
     widget,
@@ -244,6 +245,32 @@ describe('DataRepositoryManagerWidget', () => {
     expect(providerService.executeForRepository).toHaveBeenCalledWith(
       expect.objectContaining({ providerId: 'rohub' }), 'createOptions', expect.any(Object),
     )
+  })
+
+  it('prefills only a resource type offered by the connected InvenioRDM repository', async () => {
+    const { widget, providerService, crosswalkRegistryService } = createWidget()
+    widget.appStateService = { roCrate: { '@graph': [
+      { '@id': './', '@type': 'Dataset', name: 'Crate title' },
+    ] } }
+    crosswalkRegistryService.list.mockResolvedValue([])
+    providerService.executeForRepository.mockResolvedValue({ fields: [{
+      id: 'resourceTypeId', label: 'Resource type', type: 'select', required: true,
+      options: [{ value: 'dataset', label: 'Dataset (dataset)' }],
+    }] })
+    const open = jest.spyOn(RepositoryRequiredMetadataDialog.prototype, 'open').mockResolvedValue({
+      crosswalkId: '__rockit_no_crosswalk__', resourceTypeId: 'dataset',
+    })
+    await widget.selectUploadOptionsForCreate({ ...repository, providerId: 'invenio' })
+    const prompt = (open.mock.instances[0] as unknown as { prompt: { fields: Array<{ id: string; defaultValue?: string }> } }).prompt
+    expect(prompt.fields.find(field => field.id === 'resourceTypeId')?.defaultValue).toBe('dataset')
+
+    providerService.executeForRepository.mockResolvedValue({ fields: [{
+      id: 'resourceTypeId', label: 'Resource type', type: 'select', required: true,
+      options: [{ value: 'software', label: 'Software (software)' }],
+    }] })
+    await widget.selectUploadOptionsForCreate({ ...repository, providerId: 'invenio' })
+    const secondPrompt = (open.mock.instances[1] as unknown as { prompt: { fields: Array<{ id: string; defaultValue?: string }> } }).prompt
+    expect(secondPrompt.fields.find(field => field.id === 'resourceTypeId')?.defaultValue).toBe('')
   })
 
   it('keeps separate RoHub import records when merging export history without mapping files', () => {

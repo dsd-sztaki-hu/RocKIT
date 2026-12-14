@@ -17,7 +17,7 @@ import {
   createDefaultRoCrateWorkspace,
   RoCrateHtmlGenerator,
   type DefaultRoCrateWorkspaceAdapter,
-  writeUtf8TextFile,
+  writeRoCrateFiles,
 } from 'rockit-common/lib/browser'
 import {
   RO_CRATE_APPROVAL_FILE,
@@ -272,8 +272,6 @@ export class ROCrateDialog extends ReactDialog<string> {
     )
     const roCrate = result.crate
 
-    const metadataUri = rootUri.resolve('ro-crate-metadata.json')
-    const previewUri = rootUri.resolve('ro-crate-preview.html')
     if (result.ignoredFile) {
       const rockitUri = rootUri.resolve(result.ignoredFile.directoryPath)
       if (!(await this.fileService.exists(rockitUri))) {
@@ -287,18 +285,13 @@ export class ROCrateDialog extends ReactDialog<string> {
     }
 
     await this.generationOptions.beforeWrite?.()
-    await writeUtf8TextFile(
+    const { previewLimited } = await writeRoCrateFiles(
       this.fileService,
-      metadataUri,
-      JSON.stringify(roCrate, null, 2),
+      rootUri,
+      roCrate,
+      this.roCrateHtmlGenerator,
     )
-    await this.deleteStaleApprovalFiles(rootUri)
-
-    try {
-      const htmlContent = this.roCrateHtmlGenerator.generate(roCrate)
-      await writeUtf8TextFile(this.fileService, previewUri, htmlContent)
-    } catch (error) {
-      console.warn('Failed to generate RO-Crate preview:', error)
+    if (previewLimited) {
       this.messageService.warn(
         nls.localize(
           'rockit/appState/recovery/previewTooLarge',
@@ -306,6 +299,7 @@ export class ROCrateDialog extends ReactDialog<string> {
         ),
       )
     }
+    await this.deleteStaleApprovalFiles(rootUri)
   }
 
   protected async deleteStaleApprovalFiles(rootUri: URI): Promise<void> {

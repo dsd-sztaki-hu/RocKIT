@@ -22,7 +22,10 @@ export class RepositoryRequiredMetadataDialog extends AbstractDialog<
   protected reactRoot: Root | undefined
   protected readonly values: Record<string, string | string[]>
 
-  constructor(protected readonly prompt: RepositoryRequiredMetadataPrompt) {
+  constructor(
+    protected readonly prompt: RepositoryRequiredMetadataPrompt,
+    protected readonly dependentDefaults?: (field: string, value: string | string[]) => Record<string, string> | undefined,
+  ) {
     super({ title: localizeRepositoryText(prompt.title) ?? '' })
     this.validatePrompt(prompt)
     this.values = Object.fromEntries(
@@ -134,6 +137,14 @@ export class RepositoryRequiredMetadataDialog extends AbstractDialog<
 
   protected setValue(field: string, value: string | string[]): void {
     this.values[field] = value
+    const defaults = this.dependentDefaults?.(field, value)
+    if (defaults) {
+      for (const [id, defaultValue] of Object.entries(defaults)) {
+        if (id !== field && Object.prototype.hasOwnProperty.call(this.values, id)) {
+          this.values[id] = defaultValue
+        }
+      }
+    }
     this.render()
     this.update()
   }

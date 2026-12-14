@@ -14,6 +14,8 @@ const os = require('os');
 const fs = require('fs');
 const { ensureProfileStorage } = require('metadata-profile-core');
 
+require('dotenv').config({ path: path.resolve(__dirname, '..', '.env'), quiet: true });
+
 // --- CENTRALIZED CONFIGURATION ---
 const APP_FOLDER_NAME = '.rockit';
 
