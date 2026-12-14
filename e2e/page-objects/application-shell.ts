@@ -56,7 +56,9 @@ export class RocKitApplicationShell {
 
   async waitForReady(): Promise<void> {
     await this.page.waitForSelector('.theia-preload', {
-      state: 'detached',
+      // Theia can either remove the preload node or retain it with
+      // `theia-hidden` after a persisted-state restart.
+      state: 'hidden',
       timeout: applicationStartupTimeout,
     })
     await this.page.waitForSelector('.theia-ApplicationShell', {

@@ -96,6 +96,10 @@
     opacity: 0.7;
 }
 
+.schema-validator-error-row-structural:disabled {
+    opacity: 1;
+}
+
 .schema-validator-error-row-top,
 .schema-validator-error-field,
 .schema-validator-error-message {

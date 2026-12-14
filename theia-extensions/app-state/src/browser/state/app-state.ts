@@ -6,6 +6,7 @@
 
 //  EIRCEIA - editor id to RO-Crate entity id associations
 import type { RoCrateApprovalFile } from './ro-crate-approval'
+import type { RoCrateStructuralError } from '../../common/ro-crate-structural-errors'
 
 export type EIRCEIA = Record<string, string>
 export type ValidationError = {
@@ -39,6 +40,7 @@ export const defaultAppState = {
   selectedEntityId: undefined as string | undefined,
   EIRCEIA: undefined as EIRCEIA | undefined,
   isROCrateInvalid: false,
+  roCrateStructuralErrors: [] as RoCrateStructuralError[],
   dirty: false,
   theme: 'light' as 'light' | 'dark',
   notifications: [] as string[],
@@ -51,6 +53,7 @@ export const defaultAppState = {
   completeProfile: undefined as Record<string, any> | undefined,
   profileList: undefined as ProfileListItem[] | undefined,
   validationErrors: undefined as ValidationError[] | undefined,
+  profileValidationErrors: undefined as ValidationError[] | undefined,
   fileExplorerFiltersVisible: false,
   entitiesOverviewFiltersVisible: true,
   nativeAgentActivityExpanded: false,

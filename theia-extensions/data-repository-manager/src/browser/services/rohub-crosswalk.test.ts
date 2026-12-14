@@ -52,4 +52,3 @@ describe('ROHub annotation crosswalk', () => {
     ]))
   })
 })
-

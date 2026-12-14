@@ -46,7 +46,7 @@ import {
   getSharedDatasetIconClass,
   getSharedFileIconClass,
 } from 'rockit-common/lib/browser'
-import { DataSourceService } from 'data-sources/lib/browser/data-source-service'
+import { DataSourceService } from 'data-sources/lib/browser'
 import { AbstractNavigatorTreeWidget } from './abstract-navigator-tree-widget'
 import { NavigatorContextKeyService } from './navigator-context-key-service'
 import { FileNavigatorFilter } from './navigator-filter'
@@ -58,6 +58,7 @@ import {
   WorkspaceRootNode,
 } from './navigator-tree'
 import { RoCrateIgnoredFilesService } from './ro-crate-ignored-files-service'
+import { findWorkspaceFiles } from './workspace-file-search'
 import { buildRoCrateEntityPathIndex } from './ro-crate-path-index'
 
 export const FILE_NAVIGATOR_ID = 'files'
@@ -675,19 +676,17 @@ export class FileNavigatorWidget extends AbstractNavigatorTreeWidget {
     }
     if (DataSourceRootNode.is(node)) {
       const existingClassName = attributes.className || ''
-      const withoutState = existingClassName
-        .split(' ')
-        .filter(
-          (className) =>
-            className &&
-            className !== 'theia-mod-selected' &&
-            className !== 'theia-mod-focus',
-        )
-        .join(' ')
-      attributes.className = `${withoutState} navigator-data-source-root`.trim()
+      const isFileRoot = !DirNode.is(node)
+      const className = isFileRoot
+        ? existingClassName
+        : existingClassName
+          .split(' ')
+          .filter((name) => name && name !== 'theia-mod-selected' && name !== 'theia-mod-focus')
+          .join(' ')
+      attributes.className = `${className} navigator-data-source-root${isFileRoot ? ' navigator-data-source-file-root' : ''}`.trim()
     }
 
-    if (FileStatNode.is(node) && this.isNavigatorRootNode(node)) {
+    if (FileStatNode.is(node) && this.isProtectedRootNode(node)) {
       attributes.onMouseDown = (event: React.MouseEvent<HTMLElement>) => {
         event.preventDefault()
         event.stopPropagation()
@@ -827,12 +826,11 @@ export class FileNavigatorWidget extends AbstractNavigatorTreeWidget {
 
     let allFileUris: string[]
     try {
-      allFileUris = await this.fileSearchService.find('', {
-        rootUris: [rootUri.toString()],
-        // RO-Crate omission is controlled by .rockit/ignored.txt. Git ignore rules
-        // must not hide otherwise undescribed workspace files from highlighting.
-        useGitIgnore: false,
-      })
+      allFileUris = await findWorkspaceFiles(
+        rootUri,
+        this.fileSearchService,
+        this.fileService,
+      )
     } catch (error) {
       console.warn('Failed to refresh orphan file highlights:', error)
       return
@@ -1036,7 +1034,7 @@ export class FileNavigatorWidget extends AbstractNavigatorTreeWidget {
       selectionIncludesNode && selectedNodes.length > 1 ? selectedNodes : [node]
 
     nodesToTransfer = this.normalizeDragSelection(nodesToTransfer, node)
-    if (!nodesToTransfer.length && !this.isNavigatorRootNode(node)) {
+    if (!nodesToTransfer.length && !this.isProtectedRootNode(node)) {
       nodesToTransfer = [node]
     }
 
@@ -1053,15 +1051,19 @@ export class FileNavigatorWidget extends AbstractNavigatorTreeWidget {
     return WorkspaceRootNode.is(node) || DataSourceRootNode.is(node)
   }
 
+  protected isProtectedRootNode(node: FileStatNode): boolean {
+    return this.isNavigatorRootNode(node) && !(DataSourceRootNode.is(node) && !DirNode.is(node))
+  }
+
   protected normalizeDragSelection(
     selected: ReadonlyArray<FileStatNode>,
     anchor: FileStatNode,
   ): FileStatNode[] {
-    if (this.isNavigatorRootNode(anchor)) {
-      return selected.filter((n) => !this.isNavigatorRootNode(n))
+    if (this.isProtectedRootNode(anchor)) {
+      return selected.filter((n) => !this.isProtectedRootNode(n))
     }
 
-    const filtered = selected.filter((n) => !this.isNavigatorRootNode(n))
+    const filtered = selected.filter((n) => !this.isProtectedRootNode(n))
     const nextSelection = filtered.length ? filtered : [anchor]
 
     const ordered: FileStatNode[] = []
@@ -1109,14 +1111,14 @@ export class FileNavigatorWidget extends AbstractNavigatorTreeWidget {
 
     const roots = selected.filter(
       (node): node is FileStatNode =>
-        FileStatNode.is(node) && this.isNavigatorRootNode(node),
+        FileStatNode.is(node) && this.isProtectedRootNode(node),
     )
     if (!roots.length) {
       return
     }
 
     const nonRootSelected = selected.some(
-      (node) => FileStatNode.is(node) && !this.isNavigatorRootNode(node),
+      (node) => FileStatNode.is(node) && !this.isProtectedRootNode(node),
     )
 
     this.suppressRootSelection = true

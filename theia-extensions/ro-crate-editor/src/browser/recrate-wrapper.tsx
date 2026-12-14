@@ -40,10 +40,12 @@ export const RecrateCrateBuilderWrapper = ({
                                                 entityId,
                                                 scrollToFieldRequest,
                                                 instanceId,
+                                                stateScopeRevision,
                                                 onSaveCrate,
                                                 onSaveRoCrateApproval,
                                                 onNavigation,
                                                 onWarning,
+                                                onError,
                                                 onOpenSchemaManager,
                                                 onRemoveProfile,
                                                 onDropEntityToHasPart,
@@ -59,10 +61,12 @@ export const RecrateCrateBuilderWrapper = ({
         nonce: number
     }
     instanceId: string
+    stateScopeRevision?: number
     onSaveCrate: (data: any) => void
     onSaveRoCrateApproval: (data: any) => void
     onNavigation: (entity: any) => void
     onWarning: (warnings: any) => void
+    onError: (error: any) => void
     onOpenSchemaManager: (requested: boolean) => void
     onRemoveProfile: (tabData: any) => void
     onDropEntityToHasPart: (payload: SingleEntityDropPayload, destinationEntityId: string) => Promise<void>
@@ -363,7 +367,7 @@ export const RecrateCrateBuilderWrapper = ({
                 roCrateApproval={roCrateApproval}
                 profile={profile}
                 scrollToFieldRequest={scrollToFieldRequest}
-                stateScopeKey={`theia:${instanceId}`}
+                stateScopeKey={`theia:${instanceId}:reload-${stateScopeRevision ?? 0}`}
                 onAddNewProfileRequest={handleAddNewProfileRequest}
                 onRemoveProfile={onRemoveProfile}
                 entityId={currentEntityId}
@@ -371,7 +375,7 @@ export const RecrateCrateBuilderWrapper = ({
                 onSaveRoCrateApproval={onSaveRoCrateApproval}
                 onNavigation={handleNavigationWrapper}
                 onWarning={onWarning}
-                // onError={(e: any) => console.log('error', e)}
+                onError={onError}
                 enableReverseLinkBrowser={true}
                 enableBrowseEntities={false}
                 enableContextEditor={false}

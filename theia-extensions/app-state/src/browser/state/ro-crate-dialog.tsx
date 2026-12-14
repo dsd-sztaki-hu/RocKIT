@@ -17,7 +17,7 @@ import {
   createDefaultRoCrateWorkspace,
   RoCrateHtmlGenerator,
   type DefaultRoCrateWorkspaceAdapter,
-  writeUtf8TextFile,
+  writeRoCrateFiles,
 } from 'rockit-common/lib/browser'
 import {
   RO_CRATE_APPROVAL_FILE,
@@ -26,6 +26,12 @@ import {
 import type * as React from 'react'
 import { Message } from '@lumino/messaging'
 import { nls } from '@theia/core/lib/common/nls'
+
+export interface RoCrateGenerationOptions {
+  structuralError?: boolean
+  beforeGenerate?: () => Promise<void>
+  beforeWrite?: () => Promise<void>
+}
 import './ro-crate-dialog.css'
 
 @injectable()
@@ -42,9 +48,12 @@ export class ROCrateDialog extends ReactDialog<string> {
     protected readonly commandService: CommandService,
     protected readonly messageService: MessageService,
     protected readonly jsonExists: boolean = true,
+    protected readonly generationOptions: RoCrateGenerationOptions = {},
   ) {
     super({
-      title: jsonExists
+      title: generationOptions.structuralError
+        ? nls.localize('rockit/appState/recovery/structuralTitle', 'Incomplete RO-Crate metadata')
+        : jsonExists
         ? nls.localize(
             'rockit/appState/recovery/invalidTitle',
             'Invalid ro-crate-metadata.json',
@@ -113,7 +122,9 @@ export class ROCrateDialog extends ReactDialog<string> {
             style={{ color: '#d9534f', fontSize: '24px' }}
           ></i>
           <span style={{ fontWeight: 'bold', fontSize: '14px' }}>
-            {this.jsonExists
+            {this.generationOptions.structuralError
+              ? nls.localize('rockit/appState/recovery/structuralHeading', 'Structural metadata error')
+              : this.jsonExists
               ? nls.localize(
                   'rockit/appState/recovery/parsingError',
                   'Critical Parsing Error',
@@ -123,7 +134,12 @@ export class ROCrateDialog extends ReactDialog<string> {
         </div>
 
         <p>
-          {this.jsonExists ? (
+          {this.generationOptions.structuralError ? (
+            <>{nls.localize(
+              'rockit/appState/recovery/structuralDescription',
+              'The metadata is missing required RO-Crate structure.',
+            )}</>
+          ) : this.jsonExists ? (
             <>
               {nls.localize(
                 'rockit/appState/recovery/invalidDescription',
@@ -248,6 +264,7 @@ export class ROCrateDialog extends ReactDialog<string> {
     }
 
     const rootUri = roots[0].resource
+    await this.generationOptions.beforeGenerate?.()
     await this.deleteStaleApprovalFiles(rootUri)
 
     const result = await createDefaultRoCrateWorkspace(
@@ -255,8 +272,6 @@ export class ROCrateDialog extends ReactDialog<string> {
     )
     const roCrate = result.crate
 
-    const metadataUri = rootUri.resolve('ro-crate-metadata.json')
-    const previewUri = rootUri.resolve('ro-crate-preview.html')
     if (result.ignoredFile) {
       const rockitUri = rootUri.resolve(result.ignoredFile.directoryPath)
       if (!(await this.fileService.exists(rockitUri))) {
@@ -269,18 +284,14 @@ export class ROCrateDialog extends ReactDialog<string> {
       )
     }
 
-    await writeUtf8TextFile(
+    await this.generationOptions.beforeWrite?.()
+    const { previewLimited } = await writeRoCrateFiles(
       this.fileService,
-      metadataUri,
-      JSON.stringify(roCrate, null, 2),
+      rootUri,
+      roCrate,
+      this.roCrateHtmlGenerator,
     )
-    await this.deleteStaleApprovalFiles(rootUri)
-
-    try {
-      const htmlContent = this.roCrateHtmlGenerator.generate(roCrate)
-      await writeUtf8TextFile(this.fileService, previewUri, htmlContent)
-    } catch (error) {
-      console.warn('Failed to generate RO-Crate preview:', error)
+    if (previewLimited) {
       this.messageService.warn(
         nls.localize(
           'rockit/appState/recovery/previewTooLarge',
@@ -288,6 +299,7 @@ export class ROCrateDialog extends ReactDialog<string> {
         ),
       )
     }
+    await this.deleteStaleApprovalFiles(rootUri)
   }
 
   protected async deleteStaleApprovalFiles(rootUri: URI): Promise<void> {

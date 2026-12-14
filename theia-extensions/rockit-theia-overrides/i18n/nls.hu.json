@@ -67,7 +67,15 @@
       "savedAll": "Az RO-Crate, a HTML-előnézet és a mellőzési szabályok mentve.",
       "savedCrate": "Az RO-Crate és a HTML-előnézeti fájl mentve.",
       "savedIgnored": "A mellőzési szabályok mentve.",
-      "failed": "A mentés sikertelen: {0}"
+      "failed": "A mentés sikertelen: {0}",
+      "savingRemote": "RO-Crate mentése ide: {0}…",
+      "savingRemoteMetadata": "RO-Crate-metaadatok feltöltése ide: {0}…",
+      "savingRemotePreview": "RO-Crate-előnézet feltöltése ide: {0}…",
+      "savedAllRemote": "Az RO-Crate, a HTML-előnézet és a mellőzési szabályok mentve ide: {0}.",
+      "savedCrateRemote": "Az RO-Crate és a HTML-előnézet mentve ide: {0}.",
+      "savedIgnoredRemote": "A mellőzési szabályok mentve ide: {0}.",
+      "failedRemote": "Az RO-Crate nem menthető ide: {0}. Részletek: {1}",
+      "reloadedRemote": "A(z) {0} újabb verziója betöltve. A nem mentett helyi metaadat-módosítások el lettek vetve."
     },
     "roCratePreview": {
       "title": "RO-Crate előnézete",
@@ -122,6 +130,8 @@
       "expandAll": "Összes kibontása",
       "openDocumentation": "A munkaterület dokumentációjának megnyitása",
       "includeDescription": "Felvétel az RO-Crate leírásába",
+      "openDataSourceAsRoCrate": "Megnyitás RO-Crate-ként",
+      "openDataSourceAsRoCrateFailed": "A(z) „{0}” nem nyitható meg RO-Crate-ként: {1}",
       "omitDescription": "Mellőzés az RO-Crate leírásából",
       "fileName": "Fájlnév",
       "searchFileName": "Keresés fájlnévre",
@@ -155,7 +165,20 @@
       "omitMarked": "A kijelölt fájlok vagy mappák mellőzve az RO-Crate-ből.",
       "descriptionsUpToDate": "A kijelölt fájlok vagy mappák mellőzve. Az RO-Crate-leírások már naprakészek voltak.",
       "persistOmitFailed": "Az RO-Crate mellőzési/befoglalási módosításainak mentése sikertelen: {0}",
-      "omittedAndRemoved": "{0} fájl vagy mappa mellőzve, és a hozzájuk tartozó RO-Crate-leírások eltávolítva."
+      "omittedAndRemoved": "{0} fájl vagy mappa mellőzve, és a hozzájuk tartozó RO-Crate-leírások eltávolítva.",
+      "addNewEntityTitle": "Hozzáadás az RO-Crate-hez",
+      "addNewFolderEntity": "Hozzáadja a(z) „{0}” könyvtárat az RO-Crate-hez adatcsomag-entitásként?",
+      "addNewFileEntity": "Hozzáadja a(z) „{0}” fájlt az RO-Crate-hez fájlentitásként?",
+      "addNewEntity": "Entitás hozzáadása",
+      "skipNewEntity": "Most nem",
+      "addNewEntityFailed": "Az új fájlt vagy könyvtárat nem sikerült hozzáadni az RO-Crate-hez: {0}"
+    },
+    "dataSources": {
+      "addDataSourceMenu": "Adatforrás hozzáadása",
+      "addLocalFolderDataSource": "Helyi mappa…",
+      "chooseDataSourceType": "Válasszon adatforrást",
+      "localFolderDataSource": "$(folder) Helyi mappa",
+      "localFolderDataSourceDescription": "Tallózás ezen a számítógépen"
     },
     "agentChat": {
       "assistantTitle": "AI-asszisztens",
@@ -351,7 +374,8 @@
       "dropDisabled": "Az ejtés nem engedélyezett: a célnak Adatcsomag típusúnak kell lennie",
       "dropPayloadUnavailable": "A húzási adatok nem érhetők el. Próbálja meg újra.",
       "noDropDestination": "Nincs aktív célentitás",
-      "dropFailed": "Az ejtett entitás hozzáadása a hasPart tulajdonsághoz sikertelen"
+      "dropFailed": "Az ejtett entitás hozzáadása a hasPart tulajdonsághoz sikertelen",
+      "saveFailed": "Az RO-Crate mentése sikertelen: {0}"
     },
     "menu": {
       "roCrate": "RO-Crate",
@@ -454,7 +478,9 @@
       "saveBeforeClosing": "Menti a módosításokat bezárás előtt?",
       "dontSave": "Ne mentse",
       "save": "Mentés",
-      "saveFailed": "Az RO-Crate mentése sikertelen: {0}"
+      "saveFailed": "Az RO-Crate mentése sikertelen: {0}",
+      "languagePendingReview": "A nyelvváltás előtt fejezze be a távoli módosítások áttekintését, majd mentse vagy vesse el a szerkesztéseit.",
+      "languageUnsavedChanges": "A nyelvváltás előtt mentse vagy vesse el a módosításokat."
     },
     "welcome": {
       "label": "Üdvözöljük",
@@ -483,8 +509,19 @@
       "availableTitle": "Új verzió érhető el",
       "availableDescription": "Elérhető a RocKIT {0} verziója. Jelenleg a {1} verziót használja.",
       "availableRecommendation": "A legújabb fejlesztések és javítások használatához javasolt a frissítés.",
+      "installButton": "Frissítés telepítése és újraindítás",
+      "saveBeforeInstall": "A RocKIT a letöltés után újraindul. A folytatás előtt mentse el a munkáját.",
+      "installingTitle": "Frissítés telepítése",
+      "preparingInstall": "A frissítés előkészítése…",
+      "downloading": "Frissítés letöltése: {0}%",
+      "restarting": "A RocKIT újraindul a frissítés befejezéséhez…",
+      "installErrorTitle": "Nem sikerült telepíteni a frissítést",
+      "installErrorDescription": "A RocKIT nem tudta automatikusan telepíteni a frissítést. A telepítő letölthető a GitHub kiadási oldaláról.",
+      "noInstallableUpdate": "Ehhez a platformhoz nem található telepíthető frissítés.",
       "currentTitle": "A RocKIT naprakész",
       "currentDescription": "A RocKIT {0} verzióját használja, amely a legújabb elérhető verzió.",
+      "updatedTitle": "A RocKIT frissült",
+      "updatedDescription": "A RocKIT jelenleg a {0} verziót futtatja (korábban {1}).",
       "errorTitle": "Nem sikerült frissítéseket keresni",
       "errorDescription": "A RocKIT nem tudta lekérni a legújabb kiadás adatait a GitHubról.",
       "releaseLinkPrefix": "Az elérhető kiadásokat a következő oldalon tekintheti meg:",
@@ -492,7 +529,7 @@
       "doNotRemind": "Ne értesítsen automatikusan az elérhető frissítésekről",
       "dialogTitle": "RocKIT-frissítés",
       "close": "Bezárás",
-      "notifyAtStartupDescription": "Meghatározza, hogy a RocKIT megjelenítsen-e automatikus frissítési értesítéseket indításkor."
+      "notifyAtStartupDescription": "Meghatározza, hogy a RocKIT megjelenítsen-e értesítéseket az elérhető frissítésekről indításkor."
     },
     "connection": {
       "restored": "A kapcsolat az alkalmazás háttérfolyamatával helyreállt.",
@@ -1471,6 +1508,7 @@
       "setupOperationInstruction": "Válasszon tulajdonságot és operátort, majd adjon meg egy értéket."
     },
     "appState": {
+      "loadingRemoteWorkspace": "RO-Crate-metaadatok betöltése a távoli tárhelyről…",
       "preference": {
         "externalChangeDescription": "Meghatározza, hogyan reagáljon a RocKIT a ro-crate-metadata.json külső módosításaira: rákérdezéssel, automatikus újratöltéssel vagy kikapcsolva."
       },
@@ -1577,6 +1615,7 @@
       },
       "externalChanges": {
         "revertHistory": "Visszaállítás a mentett RO-Crate-re",
+        "mergePreviewHistory": "Távoli tárhely egyesítésének előnézete",
         "missing": "A ro-crate-metadata.json fájlt eltávolították, vagy hiányzik a lemezről.",
         "reloading": "A ro-crate-metadata.json az alkalmazáson kívül módosult. Újratöltés folyamatban.",
         "reload": "Újratöltés",

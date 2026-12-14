@@ -23,6 +23,20 @@ export type UpdateCheckDialogState =
       latestVersion: string
     }
   | {
+      status: 'updated'
+      previousVersion: string
+      currentVersion: string
+    }
+  | {
+      status: 'installing'
+      phase: 'checking' | 'downloading' | 'restarting'
+      progress?: number
+    }
+  | {
+      status: 'install-error'
+      detail: string
+    }
+  | {
       status: 'error'
       detail: string
     }
@@ -32,6 +46,8 @@ interface UpdateCheckDialogProps {
   doNotRemind: boolean
   onDoNotRemindChanged: (value: boolean) => void
   onOpenReleasePage: () => void
+  canInstallUpdate: boolean
+  onInstallUpdate: () => void
 }
 
 function UpdateCheckContent({
@@ -39,6 +55,8 @@ function UpdateCheckContent({
   doNotRemind,
   onDoNotRemindChanged,
   onOpenReleasePage,
+  canInstallUpdate,
+  onInstallUpdate,
 }: UpdateCheckDialogProps): React.ReactElement {
   const openReleasePage = (event: React.MouseEvent<HTMLAnchorElement>): void => {
     event.preventDefault()
@@ -78,6 +96,51 @@ function UpdateCheckContent({
               'Updating is recommended to receive the latest improvements and fixes.',
             )}
           </p>
+          {canInstallUpdate && (
+            <>
+              <p>
+                {nls.localize(
+                  'rockit/updates/saveBeforeInstall',
+                  'RocKIT will restart after downloading. Save your work before continuing.',
+                )}
+              </p>
+              <button
+                type="button"
+                className="theia-button rockit-update-install"
+                onClick={onInstallUpdate}
+              >
+                {nls.localize('rockit/updates/installButton', 'Install update and restart')}
+              </button>
+            </>
+          )}
+        </>
+      )}
+
+      {state.status === 'installing' && (
+        <>
+          <h2>{nls.localize('rockit/updates/installingTitle', 'Installing update')}</h2>
+          <p>
+            {state.phase === 'checking'
+              ? nls.localize('rockit/updates/preparingInstall', 'Preparing the update…')
+              : state.phase === 'downloading'
+                ? nls.localize(
+                    'rockit/updates/downloading',
+                    'Downloading update: {0}%',
+                    state.progress ?? 0,
+                  )
+                : nls.localize('rockit/updates/restarting', 'Restarting RocKIT to finish the update…')}
+          </p>
+          {state.phase === 'downloading' && (
+            <progress max={100} value={state.progress ?? 0} />
+          )}
+        </>
+      )}
+
+      {state.status === 'install-error' && (
+        <>
+          <h2>{nls.localize('rockit/updates/installErrorTitle', 'Unable to install update')}</h2>
+          <p>{nls.localize('rockit/updates/installErrorDescription', 'RocKIT could not install the update automatically. You can download the installer from GitHub Releases.')}</p>
+          <p className="rockit-update-error">{state.detail}</p>
         </>
       )}
 
@@ -89,6 +152,20 @@ function UpdateCheckContent({
               'rockit/updates/currentDescription',
               'You are using RocKIT {0}, which is the latest available version.',
               state.currentVersion,
+            )}
+          </p>
+        </>
+      )}
+
+      {state.status === 'updated' && (
+        <>
+          <h2>{nls.localize('rockit/updates/updatedTitle', 'RocKIT has been updated')}</h2>
+          <p>
+            {nls.localize(
+              'rockit/updates/updatedDescription',
+              'RocKIT is now running version {0} (previously {1}).',
+              state.currentVersion,
+              state.previousVersion,
             )}
           </p>
         </>
@@ -123,7 +200,7 @@ function UpdateCheckContent({
         .
       </p>
 
-      {state.status !== 'checking' && (
+      {(state.status === 'update-available' || state.status === 'up-to-date') && (
         <label className="rockit-update-reminder">
           <input
             type="checkbox"

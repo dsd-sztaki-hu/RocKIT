@@ -238,4 +238,3 @@ export function buildRohubAnnotation(
   const mappedRuleIds = rules.filter(rule => applyRule(rule, root, graph, context)).map(rule => rule.id)
   return { annotationBody, mappedRuleIds }
 }
-
