@@ -6,3 +6,4 @@
 
 export * from './data-source-service'
 export * from './data-sources-contribution'
+export * from './data-source-type-registry'

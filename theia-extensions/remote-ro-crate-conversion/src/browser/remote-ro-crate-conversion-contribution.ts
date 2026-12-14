@@ -22,6 +22,7 @@ import { WorkspaceService } from '@theia/workspace/lib/browser'
 import { AppStateService } from 'app-state/lib/browser/state/app-state-service'
 import { RoCrateHistoryService } from 'app-state/lib/browser/state/ro-crate-history-service'
 import { writeUtf8TextFile } from 'rockit-common/lib/browser'
+import { isWorkspaceFileReference } from 'rockit-common/lib/common/ro-crate-export-file-references'
 
 export const RemoteRoCrateConversionCommand: Command = {
   id: 'RemoteRoCrateConversion.command',
@@ -128,15 +129,6 @@ export class RemoteRoCrateConversionCommandContribution implements CommandContri
     }
 
     const arpPid = this.getRootArpPid(json)
-    if (!arpPid) {
-      this.messageService.info(
-        nls.localize(
-          'rockit/remoteConversion/arpOnly',
-          'ID localization is only supported for ARP Data Repository RO-Crates.',
-        ),
-      )
-      return false
-    }
 
     // PASS 1: build oldId -> newId mapping (so we can update references everywhere)
     const idMap = new Map<string, string>()
@@ -144,7 +136,7 @@ export class RemoteRoCrateConversionCommandContribution implements CommandContri
     let skippedRootDataset = 0
     let skippedNoId = 0
     let skippedNonConvertibleType = 0
-    let skippedNonLocalEntity = 0
+    let skippedAlreadyLocal = 0
     let skippedMissingName = 0
 
     for (const entry of graph) {
@@ -159,7 +151,7 @@ export class RemoteRoCrateConversionCommandContribution implements CommandContri
       const oldIdTrim = oldId.trim()
 
       // Skip ONLY the RO-Crate root dataset
-      if (oldIdTrim === './') {
+      if (oldIdTrim === './' || oldIdTrim === '.') {
         skippedRootDataset++
         continue
       }
@@ -170,8 +162,8 @@ export class RemoteRoCrateConversionCommandContribution implements CommandContri
         continue
       }
 
-      if (!this.isArpLocalEntityId(oldIdTrim, arpPid)) {
-        skippedNonLocalEntity++
+      if (isWorkspaceFileReference(oldIdTrim)) {
+        skippedAlreadyLocal++
         continue
       }
 
@@ -217,11 +209,11 @@ export class RemoteRoCrateConversionCommandContribution implements CommandContri
       this.messageService.info(
         nls.localize(
           'rockit/remoteConversion/nothingEligible',
-          'No entities were eligible for conversion. (Skipped root dataset: {0}, missing @id: {1}, non-convertible type: {2}, non-local ID: {3}, missing name/path metadata: {4})',
+          'No entities were eligible for conversion. (Skipped root dataset: {0}, missing @id: {1}, non-convertible type: {2}, already-local ID: {3}, missing name/path metadata: {4})',
           skippedRootDataset,
           skippedNoId,
           skippedNonConvertibleType,
-          skippedNonLocalEntity,
+          skippedAlreadyLocal,
           skippedMissingName,
         ),
       )
@@ -259,12 +251,9 @@ export class RemoteRoCrateConversionCommandContribution implements CommandContri
 
     // Write back
     try {
-      const mappingFileName = await this.persistExportState(
-        root.resource,
-        json,
-        arpPid,
-        entityIdMapping,
-      )
+      const mappingFileName = arpPid
+        ? await this.persistExportState(root.resource, json, arpPid, entityIdMapping)
+        : undefined
       const pretty = JSON.stringify(json, null, 2) + '\n'
       this.appStateService.beginRoCrateSave()
       try {
@@ -280,15 +269,19 @@ export class RemoteRoCrateConversionCommandContribution implements CommandContri
       } finally {
         this.appStateService.endRoCrateSave()
       }
-      void this.messageService.info(
-        nls.localize(
-          'rockit/remoteConversion/completed',
+      void this.messageService.info(mappingFileName
+        ? nls.localize(
+          'rockit/remoteConversion/completedWithArpMapping',
           'Converted {0} entities and updated references. Stored {1} ARP file mapping(s) in .rockit/{2}.',
           changedEntities,
           Object.keys(entityIdMapping).length,
           mappingFileName,
-        ),
-      )
+        )
+        : nls.localize(
+          'rockit/remoteConversion/completed',
+          'Converted {0} entities and updated references.',
+          changedEntities,
+        ))
       return true
     } catch (e) {
       this.messageService.error(nls.localize(
@@ -324,19 +317,6 @@ export class RemoteRoCrateConversionCommandContribution implements CommandContri
         ? rootDataset['@arpPid'].trim()
         : ''
     return arpPid || undefined
-  }
-
-  private isArpLocalEntityId(id: string, arpPid: string): boolean {
-    const trimmedId = id.trim()
-    if (!trimmedId || !arpPid) {
-      return false
-    }
-
-    const prefixes = [
-      `https://w3id.org/arp/ro-id/${arpPid}/file/`,
-      `https://w3id.org/arp/dev/ro-id/${arpPid}/file/`,
-    ]
-    return prefixes.some((prefix) => trimmedId.startsWith(prefix) && trimmedId.length > prefix.length)
   }
 
   private getRootDataset(crate: Record<string, any>): Record<string, any> | undefined {

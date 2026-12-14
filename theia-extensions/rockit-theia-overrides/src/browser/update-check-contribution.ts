@@ -24,9 +24,16 @@ import {
 import { ApplicationServer } from '@theia/core/lib/common/application-protocol'
 import { EnvVariablesServer } from '@theia/core/lib/common/env-variables'
 import URI from '@theia/core/lib/common/uri'
-import { inject, injectable } from '@theia/core/shared/inversify'
+import { inject, injectable, optional } from '@theia/core/shared/inversify'
 import { RequestContext, RequestService } from '@theia/request'
-import { ROCKIT_UPDATE_NOTIFY_AT_STARTUP } from '../common/rockit-preferences'
+import {
+  ROCKIT_UPDATE_LAST_SEEN_VERSION,
+  ROCKIT_UPDATE_NOTIFY_AT_STARTUP,
+} from '../common/rockit-preferences'
+import {
+  RockitUpdaterService,
+  RockitUpdateStatus,
+} from '../common/rockit-updater-service'
 import { isNewerVersion, normalizeVersion } from '../common/version-comparison'
 import { UpdateCheckDialog, UpdateCheckDialogState } from './update-check-dialog'
 
@@ -70,6 +77,10 @@ export class UpdateCheckContribution
   @inject(RequestService)
   protected readonly requestService: RequestService
 
+  @inject(RockitUpdaterService)
+  @optional()
+  protected readonly updaterService: RockitUpdaterService | undefined
+
   protected activeCheck: Promise<UpdateCheckResult> | undefined
   protected activeDialog: UpdateCheckDialog | undefined
   protected notifyAtStartup = true
@@ -85,10 +96,50 @@ export class UpdateCheckContribution
       ROCKIT_UPDATE_NOTIFY_AT_STARTUP,
       true,
     )
-    if (this.notifyAtStartup) {
+    const updatedState = await this.getInstalledVersionChange()
+    if (updatedState || this.notifyAtStartup) {
       setTimeout(() => {
-        void this.runStartupCheck()
+        if (this.activeDialog && !this.activeDialog.isDisposed) {
+          return
+        }
+        if (updatedState) {
+          this.showDialog(updatedState)
+        } else {
+          void this.runStartupCheck()
+        }
       }, STARTUP_CHECK_DELAY_MS)
+    }
+  }
+
+  protected async getInstalledVersionChange(): Promise<UpdateCheckDialogState | undefined> {
+    try {
+      const [appInfo, applicationRoot] = await Promise.all([
+        this.applicationServer.getApplicationInfo(),
+        this.applicationServer.getApplicationRoot(),
+      ])
+      // Development builds can change their reported version without installing a release.
+      if (!/(?:^|[\\/])[^\\/]+\.asar(?:[\\/]|$)/i.test(applicationRoot) || !appInfo?.version) {
+        return undefined
+      }
+
+      const currentVersion = normalizeVersion(appInfo.version)
+      const previousVersion = this.preferenceService.get<string>(
+        ROCKIT_UPDATE_LAST_SEEN_VERSION,
+        '',
+      )
+      if (previousVersion !== currentVersion) {
+        await this.preferenceService.set(
+          ROCKIT_UPDATE_LAST_SEEN_VERSION,
+          currentVersion,
+          PreferenceScope.User,
+        )
+      }
+      return previousVersion && isNewerVersion(currentVersion, previousVersion)
+        ? { status: 'updated', previousVersion, currentVersion }
+        : undefined
+    } catch {
+      // A failure to remember the version must not prevent the regular release check.
+      return undefined
     }
   }
 
@@ -231,6 +282,10 @@ export class UpdateCheckContribution
           openExternalApp: true,
         })
       },
+      canInstallUpdate: !!this.updaterService,
+      onInstallUpdate: () => {
+        void this.installUpdate(dialog)
+      },
     })
     this.activeDialog = dialog
     void dialog.open().finally(() => {
@@ -239,5 +294,59 @@ export class UpdateCheckContribution
       }
     })
     return dialog
+  }
+
+  protected async installUpdate(dialog: UpdateCheckDialog): Promise<void> {
+    if (!this.updaterService) {
+      return
+    }
+    dialog.setState({ status: 'installing', phase: 'checking' })
+    const poll = window.setInterval(() => {
+      void this.updaterService?.getStatus().then((status) => {
+        this.showInstallStatus(dialog, status)
+      }).catch(() => {
+        // The connection closes when the updater restarts the application.
+      })
+    }, 350)
+    try {
+      await this.updaterService.startUpdate()
+      this.showInstallStatus(dialog, await this.updaterService.getStatus())
+    } catch (error) {
+      if (!dialog.isDisposed) {
+        dialog.setState({
+          status: 'install-error',
+          detail: error instanceof Error ? error.message : String(error),
+        })
+      }
+    } finally {
+      window.clearInterval(poll)
+    }
+  }
+
+  protected showInstallStatus(dialog: UpdateCheckDialog, status: RockitUpdateStatus): void {
+    if (dialog.isDisposed) {
+      return
+    }
+    if (status.phase === 'error') {
+      dialog.setState({ status: 'install-error', detail: status.detail ?? '' })
+    } else if (status.phase === 'current') {
+      dialog.setState({
+        status: 'install-error',
+        detail: nls.localize(
+          'rockit/updates/noInstallableUpdate',
+          'No installable update was found for this platform.',
+        ),
+      })
+    } else if (
+      status.phase === 'checking' ||
+      status.phase === 'downloading' ||
+      status.phase === 'restarting'
+    ) {
+      dialog.setState({
+        status: 'installing',
+        phase: status.phase,
+        progress: status.progress,
+      })
+    }
   }
 }

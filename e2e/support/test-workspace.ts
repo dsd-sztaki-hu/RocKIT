@@ -18,6 +18,7 @@ export interface TestWorkspace {
 }
 
 interface WorkspaceOptions {
+  workspaceFixtureFiles: Record<string, string>
   workspaceFixtureName: string
   globalEntityImport: 'ask' | 'disabled'
 }
@@ -40,10 +41,11 @@ const fixturePathFor = (fixtureName: string): string => {
 }
 
 export const test = base.extend<WorkspaceOptions & WorkspaceFixtures>({
+  workspaceFixtureFiles: [{}, { option: true }],
   workspaceFixtureName: ['basic-ro-crate', { option: true }],
   globalEntityImport: ['disabled', { option: true }],
 
-  testWorkspace: async ({ workspaceFixtureName, globalEntityImport }, use) => {
+  testWorkspace: async ({ workspaceFixtureFiles, workspaceFixtureName, globalEntityImport }, use) => {
     const sourcePath = fixturePathFor(workspaceFixtureName)
     const sourceStats = await stat(sourcePath).catch(() => undefined)
 
@@ -58,6 +60,11 @@ export const test = base.extend<WorkspaceOptions & WorkspaceFixtures>({
 
     try {
       await cp(sourcePath, workspacePath, { recursive: true })
+      for (const [relativePath, content] of Object.entries(workspaceFixtureFiles)) {
+        const filePath = path.join(workspacePath, relativePath)
+        await mkdir(path.dirname(filePath), { recursive: true })
+        await writeFile(filePath, content)
+      }
       if (globalEntityImport === 'disabled') {
         const settingsDir = path.join(workspacePath, '.rockit')
         await mkdir(settingsDir, { recursive: true })
@@ -75,7 +82,12 @@ export const test = base.extend<WorkspaceOptions & WorkspaceFixtures>({
         path: workspacePath,
       })
     } finally {
-      await rm(temporaryRoot, { force: true, recursive: true, maxRetries: 5, retryDelay: 200 })
+      await rm(temporaryRoot, {
+        force: true,
+        recursive: true,
+        maxRetries: 5,
+        retryDelay: 200,
+      })
     }
   },
 })

@@ -25,6 +25,14 @@ const ripgrepPlatformPackage = `@vscode/ripgrep-${process.platform}-${process.ar
 const ripgrepBinaryPath = require.resolve(`${ripgrepPlatformPackage}/bin/${ripgrepExecutable}`, {
   paths: [projectRoot],
 })
+const stagedRipgrepBinaryPath = path.join(
+  projectRoot,
+  'electron-app',
+  'lib',
+  'backend',
+  'native',
+  ripgrepExecutable,
+)
 
 const getPlatformExecutable = (platform) => {
   switch (platform) {
@@ -119,6 +127,14 @@ const ensureRipgrepBinary = () => {
   )
 }
 
+const stageRipgrepBinary = () => {
+  fs.mkdirSync(path.dirname(stagedRipgrepBinaryPath), { recursive: true })
+  fs.copyFileSync(ripgrepBinaryPath, stagedRipgrepBinaryPath)
+  if (process.platform !== 'win32') {
+    fs.chmodSync(stagedRipgrepBinaryPath, 0o755)
+  }
+}
+
 const canLoadFfmpegAddon = () => {
   try {
     const ffmpeg = require(path.join(ffmpegPackageRoot, 'lib', 'ffmpeg.js'))
@@ -165,6 +181,7 @@ const ensureFfmpegAddon = () => {
 
 try {
   ensureRipgrepBinary()
+  stageRipgrepBinary()
   ensureElectronRuntime()
   ensureFfmpegAddon()
 } catch (error) {
