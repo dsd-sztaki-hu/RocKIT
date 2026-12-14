@@ -250,7 +250,6 @@ class ZenodoImportOperation extends ZenodoCreateOperation {
       root = { '@id': './', '@type': 'Dataset' }
       graph.push(root)
     }
-    const hasPart = this.references(root.hasPart)
     for (const file of files) {
       const localPath = localPaths.get(file)
       if (!localPath || localPath === METADATA_FILE) continue
@@ -269,11 +268,24 @@ class ZenodoImportOperation extends ZenodoCreateOperation {
         entity.contentSize = String(file.size)
       }
       const entityId = this.text(entity['@id']) || localPath
-      if (!hasPart.some((reference) => reference['@id'] === entityId)) {
-        hasPart.push({ '@id': entityId })
-      }
+      const referencedId = value => typeof value === 'string' ? value : value?.['@id']
+      const linked = graph.some(parent => {
+        const parts = Array.isArray(parent?.hasPart) ? parent.hasPart : [parent?.hasPart]
+        return parts.some(part => referencedId(part) === entityId)
+      }) || (Array.isArray(entity['@reverse']?.hasPart)
+        ? entity['@reverse'].hasPart : [entity['@reverse']?.hasPart])
+        .some(parent => typeof referencedId(parent) === 'string')
+      if (linked) continue
+      const parent = graph.filter(candidate => {
+        const id = candidate?.['@id']
+        const types = Array.isArray(candidate?.['@type']) ? candidate['@type'] : [candidate?.['@type']]
+        return types.includes('Dataset') && typeof id === 'string' && id !== './' &&
+          localPath.startsWith(id.endsWith('/') ? id : `${id}/`)
+      }).sort((left, right) => right['@id'].length - left['@id'].length)[0] || root
+      const parts = Array.isArray(parent.hasPart) ? parent.hasPart : parent.hasPart ? [parent.hasPart] : []
+      parts.push({ '@id': entityId })
+      parent.hasPart = parts
     }
-    if (hasPart.length) root.hasPart = hasPart
   }
 
   normalizeRecordMetadata(metadata) {

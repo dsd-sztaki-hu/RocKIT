@@ -87,12 +87,25 @@ export namespace FileNavigatorCommands {
     export const OPEN_WITH: Command = {
         id: 'navigator.openWith',
     };
+    export const OPEN_DATA_SOURCE_AS_RO_CRATE: Command = {
+        id: 'navigator.openDataSourceAsRoCrate',
+        label: nls.localize(
+            'rockit/fileExplorer/openDataSourceAsRoCrate',
+            'Open as RO-Crate',
+        ),
+    };
     export const INCLUDE_IN_RO_CRATE_DESCRIPTION: Command = {
         id: 'navigator.includeInRoCrateDescription',
         label: nls.localize(
             'rockit/fileExplorer/includeDescription',
             'Include in RO-Crate Description',
         )
+    };
+    export const SCAN_UNREPRESENTED_WORKSPACE_FILES: Command = {
+        id: 'navigator.scanUnrepresentedWorkspaceFiles',
+    };
+    export const INCLUDE_WORKSPACE_FILES_FOR_SAVE: Command = {
+        id: 'navigator.includeWorkspaceFilesForSave',
     };
     export const OMIT_FROM_RO_CRATE_DESCRIPTION: Command = {
         id: 'navigator.omitFromRoCrateDescription',

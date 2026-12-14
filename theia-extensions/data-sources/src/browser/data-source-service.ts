@@ -35,14 +35,20 @@ export class DataSourceService {
     return this.sources
   }
 
+  /** Re-resolve roots in the explorer after a mounted local folder returns. */
+  refresh(): void {
+    this.onDidChangeEmitter.fire()
+  }
+
   async add(uri: URI): Promise<void> {
     await this.readyPromise
     const normalized = uri.toString()
     if (this.sources.some((existing) => existing.toString() === normalized)) {
       return
     }
-    this.sources = [...this.sources, uri]
-    await this.persist()
+    const next = [...this.sources, uri]
+    await this.persist(next)
+    this.sources = next
     this.onDidChangeEmitter.fire()
   }
 
@@ -53,8 +59,8 @@ export class DataSourceService {
     if (next.length === this.sources.length) {
       return
     }
+    await this.persist(next)
     this.sources = next
-    await this.persist()
     this.onDidChangeEmitter.fire()
   }
 
@@ -63,10 +69,10 @@ export class DataSourceService {
     this.sources = (stored ?? []).map((value) => new URI(value))
   }
 
-  protected async persist(): Promise<void> {
+  protected async persist(sources: readonly URI[]): Promise<void> {
     await this.storageService.setData(
       STORAGE_KEY,
-      this.sources.map((value) => value.toString()),
+      sources.map((value) => value.toString()),
     )
   }
 }

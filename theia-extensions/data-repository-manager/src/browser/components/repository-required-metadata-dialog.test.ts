@@ -27,3 +27,23 @@ it('supports multiple research areas without changing scalar fields or returning
   expect(dialog.value.areas).toEqual(['Biology'])
   act(() => dialog.reactRoot.unmount())
 })
+
+it('shows prefilled values in text fields and refreshes them when the crosswalk changes', () => {
+  const dialog = new RepositoryRequiredMetadataDialog({
+    kind: 'form', title: 'Upload Options', fields: [
+      { id: 'crosswalkId', label: 'Metadata Crosswalk', type: 'select', defaultValue: 'none',
+        options: [{ value: 'none', label: 'No crosswalk' }, { value: 'zenodo', label: 'Zenodo' }] },
+      { id: 'title', label: 'Title', type: 'text', defaultValue: 'Crate title' },
+      { id: 'creatorsText', label: 'Creators', type: 'textarea', defaultValue: 'Lovelace, Ada' },
+    ],
+  }, (field, value) => field === 'crosswalkId' && value === 'zenodo'
+    ? { title: 'Mapped title', creatorsText: 'Hopper, Grace' } : undefined) as any
+  act(() => dialog.render())
+  expect((dialog.contentNode.querySelector('input[type="text"]') as HTMLInputElement).value).toBe('Crate title')
+  expect((dialog.contentNode.querySelector('textarea') as HTMLTextAreaElement).value).toBe('Lovelace, Ada')
+  act(() => dialog.setValue('crosswalkId', 'zenodo'))
+  expect((dialog.contentNode.querySelector('input[type="text"]') as HTMLInputElement).value).toBe('Mapped title')
+  expect((dialog.contentNode.querySelector('textarea') as HTMLTextAreaElement).value).toBe('Hopper, Grace')
+  expect(dialog.value).toEqual({ crosswalkId: 'zenodo', title: 'Mapped title', creatorsText: 'Hopper, Grace' })
+  act(() => dialog.reactRoot.unmount())
+})

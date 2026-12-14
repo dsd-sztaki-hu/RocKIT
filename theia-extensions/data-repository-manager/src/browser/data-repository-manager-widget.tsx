@@ -52,6 +52,7 @@ import {
 } from './repository-provider-registry'
 import { RepositoryProviderService } from './repository-provider-service'
 import { CrosswalkRegistry } from 'crosswalk-manager/lib/browser/crosswalk-registry'
+import { buildZenodoMetadataFromCrosswalk } from 'crosswalk-manager/lib/browser/zenodo-crosswalk-engine'
 import type { CrosswalkRegistryEntry } from 'crosswalk-manager/lib/browser/crosswalk-manager-types'
 import {
   ArpRoCrateExportService,
@@ -83,6 +84,7 @@ import type {
   RepositorySyncMode,
 } from './types'
 import { DataRepositoryConfig, DataRepositoryExportTarget } from './types'
+import { invenioExportFormDefaults } from './services/invenio-export-form-defaults'
 import './styles/index.css'
 
 export const DATA_REPOSITORY_MANAGER_WIDGET_ID = 'data-repository-manager:widget'
@@ -260,6 +262,14 @@ export class DataRepositoryManagerWidget extends BaseWidget implements StatefulW
       await this.handlePluginArpImport(selectedRepo, importDialogInput.datasetUrl)
     } else if (selectedRepo.providerId === 'dataverse') {
       await this.handlePluginDataverseImport(selectedRepo, importDialogInput.datasetUrl)
+    } else if (selectedRepo.providerId === 'invenio') {
+      const crosswalkId = await this.selectCrosswalkForImport(selectedRepo)
+      if (crosswalkId === undefined) return
+      await this.executePluginRepositoryOperation(selectedRepo, 'import', {
+        repository: selectedRepo,
+        recordUrl: importDialogInput.datasetUrl,
+        ...(crosswalkId ? { crosswalkId } : {}),
+      })
     } else {
       await this.executePluginRepositoryOperation(selectedRepo, 'import', {
         repository: selectedRepo,
@@ -814,6 +824,34 @@ export class DataRepositoryManagerWidget extends BaseWidget implements StatefulW
     return result?.crosswalkId
   }
 
+  protected async selectCrosswalkForImport(
+    repository: DataRepositoryConfig,
+  ): Promise<string | null | undefined> {
+    const crosswalks = await this.compatibleCrosswalks(repository.providerId)
+    const noCrosswalkValue = '__rockit_no_crosswalk__'
+    const result = await new RepositoryRequiredMetadataDialog({
+      kind: 'form',
+      title: nls.localize('rockit/dataRepository/importOptions', 'Import Options'),
+      description: nls.localize('rockit/dataRepository/importCrosswalkDescription',
+        'Select a metadata crosswalk to map repository metadata into the imported RO-Crate.'),
+      acceptLabel: nls.localize('rockit/dataRepository/continue', 'Continue'),
+      fields: [{
+        id: 'crosswalkId',
+        label: nls.localize('rockit/dataRepository/crosswalk', 'Metadata Crosswalk'),
+        type: 'select',
+        defaultValue: noCrosswalkValue,
+        options: [
+          { value: noCrosswalkValue,
+            label: nls.localize('rockit/dataRepository/noCrosswalk', 'No crosswalk') },
+          ...crosswalks.map(crosswalk => ({ value: crosswalk.id, label: crosswalk.name })),
+        ],
+      }],
+    }).open()
+    if (!result) return undefined
+    return result.crosswalkId === noCrosswalkValue ? null
+      : typeof result.crosswalkId === 'string' ? result.crosswalkId : null
+  }
+
   protected async selectUploadOptionsForCreate(
     repository: DataRepositoryConfig,
   ): Promise<{
@@ -847,7 +885,8 @@ export class DataRepositoryManagerWidget extends BaseWidget implements StatefulW
       id: 'crosswalkId',
       label: nls.localize('rockit/dataRepository/crosswalk', 'Metadata Crosswalk'),
       type: 'select',
-      defaultValue: crosswalks.length === 1 ? crosswalks[0].id : noCrosswalkValue,
+      defaultValue: repository.providerId === 'invenio' || crosswalks.length !== 1
+        ? noCrosswalkValue : crosswalks[0].id,
       helpText: nls.localize(
         'rockit/dataRepository/crosswalkHelp',
         'A metadata crosswalk translates RO-Crate metadata into the fields expected by the repository. The selected crosswalk is saved with this export and reused for later updates and synchronization.',
@@ -863,7 +902,33 @@ export class DataRepositoryManagerWidget extends BaseWidget implements StatefulW
         })),
       ],
     }]
-    fields.push(...providerFields)
+    let defaultsByCrosswalk: Map<string, Record<string, string>> | undefined
+    if (repository.providerId === 'invenio') {
+      const crate = this.appStateService.roCrate as unknown as Record<string, unknown> | undefined
+      if (!crate) throw new Error('Open an RO-Crate workspace before exporting to InvenioRDM.')
+      defaultsByCrosswalk = new Map([[noCrosswalkValue, invenioExportFormDefaults(crate)]])
+      for (const crosswalk of crosswalks) {
+        try {
+          const document = await this.crosswalkRegistryService.read(crosswalk.id)
+          const mapped = buildZenodoMetadataFromCrosswalk(crate, document).metadata
+          defaultsByCrosswalk.set(crosswalk.id, invenioExportFormDefaults(crate, mapped))
+        } catch (error) {
+          console.warn(`Could not preview InvenioRDM values from crosswalk '${crosswalk.id}'.`, error)
+          defaultsByCrosswalk.set(crosswalk.id, invenioExportFormDefaults(crate))
+        }
+      }
+      const resourceTypeField = providerFields.find(field => field.id === 'resourceTypeId')
+      const availableResourceTypes = new Set(resourceTypeField?.options?.map(option => option.value) ?? [])
+      for (const defaults of defaultsByCrosswalk.values()) {
+        if (!availableResourceTypes.has(defaults.resourceTypeId)) defaults.resourceTypeId = ''
+      }
+    }
+    const initialDefaults = defaultsByCrosswalk?.get(fields[0].defaultValue ?? noCrosswalkValue)
+    fields.push(...providerFields.map(field => ({
+      ...field,
+      ...(initialDefaults && field.id in initialDefaults
+        ? { defaultValue: initialDefaults[field.id] } : {}),
+    })))
     const result = await new RepositoryRequiredMetadataDialog({
       kind: 'form',
       title: nls.localize('rockit/dataRepository/uploadOptions', 'Upload Options'),
@@ -873,7 +938,8 @@ export class DataRepositoryManagerWidget extends BaseWidget implements StatefulW
       ),
       acceptLabel: nls.localize('rockit/dataRepository/continue', 'Continue'),
       fields,
-    }).open()
+    }, (field, value) => field === 'crosswalkId' && typeof value === 'string'
+      ? defaultsByCrosswalk?.get(value) : undefined).open()
     if (!result) return undefined
     const crosswalkId = result.crosswalkId === noCrosswalkValue ? null
       : typeof result.crosswalkId === 'string' ? result.crosswalkId : null
@@ -1121,7 +1187,7 @@ export class DataRepositoryManagerWidget extends BaseWidget implements StatefulW
         operation,
       )
       if (
-        repository.providerId === 'zenodo' &&
+        (repository.providerId === 'zenodo' || repository.providerId === 'invenio') &&
         (operation === 'create' || operation === 'update') &&
         typeof operationResult?.landingPage === 'string'
       ) {

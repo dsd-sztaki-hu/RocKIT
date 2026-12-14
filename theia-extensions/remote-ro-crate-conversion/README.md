@@ -1,12 +1,12 @@
 # Remote RO-Crate Conversion
 
-Provides a RocKIT command for converting remote ARP RO-Crate entity IDs back to
-local workspace IDs.
+Provides a RocKIT command for converting remote RO-Crate file and dataset IDs
+to local workspace IDs.
 
 The extension contributes **Convert Remote RO-Crate IDs to Local IDs** to the
 Edit menu. It reads the open workspace's `ro-crate-metadata.json`, rewrites
-eligible ARP repository file and dataset IDs to local paths, updates references,
-and stores export mapping state in `.rockit`.
+eligible file and dataset IDs to local paths and updates references. For ARP
+RO-Crates, it also stores export mapping state in `.rockit`.
 
 ## Development
 

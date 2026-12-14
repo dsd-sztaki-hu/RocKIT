@@ -21,6 +21,14 @@ const ripgrepPlatformPackage = `@vscode/ripgrep-${process.platform}-${process.ar
 const ripgrepBinaryPath = require.resolve(`${ripgrepPlatformPackage}/bin/${ripgrepExecutable}`, {
   paths: [projectRoot],
 })
+const stagedRipgrepBinaryPath = path.join(
+  projectRoot,
+  'electron-app',
+  'lib',
+  'backend',
+  'native',
+  ripgrepExecutable,
+)
 
 const getPlatformExecutable = (platform) => {
   switch (platform) {
@@ -115,6 +123,14 @@ const ensureRipgrepBinary = () => {
   )
 }
 
+const stageRipgrepBinary = () => {
+  fs.mkdirSync(path.dirname(stagedRipgrepBinaryPath), { recursive: true })
+  fs.copyFileSync(ripgrepBinaryPath, stagedRipgrepBinaryPath)
+  if (process.platform !== 'win32') {
+    fs.chmodSync(stagedRipgrepBinaryPath, 0o755)
+  }
+}
+
 // These addons use Node-API, so a build for the current Node runtime is also
 // compatible with Electron. Check each binary rather than Theia's rebuild cache:
 // Yarn can replace a package without removing the .browser_modules cache marker.
@@ -168,6 +184,7 @@ const ensureNativeAddon = ({ name, binary, exportName, napiVersion }) => {
 
 try {
   ensureRipgrepBinary()
+  stageRipgrepBinary()
   ensureElectronRuntime()
   nativeAddons.forEach(ensureNativeAddon)
 } catch (error) {

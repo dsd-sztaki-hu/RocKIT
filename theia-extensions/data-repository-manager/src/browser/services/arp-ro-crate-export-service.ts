@@ -2452,7 +2452,7 @@ export class ArpRoCrateExportService {
     if (!trimmed) {
       return undefined
     }
-    if (/^file:\/\//i.test(trimmed)) {
+    if (/^(?:file|gdrive):\/\//i.test(trimmed)) {
       return new URI(trimmed)
     }
     if (

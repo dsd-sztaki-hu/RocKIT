@@ -20,6 +20,7 @@ if (unexpected.length) {
 const suites = [
   { name: 'rocrate-context-core', workspace: 'rocrate-context-core' },
   { name: 'app-state', workspace: 'app-state', directory: 'theia-extensions/app-state', runner: 'jest' },
+  { name: 'data-sources', workspace: 'data-sources', directory: 'theia-extensions/data-sources', runner: 'jest' },
   { name: 'schema-validator', workspace: 'schema-validator', directory: 'theia-extensions/schema-validator', runner: 'jest' },
   { name: 'ro-crate-editor', workspace: 'ro-crate-editor', directory: 'theia-extensions/ro-crate-editor', runner: 'jest' },
   { name: 'property-selector', workspace: 'property-selector', directory: 'theia-extensions/property-selector', runner: 'jest' },
@@ -29,6 +30,7 @@ const suites = [
   { name: 'arp-repository-provider', directory: 'repository-plugins/arp-repository-provider', runner: 'plugin-jest' },
   { name: 'dataverse-repository-provider', directory: 'repository-plugins/dataverse-repository-provider', runner: 'plugin-jest' },
   { name: 'zenodo-repository-provider', directory: 'repository-plugins/zenodo-repository-provider', runner: 'plugin-jest' },
+  { name: 'google-drive-storage-provider', directory: 'storage-plugins/google-drive-storage-provider', runner: 'plugin-jest' },
   { name: 'cedar-template-converter', workspace: 'cedar-template-converter' },
   { name: 'rockit-common', workspace: 'rockit-common' },
   { name: '@theia/navigator', workspace: '@theia/navigator', directory: 'theia-extensions/file-explorer', runner: 'navigator' },

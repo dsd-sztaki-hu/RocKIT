@@ -22,6 +22,7 @@ import {
 } from './repository-provider-registry'
 import { DataRepositoryConfig } from './types'
 import { RepositoryCrosswalkService } from './services/repository-crosswalk-service'
+import { buildZenodoMetadataFromCrosswalk } from 'crosswalk-manager/lib/browser/zenodo-crosswalk-engine'
 import { mergeRoCratesForSync } from './services/ro-crate-sync-merge'
 import { RepositorySyncMode } from './types'
 import { RepositoryOperationProgressService } from './repository-operation-progress'
@@ -165,6 +166,12 @@ export class RepositoryProviderService {
         repositoryMetadata: prepared.metadata,
       }
     }
+    if (repository.providerId === 'invenio' && ['create', 'update'].includes(operation) && crosswalkId) {
+      const crate = await this.readCrate(this.workspaceMetadataUri())
+      const crosswalk = await this.crosswalkRegistryService.read(crosswalkId)
+      const repositoryMetadata = buildZenodoMetadataFromCrosswalk(crate, crosswalk).metadata
+      operationInput = { ...(operationInput as JsonObject), repositoryMetadata }
+    }
     if (repository.providerId === 'rohub' && operation === 'create') {
       const crate = await this.readCrate(this.workspaceMetadataUri())
       const crosswalk = crosswalkId
@@ -184,10 +191,10 @@ export class RepositoryProviderService {
       input: operationInput,
     })
     this.updateOperationProgress(repository, operation, nls.localize('rockit/dataRepository/progress/finishing', 'Updating local repository data...'))
-    if (repository.providerId === 'zenodo' && result && operation === 'import') {
+    if (['zenodo', 'invenio'].includes(repository.providerId) && result && operation === 'import') {
       return this.completeZenodoImport(repository, result as JsonObject, crosswalkId) as TResult
     }
-    if (repository.providerId === 'zenodo' && result && operation === 'sync') {
+    if (['zenodo', 'invenio'].includes(repository.providerId) && result && operation === 'sync') {
       return this.completeZenodoSync(repository, result as JsonObject, crosswalkId) as TResult
     }
     if (repository.providerId === 'rohub' && result && operation === 'sync') {
@@ -260,7 +267,7 @@ export class RepositoryProviderService {
           repositoryType: 'zenodo',
           crosswalkId,
           crate,
-          metadata: this.requireObject(result.repositoryMetadata, 'Zenodo metadata'),
+          metadata: this.requireObject(result.repositoryMetadata, 'repository metadata'),
         })).crate
       : crate
     await this.writeCrate(workspaceUri.resolve('ro-crate-metadata.json'), importedCrate)
@@ -283,7 +290,7 @@ export class RepositoryProviderService {
           repositoryType: 'zenodo',
           crosswalkId,
           crate: remoteCrate,
-          metadata: this.requireObject(result.repositoryMetadata, 'Zenodo metadata'),
+          metadata: this.requireObject(result.repositoryMetadata, 'repository metadata'),
         })
       : { crate: remoteCrate, updatedFields: [] }
     const mode = result.metadataSource

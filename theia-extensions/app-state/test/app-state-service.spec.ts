@@ -118,14 +118,17 @@ describe('AppStateService', () => {
 
     service.roCrate = original
     service.markRoCrateSaved(original)
+    expect(JSON.parse(service.getRoCrateSnapshotJson()!)).toEqual(original)
     expect(service.dirty).toBe(false)
     expect(service.isRoCrateDirty(original)).toBe(false)
 
     service.roCrate = edited
     service.dirty = service.isRoCrateDirty(edited)
     expect(service.dirty).toBe(true)
+    expect(JSON.parse(service.getRoCrateSnapshotJson()!)).toEqual(original)
 
     service.markRoCrateSaved(edited)
+    expect(JSON.parse(service.getRoCrateSnapshotJson()!)).toEqual(edited)
     expect(service.dirty).toBe(false)
     expect(service.isRoCrateDirty(edited)).toBe(false)
     expect(service.isRoCrateDirty(original)).toBe(true)

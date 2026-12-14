@@ -336,7 +336,6 @@ export class DataRepositorySelectorDialog extends AbstractDialog<DataRepositoryS
             <div key={repo.id} className="data-repo-selector__repo-group">
                 <div
                     className={`data-repo-selector__item${this.selectionOperation === 'link' ? ' data-repo-selector__item--account' : ''}`}
-                    title={repo.baseUrl}
                 >
                     {this.selectionOperation === 'link' && <button
                         className="data-repo-selector__account-select"
