@@ -69,17 +69,19 @@ test.describe('Electron entity lifecycle', () => {
     await expect(rockit.structure.entity(editedName)).toBeVisible()
 
     await rockit.editor.save()
-    await expect
-      .poll(async () =>
-        Boolean(entityNamed(await readGraph(testWorkspace.metadataPath), editedName)),
-      )
-      .toBe(true)
+    let savedGraph: RoCrateEntity[] = []
+    // A save can briefly expose incomplete JSON. Retry the read and assertions
+    // together, and retain the successful snapshot instead of reading it again.
+    await expect(async () => {
+      const graph = await readGraph(testWorkspace.metadataPath)
+      const entity = entityNamed(graph, editedName)
+      expect(entity?.['@id']).toEqual(expect.any(String))
+      expect(rootReferences(graph, entity?.['@id'] as string)).toBe(true)
+      savedGraph = graph
+    }).toPass({ timeout: 15_000 })
 
-    const savedGraph = await readGraph(testWorkspace.metadataPath)
     const savedEntity = entityNamed(savedGraph, editedName)
-    expect(savedEntity?.['@id']).toEqual(expect.any(String))
     const entityId = savedEntity?.['@id'] as string
-    expect(rootReferences(savedGraph, entityId)).toBe(true)
 
     await rockit.editor.deleteCurrentEntity()
     await expect(rockit.structure.entity(editedName)).toBeHidden()
@@ -91,14 +93,11 @@ test.describe('Electron entity lifecycle', () => {
     await expect(rockit.structure.entity(editedName)).toBeHidden()
 
     await rockit.editor.save()
-    await expect
-      .poll(async () => {
-        const graph = await readGraph(testWorkspace.metadataPath)
-        return (
-          entityNamed(graph, editedName) === undefined && !rootReferences(graph, entityId)
-        )
-      })
-      .toBe(true)
+    await expect(async () => {
+      const graph = await readGraph(testWorkspace.metadataPath)
+      expect(entityNamed(graph, editedName)).toBeUndefined()
+      expect(rootReferences(graph, entityId)).toBe(false)
+    }).toPass({ timeout: 15_000 })
 
     expect(
       unexpectedMainProcessErrors(electronDiagnostics),
