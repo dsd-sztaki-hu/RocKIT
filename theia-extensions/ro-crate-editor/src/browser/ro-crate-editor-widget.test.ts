@@ -295,6 +295,60 @@ describe('RoCrateEditorWidget dirty state', () => {
     expect(widget.onContentChangedEmitter.fire).toHaveBeenCalled()
   })
 
+  it('persists accepted approval decisions immediately', async () => {
+    const crate = crateWithFileId('dino.jpg')
+    const widget = new RoCrateEditorWidget() as any
+    const acceptedApproval = [{
+      '@id': 'dino.jpg',
+      approval: [{
+        propertyName: 'name',
+        previousValue: 'Dinosaur',
+        operation: 'update',
+        approved: true,
+        timestamp: '2026-11-17T00:00:00.000Z',
+      }],
+    }]
+    const writeRoCrateApprovalFile = jest.fn().mockResolvedValue(undefined)
+    const markRoCrateApprovalSaved = jest.fn()
+
+    widget.localRoCrateApproval = [{
+      '@id': 'dino.jpg',
+      approval: [{
+        propertyName: 'name',
+        previousValue: 'Dinosaur',
+        operation: 'update',
+        approved: false,
+        timestamp: '2026-11-17T00:00:00.000Z',
+      }],
+    }]
+    widget.appStateService = {
+      roCrate: crate,
+      roCrateApproval: widget.localRoCrateApproval,
+      dirty: false,
+      isRoCrateDirty: jest.fn().mockReturnValue(false),
+      markRoCrateApprovalSaved,
+    }
+    widget.roCrateHistoryService = {
+      applyRoCrateApprovalChange: jest.fn((approval) => {
+        widget.appStateService.roCrateApproval = approval
+      }),
+    }
+    widget.writeRoCrateApprovalFile = writeRoCrateApprovalFile
+    widget.setDirtyState = jest.fn()
+    widget.onContentChangedEmitter = { fire: jest.fn() }
+    widget.update = jest.fn()
+
+    await widget.handleSaveRoCrateApproval({
+      roCrateApproval: acceptedApproval,
+      decision: 'accept',
+    })
+
+    expect(writeRoCrateApprovalFile).toHaveBeenCalledWith(acceptedApproval)
+    expect(markRoCrateApprovalSaved).toHaveBeenCalledWith(acceptedApproval)
+    expect(widget.appStateService.dirty).toBe(false)
+    expect(widget.setDirtyState).toHaveBeenCalledWith(false)
+  })
+
   it('stays dirty when rejecting an external entity-id rename changes the crate in memory', async () => {
     const externallyRenamedCrate = crateWithFileId('dino1111.jpg')
     const rejectedCrate = crateWithFileId('dino11.jpg')

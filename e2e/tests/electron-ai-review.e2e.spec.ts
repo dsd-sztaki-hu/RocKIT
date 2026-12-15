@@ -62,6 +62,61 @@ const readApproval = async (approvalPath: string): Promise<ApprovalEntity[]> =>
 test.use({ electronExternalChangeAction: 'auto' })
 
 test.describe('Electron AI review', () => {
+  test('persists global Accept all across a restart without a manual save', async ({
+    appPage,
+    electronDiagnostics,
+    electronRuntime,
+    rockit,
+    testWorkspace,
+  }) => {
+    const approvalPath = path.join(
+      testWorkspace.path,
+      '.rockit',
+      'ro-crate-approval.json',
+    )
+
+    await rockit.shell.waitForReady()
+    await rockit.editor.waitForVisible()
+    await writeExternalSuggestions(testWorkspace.metadataPath)
+
+    await expect(rockit.aiReview.pendingProperty('name')).toBeVisible()
+    await expect(rockit.aiReview.pendingProperty('description')).toBeVisible()
+
+    const acceptAllButton = rockit.editor.content.locator('.recrate-ai-bulk-accept')
+    await acceptAllButton.locator('.recrate-ai-bulk-action-menu-trigger').click()
+    const modeMenu = appPage.locator('.ant-dropdown:visible').last()
+    await modeMenu.getByText('Accept all', { exact: true }).click()
+
+    await expect(rockit.aiReview.pendingProperty('name')).toBeHidden()
+    await expect(rockit.aiReview.pendingProperty('description')).toBeHidden()
+    await expect(rockit.aiReview.approvedIndicator('name')).toBeVisible()
+    await expect(rockit.aiReview.approvedIndicator('description')).toBeVisible()
+
+    // Accept all only resolves the review state; the user does not issue a
+    // separate RO-Crate save before restarting the application.
+    const relaunched = await electronRuntime.restartWithPersistedState()
+    await relaunched.shell.waitForReady()
+    await relaunched.editor.waitForVisible()
+
+    await expect(relaunched.aiReview.pendingProperty('name')).toBeHidden()
+    await expect(relaunched.aiReview.pendingProperty('description')).toBeHidden()
+    await expect(relaunched.aiReview.approvedIndicator('name')).toBeVisible()
+    await expect(relaunched.aiReview.approvedIndicator('description')).toBeVisible()
+    expect(
+      (await readApproval(approvalPath))
+        .find((entity) => entity['@id'] === './')
+        ?.approval.filter((item) => item.approved),
+    ).toHaveLength(2)
+    expect(
+      unexpectedMainProcessErrors(electronDiagnostics),
+      'unexpected Electron main-process errors',
+    ).toEqual([])
+    expect(
+      unexpectedRendererErrors(electronDiagnostics),
+      'unexpected renderer errors',
+    ).toEqual([])
+  })
+
   test('accepts and rejects external suggestions and persists the approval state', async ({
     electronDiagnostics,
     electronRuntime,

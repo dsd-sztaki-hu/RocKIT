@@ -802,6 +802,19 @@ export class RoCrateEditorWidget extends ReactWidget implements Navigatable {
             mergeWithPrevious: shouldMergeWithCrateChange,
             mergeWithNext: shouldMergeWithCrateChange,
         })
+        // Accepting an AI suggestion only resolves its review state; the
+        // suggested crate content is already on disk. Persist the approval
+        // sidecar immediately so the decision survives a restart without a
+        // separate RO-Crate save. Reject/manual-edit still change the crate,
+        // so they stay dirty until the crate and sidecar are saved together.
+        if (decision === 'accept') {
+            try {
+                await this.writeRoCrateApprovalFile(approval)
+                this.appStateService.markRoCrateApprovalSaved(approval)
+            } catch (error) {
+                console.warn('Failed to persist RO-Crate approval sidecar:', error)
+            }
+        }
         const isDirty = this.appStateService.isRoCrateDirty(this.appStateService.roCrate)
         this.appStateService.dirty = isDirty
         this.setDirtyState(isDirty)
