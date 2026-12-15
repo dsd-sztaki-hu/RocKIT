@@ -7,7 +7,7 @@
 import * as React from 'react'
 import * as ReactDOM from '@theia/core/shared/react-dom'
 import MarkdownIt = require('markdown-it')
-import { ApplicationShell, OpenerService, Widget, WidgetManager, open } from '@theia/core/lib/browser'
+import { ApplicationShell, OpenerService, StatefulWidget, Widget, WidgetManager, open } from '@theia/core/lib/browser'
 import { ConfirmDialog } from '@theia/core/lib/browser/dialogs'
 import { WebSocketConnectionSource } from '@theia/core/lib/browser/messaging/ws-connection-source'
 import { ReactWidget } from '@theia/core/lib/browser/widgets/react-widget'
@@ -1668,7 +1668,7 @@ class NativeAgentChatView extends React.Component<
 }
 
 @injectable()
-export class NativeAgentChatWidget extends ReactWidget {
+export class NativeAgentChatWidget extends ReactWidget implements StatefulWidget {
   static readonly ID = 'native-agent-chat-widget'
 
   @inject(NativeAgentService)
@@ -1705,6 +1705,7 @@ export class NativeAgentChatWidget extends ReactWidget {
   protected readonly connectionSource: WebSocketConnectionSource
 
   protected session: NativeAgentSession | undefined
+  protected restoredStoredChatId: string | undefined
   protected inlineAuthError: { sessionId: string; message: string } | undefined
   protected startupMessage: string | undefined
   protected startupError = false
@@ -1829,6 +1830,22 @@ export class NativeAgentChatWidget extends ReactWidget {
     this.updateTitle()
     this.update()
     void this.maybePromptForDataverseCrateReplacement()
+  }
+
+  storeState(): object {
+    return {
+      storedChatId: this.session?.storedChatId ?? this.session?.id,
+    }
+  }
+
+  restoreState(state: object): void {
+    const storedChatId = (state as { storedChatId?: unknown }).storedChatId
+    this.restoredStoredChatId =
+      typeof storedChatId === 'string' ? storedChatId : undefined
+  }
+
+  getRestoredStoredChatId(): string | undefined {
+    return this.restoredStoredChatId
   }
 
   showStartupError(message: string): void {

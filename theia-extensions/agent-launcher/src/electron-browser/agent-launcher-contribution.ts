@@ -69,6 +69,7 @@ import {
   rememberMcpKeepSetting,
 } from './mcp-config'
 import { NativeAgentChatWidget } from './native-agent-chat-widget'
+import type { NativeAgentChatWidgetOptions } from './native-agent-chat-widget'
 
 type AgentSpec = {
   id: string
@@ -398,10 +399,30 @@ export class AgentLauncherContribution implements MenuContribution, CommandContr
   protected readonly storedChatCwds = new Map<NativeAgentProvider, Set<string>>()
   /** Opening a chat during startup must wait for the first provider scan. */
   protected initialDetection: Promise<void> | undefined
+  /** One startup task per widget: creation and restore paths can race. */
+  protected readonly nativeChatStartup = new WeakMap<NativeAgentChatWidget, Promise<void>>()
 
   @postConstruct()
   protected init(): void {
     this.initialDetection = this.initializeAgentDetection()
+    this.widgetManager.onDidCreateWidget(({ factoryId, widget }) => {
+      if (factoryId !== NativeAgentChatWidget.ID) return
+      const options = this.widgetManager.getDescription(widget)?.options as
+        NativeAgentChatWidgetOptions | undefined
+      if (!options?.deferSession || !options.provider || !options.cwd) return
+
+      // ShellLayoutRestorer applies a widget's saved state immediately after
+      // its factory promise resolves. Defer one task so the chat can recover
+      // its stored-chat ID before starting the normal MCP preparation flow.
+      setTimeout(() => {
+        if (widget.isDisposed) return
+        void this.startDeferredNativeChat(
+          widget as NativeAgentChatWidget,
+          options,
+          FileUri.create(options.cwd),
+        )
+      }, 0)
+    })
   }
 
   protected async initializeAgentDetection(): Promise<void> {
@@ -721,52 +742,92 @@ export class AgentLauncherContribution implements MenuContribution, CommandContr
     }) as NativeAgentChatWidget
     await this.shell.addWidget(widget, { area: 'right' })
     await this.shell.activateWidget(widget.id)
-    try {
-      // The launcher can become clickable as soon as saved chat scopes load,
-      // while ACP detection is still pending. Wait for a real availability
-      // result before deciding whether this is a writable or history chat.
-      await this.initialDetection
-      // Only a disappeared provider's saved chat opens without MCP. An
-      // installed provider prepares MCP before starting a writable session.
-      const availability = this.acpAvailability.get(agentId)
-      const storedSessions = availability === true
-        ? []
-        : await this.nativeAgentService.listChatSessions({ cwd, provider: agentId })
-      const plan = planNativeChatOpen(availability, storedSessions)
-      if (plan.kind === 'unavailable') {
-        const status = this.acpStatuses.find((entry) => entry.provider === agentId)
-        widget.showStartupError(status?.detail ??
-          `${NATIVE_AGENT_PROVIDER_LABELS[agentId]} is not available for embedded chat.`)
-        return
+    await this.startDeferredNativeChat(widget, {
+      instanceId,
+      provider: agentId,
+      cwd,
+      deferSession: true,
+    }, directoryUri)
+  }
+
+  protected startDeferredNativeChat(
+    widget: NativeAgentChatWidget,
+    options: NativeAgentChatWidgetOptions,
+    directoryUri: URI,
+  ): Promise<void> {
+    const existing = this.nativeChatStartup.get(widget)
+    if (existing) return existing
+    const startup = this.prepareAndStartNativeChat(widget, options, directoryUri).catch((error) => {
+      if (!widget.isDisposed) {
+        widget.showStartupError(error instanceof Error ? error.message : String(error))
       }
-      let mcpServer: { name: string; command: string; args: string[]; env: Record<string, string> } | undefined
-      if (plan.wantsMcpServer) {
-        // Every send-capable embedded chat receives the RO-Crate MCP server
-        // through ACP session setup.
-        const mcpLaunch = await this.resolveRocrateMcpLaunchConfig()
-        mcpServer = {
-          name: 'rocrate',
-          command: mcpLaunch.command,
-          args: mcpLaunch.args,
-          env: mcpLaunch.env,
+    })
+    this.nativeChatStartup.set(widget, startup)
+    return startup
+  }
+
+  protected async prepareAndStartNativeChat(
+    widget: NativeAgentChatWidget,
+    options: NativeAgentChatWidgetOptions,
+    directoryUri: URI,
+  ): Promise<void> {
+    const { provider, cwd } = options
+    // The launcher can become clickable as soon as saved chat scopes load,
+    // while ACP detection is still pending. Wait for a real availability
+    // result before deciding whether this is a writable or history chat.
+    await this.initialDetection
+    if (widget.isDisposed) return
+
+    const availability = this.acpAvailability.get(provider)
+    const restoredSessionId = widget.getRestoredStoredChatId()
+    const storedSessions = availability === true && !restoredSessionId
+      ? []
+      : await this.nativeAgentService.listChatSessions({ cwd, provider })
+    if (widget.isDisposed) return
+
+    // A widget restored from the saved layout reopens the same stored chat.
+    // If that chat was deleted while RocKIT was closed, fall back to the
+    // regular launcher policy instead of leaving the widget in STARTING.
+    const restoredSession = restoredSessionId
+      ? storedSessions.find((session) => session.id === restoredSessionId)
+      : undefined
+    const plan = restoredSession
+      ? {
+          kind: 'stored-history' as const,
+          resumeSessionId: restoredSession.id,
+          wantsMcpServer: availability === true,
+          wantsAgentFiles: false,
         }
-      }
-      if (plan.wantsAgentFiles && this.shouldCopyAgentInstructions()) {
-        await this.agentInstructionService.ensureAgentFiles(directoryUri, agentId)
-      }
-      if (widget.isDisposed) return
-      await widget.initialize({
-        instanceId,
-        provider: agentId,
-        cwd,
-        mcpServer,
-        ...(plan.kind === 'stored-history'
-          ? { resumeSessionId: plan.resumeSessionId }
-          : {}),
-      })
-    } catch (error) {
-      widget.showStartupError(error instanceof Error ? error.message : String(error))
+      : planNativeChatOpen(availability, storedSessions)
+    if (plan.kind === 'unavailable') {
+      const status = this.acpStatuses.find((entry) => entry.provider === provider)
+      widget.showStartupError(status?.detail ??
+        `${NATIVE_AGENT_PROVIDER_LABELS[provider]} is not available for embedded chat.`)
+      return
     }
+
+    let mcpServer: { name: string; command: string; args: string[]; env: Record<string, string> } | undefined
+    if (plan.wantsMcpServer) {
+      // Every send-capable embedded chat receives the RO-Crate MCP server
+      // through ACP session setup.
+      const mcpLaunch = await this.resolveRocrateMcpLaunchConfig()
+      mcpServer = {
+        name: 'rocrate',
+        command: mcpLaunch.command,
+        args: mcpLaunch.args,
+        env: mcpLaunch.env,
+      }
+    }
+    if (plan.wantsAgentFiles && this.shouldCopyAgentInstructions()) {
+      await this.agentInstructionService.ensureAgentFiles(directoryUri, provider)
+    }
+    if (widget.isDisposed) return
+    await widget.initialize({
+      ...options,
+      deferSession: false,
+      mcpServer,
+      resumeSessionId: plan.kind === 'stored-history' ? plan.resumeSessionId : undefined,
+    })
   }
 
   protected async openAgentForUri(uri: URI, agentId: string): Promise<void> {
