@@ -744,7 +744,13 @@ test('resuming stays scoped to the stored provider and crate', async () => {  aw
 })
 
 test('stored chats keep working for new and legacy provider IDs', async () => {
-  await withService(async (service) => {    const legacyClaude = {
+  await withService(async (service) => {
+    // This test covers stored-provider compatibility, not whether OpenCode is
+    // installed on the developer's machine. Keep adapter discovery isolated so
+    // a missing local executable does not turn the resumed chat read-only.
+    service.createAdapter = async () => fakeAdapter()
+
+    const legacyClaude = {
       id: 'session-claude-legacy',
       provider: 'claude',
       cwd: '/tmp/crate',
@@ -795,7 +801,14 @@ test('stored chats keep working for new and legacy provider IDs', async () => {
       resumeSessionId: 'session-opencode-new',
     })
     assert.equal(resumed.storedChatId, 'session-opencode-new')
-    assert.equal(resumed.messages.length, 2)
+    assert.equal(
+      resumed.messages.length,
+      2,
+      resumed.messages
+        .slice(2)
+        .map((message) => message.text)
+        .join('\n'),
+    )
     assert.equal(service.sessions.get(resumed.id).providerSessionId, 'ses_oc_1')
 
     // Prompt history accepts the new IDs too.
