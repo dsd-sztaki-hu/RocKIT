@@ -22,6 +22,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Added RO-Crate 1.3 support for newly generated crates while preserving the
   specification version of existing crates.
 - Added in-app application updates.
+- Added embedded AI agent connections through the Agent Client Protocol (ACP),
+  including provider discovery, saved chat history, authentication, permission
+  handling, and access to RO-Crate tools through MCP.
 - Added ARP, Harvard Dataverse, and Zenodo as initial repositories when the
   repository registry is empty, with support for connections without API keys
   and indicators for unauthenticated connections.
