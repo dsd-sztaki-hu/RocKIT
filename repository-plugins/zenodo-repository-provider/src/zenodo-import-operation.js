@@ -42,14 +42,14 @@ class ZenodoImportOperation extends ZenodoCreateOperation {
     const parentUri = await withRepositoryInput(progress, () => this.importParent(input?.targetParentUri))
     if (!parentUri) return { cancelled: true }
 
-    progress.report({ message: 'Loading remote Zenodo record...' })
+    progress.report({ messageKey: 'loadingRemoteZenodoRecord', message: 'Loading remote Zenodo record...' })
     const client = this.clientFactory(repository)
     const loaded = this.loadRecord(await client.getDeposition(recordId))
     const targetUri = await this.createUniqueImportDirectory(parentUri, recordId)
     const metadataFile = loaded.files.find((file) => file.filename === METADATA_FILE)
     let uploadedCrate
     if (metadataFile) {
-      progress.report({ message: `Downloading ${METADATA_FILE}...` })
+      progress.report({ messageKey: 'downloadingItem', message: 'Downloading {0}...', messageArgs: [METADATA_FILE] })
       uploadedCrate = this.parseCrate(await client.downloadFile(metadataFile.downloadUrl))
     }
 
@@ -58,7 +58,7 @@ class ZenodoImportOperation extends ZenodoCreateOperation {
       if (file === metadataFile) continue
       const localPath = localPaths.get(file)
       if (!localPath) continue
-      progress.report({ message: `Downloading ${localPath}...` })
+      progress.report({ messageKey: 'downloadingItem', message: 'Downloading {0}...', messageArgs: [localPath] })
       await this.writeRelativeFile(
         targetUri,
         localPath,
@@ -66,10 +66,10 @@ class ZenodoImportOperation extends ZenodoCreateOperation {
       )
     }
 
-    progress.report({ message: 'Generating imported RO-Crate metadata...' })
+    progress.report({ messageKey: 'generatingImportedMetadata', message: 'Generating imported RO-Crate metadata...' })
     const crateBase = uploadedCrate || this.createEmptyRoCrate()
     this.addDownloadedFilesToCrate(crateBase, loaded.files, localPaths)
-    progress.report({ message: 'Writing local Zenodo link state...' })
+    progress.report({ messageKey: 'writingZenodoLinkState', message: 'Writing local Zenodo link state...' })
     const link = await this.persistImportedRecordLink({
       rootUri: targetUri,
       repository,
@@ -250,7 +250,6 @@ class ZenodoImportOperation extends ZenodoCreateOperation {
       root = { '@id': './', '@type': 'Dataset' }
       graph.push(root)
     }
-    const hasPart = this.references(root.hasPart)
     for (const file of files) {
       const localPath = localPaths.get(file)
       if (!localPath || localPath === METADATA_FILE) continue
@@ -269,11 +268,24 @@ class ZenodoImportOperation extends ZenodoCreateOperation {
         entity.contentSize = String(file.size)
       }
       const entityId = this.text(entity['@id']) || localPath
-      if (!hasPart.some((reference) => reference['@id'] === entityId)) {
-        hasPart.push({ '@id': entityId })
-      }
+      const referencedId = value => typeof value === 'string' ? value : value?.['@id']
+      const linked = graph.some(parent => {
+        const parts = Array.isArray(parent?.hasPart) ? parent.hasPart : [parent?.hasPart]
+        return parts.some(part => referencedId(part) === entityId)
+      }) || (Array.isArray(entity['@reverse']?.hasPart)
+        ? entity['@reverse'].hasPart : [entity['@reverse']?.hasPart])
+        .some(parent => typeof referencedId(parent) === 'string')
+      if (linked) continue
+      const parent = graph.filter(candidate => {
+        const id = candidate?.['@id']
+        const types = Array.isArray(candidate?.['@type']) ? candidate['@type'] : [candidate?.['@type']]
+        return types.includes('Dataset') && typeof id === 'string' && id !== './' &&
+          localPath.startsWith(id.endsWith('/') ? id : `${id}/`)
+      }).sort((left, right) => right['@id'].length - left['@id'].length)[0] || root
+      const parts = Array.isArray(parent.hasPart) ? parent.hasPart : parent.hasPart ? [parent.hasPart] : []
+      parts.push({ '@id': entityId })
+      parent.hasPart = parts
     }
-    if (hasPart.length) root.hasPart = hasPart
   }
 
   normalizeRecordMetadata(metadata) {
@@ -388,6 +400,7 @@ class ZenodoImportOperation extends ZenodoCreateOperation {
       pid: recordId,
       target,
       repository: this.normalizeBaseUrl(repository.baseUrl),
+      repositoryId: repository.id,
       mappingFile,
       crosswalkFile: crosswalkId,
       syncType: 'update',

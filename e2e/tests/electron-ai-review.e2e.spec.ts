@@ -94,6 +94,8 @@ test.describe('Electron AI review', () => {
     await expect(rockit.editor.propertyInput('name')).toHaveValue(originalName)
     await expect(rockit.structure.entity(originalName)).toBeVisible()
 
+    // Review decisions are persisted with the normal RO-Crate save.
+    await rockit.editor.save()
     await expect
       .poll(() => readApproval(approvalPath))
       .toMatchObject([
@@ -109,7 +111,6 @@ test.describe('Electron AI review', () => {
         },
       ])
 
-    await rockit.editor.save()
     await expect
       .poll(() => readRootEntity(testWorkspace.metadataPath))
       .toMatchObject({

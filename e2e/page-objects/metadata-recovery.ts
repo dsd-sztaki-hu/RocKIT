@@ -26,9 +26,21 @@ const recoveryCopy: Record<
 
 export class RocKitMetadataRecovery {
   readonly root: Locator
+  readonly confirmation: Locator
 
   constructor(readonly page: Page) {
-    this.root = page.locator('#theia-dialog-shell')
+    this.root = page.locator('#theia-dialog-shell').filter({
+      has: page
+        .locator('.dialogTitle')
+        .getByText(
+          /^(Invalid ro-crate-metadata\.json|ro-crate-metadata\.json Not Found|Repair RO-Crate metadata|Incomplete RO-Crate metadata)$/,
+        ),
+    })
+    this.confirmation = page.locator('#theia-dialog-shell').filter({
+      has: page
+        .locator('.dialogTitle')
+        .getByText('Confirm metadata generation', { exact: true }),
+    })
   }
 
   async waitFor(kind: MetadataRecoveryKind): Promise<void> {
@@ -42,9 +54,20 @@ export class RocKitMetadataRecovery {
     await this.root.getByRole('button', { name: copy.action, exact: true }).waitFor()
   }
 
-  async generate(kind: MetadataRecoveryKind): Promise<void> {
+  async requestGeneration(kind: MetadataRecoveryKind): Promise<void> {
     await this.root
       .getByRole('button', { name: recoveryCopy[kind].action, exact: true })
+      .click()
+    await this.confirmation
+      .locator('.dialogTitle')
+      .getByText('Confirm metadata generation', { exact: true })
+      .waitFor()
+  }
+
+  async generate(kind: MetadataRecoveryKind): Promise<void> {
+    await this.requestGeneration(kind)
+    await this.confirmation
+      .getByRole('button', { name: 'Confirm', exact: true })
       .click()
     await this.root.waitFor({ state: 'detached' })
   }

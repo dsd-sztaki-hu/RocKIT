@@ -72,11 +72,15 @@ export const parseCrosswalk = (content: string): ParsedCrosswalk => {
 }
 
 export const summarizeCrosswalk = (document: CrosswalkDocument): CrosswalkSummary => {
-    const repositories = document.repositories &&
+    const supportedRepositories = Array.isArray(document.supportedRepositories) &&
+        document.supportedRepositories.every(value => typeof value === 'string' && value.trim())
+        ? document.supportedRepositories as string[]
+        : undefined
+    const repositories = supportedRepositories ?? (document.repositories &&
         typeof document.repositories === 'object' &&
         !Array.isArray(document.repositories)
         ? Object.keys(document.repositories).sort((left, right) => left.localeCompare(right))
-        : []
+        : [])
     const crosswalks = document.crosswalks &&
         typeof document.crosswalks === 'object' &&
         !Array.isArray(document.crosswalks)

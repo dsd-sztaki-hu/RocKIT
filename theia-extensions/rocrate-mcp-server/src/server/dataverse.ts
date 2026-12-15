@@ -11,6 +11,7 @@ import * as path from 'node:path'
 import { Readable } from 'node:stream'
 import { validateCrate } from '../core'
 import type { RoCrate, RoCrateEntity } from '../core/types'
+import { isRoCrateSpecificationUrl } from '../core/ro-crate-version'
 import { getRuntimeEnvValue } from './runtime-config'
 import type {
   DataverseDownloadParams,
@@ -23,7 +24,6 @@ type DataverseDeps = {
   defaultBaseUrl: string
   defaultOwnerId: string
   defaultValidatePath: string
-  rocrateConformsToUrl: string
   externalContextCoverageUrls: Set<string>
   loadCrateFromParams: (params: Record<string, unknown>) => {
     mode: 'local' | 'remote'
@@ -365,7 +365,7 @@ export function createDataverseHandlers(deps: DataverseDeps) {
         continue
       }
       const profileUrls = extractConformsToUrls(entity.conformsTo).filter(
-        (url) => url !== deps.rocrateConformsToUrl,
+        (url) => !isRoCrateSpecificationUrl(url),
       )
       const scope: 'profiled' | 'unprofiled' =
         profileUrls.length > 0 ? 'profiled' : 'unprofiled'

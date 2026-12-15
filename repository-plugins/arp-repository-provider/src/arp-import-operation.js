@@ -22,7 +22,7 @@ class ArpImportOperation extends ArpCreateOperation {
     const parentUri = await withRepositoryInput(progress, () => this.importParent(input?.targetParentUri))
     if (!parentUri) return { providerId: 'arp', cancelled: true }
 
-    progress.report({ message: 'Downloading ARP dataset archive...' })
+    progress.report({ messageKey: 'downloadingArpArchive', message: 'Downloading ARP dataset archive...' })
     const response = await this.clientFactory(repository).downloadRoCrateZip(datasetPid)
     this.requireSuccess(response, 'ARP RO-Crate ZIP download')
     if (!(response.bytes instanceof Uint8Array)) {
@@ -32,7 +32,7 @@ class ArpImportOperation extends ArpCreateOperation {
     const targetUri = await this.createUniqueImportDirectory(parentUri, datasetPid)
     const archiveUri = this.vscode.Uri.joinPath(targetUri, ARCHIVE_NAME)
     await this.vscode.workspace.fs.writeFile(archiveUri, response.bytes)
-    progress.report({ message: 'ARP dataset archive downloaded.' })
+    progress.report({ messageKey: 'arpArchiveDownloaded', message: 'ARP dataset archive downloaded.' })
     return {
       providerId: 'arp',
       datasetPid,

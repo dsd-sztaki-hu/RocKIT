@@ -47,9 +47,8 @@ assert.equal(
 assert.deepEqual(packageJson.bundledDependencies, ['cedar-template-converter'])
 assert.equal(packageJson.scripts?.preinstall, 'node lib/shutdown.js')
 
-const temporaryRoot = fs.mkdtempSync(
-  path.join(os.tmpdir(), 'rocrate-mcp-standalone-package-'),
-)
+// Keep the socket path below macOS's limit even with its long default tmpdir.
+const temporaryRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'mcp-pkg-'))
 const npmEnvironment = {
   ...process.env,
   NPM_CONFIG_AUDIT: 'false',
@@ -137,7 +136,7 @@ async function run() {
     const socketPath =
       process.platform === 'win32'
         ? `\\\\.\\pipe\\rocrate-mcp-standalone-package-${process.pid}`
-        : path.join(temporaryRoot, 'rocrate-mcp-server.sock')
+        : path.join(temporaryRoot, 'server.sock')
     daemon = spawn(
       process.execPath,
       [path.join(standaloneRoot, 'lib', 'server.js'), '--listen', socketPath],

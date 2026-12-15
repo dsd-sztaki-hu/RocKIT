@@ -37,6 +37,15 @@
   color: var(--theia-inputValidation-errorForeground);
 }
 
+.rockit-update-install {
+  margin: 4px 0 12px;
+}
+
+.rockit-update-dialog progress {
+  width: 100%;
+  margin-bottom: 12px;
+}
+
 .rockit-update-reminder {
   display: inline-flex;
   align-items: center;

@@ -37,38 +37,17 @@ export class RoCrateDefaultLayoutContribution implements FrontendApplicationCont
       return
     }
 
-    const structure = await this.widgetManager.getOrCreateWidget(
-      RoCrateStructurePanelWidget.ID,
-    )
-    this.shell.addWidget(structure, { area: 'main' })
-    this.shell.activateWidget(structure.id)
-
-    const editor = await this.widgetManager.getOrCreateWidget(RoCrateEditorWidget.ID)
-    this.shell.addWidget(editor, {
-      area: 'main',
-      mode: 'split-right',
-      ref: structure,
-    })
-    this.shell.leftPanelHandler.expand()
-    await this.shell.revealWidget('file-explorer')
-
-    const entities = await this.widgetManager.getOrCreateWidget(EntitiesOverviewWidget.ID)
-    this.shell.addWidget(entities, { area: 'right' })
-    this.shell.rightPanelHandler.expand()
-    await this.shell.revealWidget(entities.id)
-
-    await this.shell.pendingUpdates
-    this.applyDefaultColumnRatios(structure.id, editor.id)
+    await this.ensureDefaultLayout()
   }
 
   async onDidInitializeLayout(): Promise<void> {
-    await this.updateEmptyWorkspace(await this.workspaceService.roots)
+    await this.updateWorkspaceLayout(await this.workspaceService.roots)
     this.workspaceService.onWorkspaceChanged((roots) => {
-      void this.updateEmptyWorkspace(roots)
+      void this.updateWorkspaceLayout(roots)
     })
   }
 
-  protected async updateEmptyWorkspace(roots: readonly unknown[]): Promise<void> {
+  protected async updateWorkspaceLayout(roots: readonly unknown[]): Promise<void> {
     if (roots.length === 0) {
       await this.showEmptyWorkspace()
       return
@@ -78,6 +57,45 @@ export class RoCrateDefaultLayoutContribution implements FrontendApplicationCont
     if (welcome) {
       await this.shell.closeWidget(welcome.id, { save: false })
     }
+
+    // Theia can successfully restore an empty layout for a workspace that was opened
+    // while its remote file-system provider was still unavailable. In that case it
+    // skips initializeLayout, so repair only the empty main area and preserve any
+    // real layout the user has already arranged.
+    if (Array.from(this.shell.mainPanel.widgets()).length === 0) {
+      await this.ensureDefaultLayout()
+    }
+  }
+
+  protected async ensureDefaultLayout(): Promise<void> {
+    const structure = await this.widgetManager.getOrCreateWidget(
+      RoCrateStructurePanelWidget.ID,
+    )
+    if (!this.shell.getAreaFor(structure)) {
+      this.shell.addWidget(structure, { area: 'main' })
+    }
+    this.shell.activateWidget(structure.id)
+
+    const editor = await this.widgetManager.getOrCreateWidget(RoCrateEditorWidget.ID)
+    if (!this.shell.getAreaFor(editor)) {
+      this.shell.addWidget(editor, {
+        area: 'main',
+        mode: 'split-right',
+        ref: structure,
+      })
+    }
+    this.shell.leftPanelHandler.expand()
+    await this.shell.revealWidget('file-explorer')
+
+    const entities = await this.widgetManager.getOrCreateWidget(EntitiesOverviewWidget.ID)
+    if (!this.shell.getAreaFor(entities)) {
+      this.shell.addWidget(entities, { area: 'right' })
+    }
+    this.shell.rightPanelHandler.expand()
+    await this.shell.revealWidget(entities.id)
+
+    await this.shell.pendingUpdates
+    this.applyDefaultColumnRatios(structure.id, editor.id)
   }
 
   protected async showEmptyWorkspace(): Promise<void> {

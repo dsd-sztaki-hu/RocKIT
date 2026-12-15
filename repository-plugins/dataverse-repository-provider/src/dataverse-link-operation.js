@@ -19,7 +19,7 @@ class DataverseLinkOperation extends DataverseImportOperation {
       )
     }
 
-    progress.report({ message: `Loading Dataverse dataset ${persistentId}...` })
+    progress.report({ messageKey: 'loadingDataset', message: 'Loading {0} dataset {1}...', messageArgs: ['Dataverse', persistentId] })
     const version = await this.loadDatasetVersion(
       this.clientFactory(repository),
       persistentId,

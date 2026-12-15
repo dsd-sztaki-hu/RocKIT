@@ -7,6 +7,7 @@
 import { BinaryBuffer, type BinaryBufferReadable } from '@theia/core/lib/common/buffer'
 import type URI from '@theia/core/lib/common/uri'
 import type { FileService } from '@theia/filesystem/lib/browser/file-service'
+import type { WriteFileOptions } from '@theia/filesystem/lib/common/files'
 
 const encoder = new TextEncoder()
 const decoder = new TextDecoder('utf-8')
@@ -34,9 +35,10 @@ export async function writeJsonObjectFile(
   resource: URI,
   value: Record<string, unknown>,
   onGraphProgress?: (worked: number, total: number) => void,
+  options?: WriteFileOptions,
 ): Promise<void> {
   const readable = createJsonObjectReadable(value, onGraphProgress)
-  await fileService.writeFile(resource, readable)
+  await fileService.writeFile(resource, readable, options)
 }
 
 function createJsonObjectReadable(

@@ -10,6 +10,7 @@
  * progress through RocKIT while leaving all local persistence in the app.
  */
 const CHECKPOINT_COMMAND = 'rockit.repositories.checkpointCreateExport'
+const { createHash } = require('node:crypto')
 
 class ArpCreateOperation {
   constructor({ vscode, clientFactory }) {
@@ -33,8 +34,19 @@ class ArpCreateOperation {
     const client = this.clientFactory(repository)
     const uploadCrate = JSON.parse(JSON.stringify(crate))
     const originalToUploadIds = this.object(plan.originalToUploadIds) || {}
+    const remotePaths = new Set()
+    const remotePathByOriginal = new Map()
+    for (const file of files) {
+      if (typeof file?.entryPath !== 'string') continue
+      const remotePath = this.asciiUploadPath(file.entryPath)
+      if (remotePaths.has(remotePath)) {
+        throw new Error(`Two ARP files would have the same upload path: '${remotePath}'.`)
+      }
+      remotePaths.add(remotePath)
+      remotePathByOriginal.set(file.entryPath, remotePath)
+    }
 
-    progress.report({ message: 'Validating RO-Crate metadata with ARP...' })
+    progress.report({ messageKey: 'validatingMetadataWithArp', message: 'Validating RO-Crate metadata with ARP...' })
     const validation = await client.validateRoCrate(uploadCrate)
     const validationErrors = this.validationIssues(validation.payload)
     if (validationErrors.length) {
@@ -50,7 +62,7 @@ class ArpCreateOperation {
     }
     this.requireSuccess(validation, 'ARP RO-Crate validation', true)
 
-    progress.report({ message: 'Creating Dataverse dataset...' })
+    progress.report({ messageKey: 'creatingDataverseDataset', message: 'Creating Dataverse dataset...' })
     const creation = await client.createDataset(collectionId, payload)
     this.requireSuccess(creation, 'Dataverse dataset creation')
     const pid = this.findPid(creation.payload)
@@ -60,6 +72,7 @@ class ArpCreateOperation {
 
     const uploadIdMapping = this.initialIdMapping(uploadCrate)
     const fileResults = []
+    const uploadedFilePaths = new Map()
     try {
       await this.checkpoint({
         operationId, providerId: 'arp', stage: 'datasetCreated', pid,
@@ -70,9 +83,10 @@ class ArpCreateOperation {
             typeof file.sourceUri !== 'string') {
           throw new Error('ARP export contains an invalid file source.')
         }
-        progress.report({ message: `Uploading ${file.entryPath}...` })
+        progress.report({ messageKey: 'uploadingItem', message: 'Uploading {0}...', messageArgs: [file.entryPath] })
         const content = await this.vscode.workspace.fs.readFile(this.vscode.Uri.parse(file.sourceUri))
-        const uploaded = await client.uploadFile(pid, file.entryPath, content)
+        const remotePath = remotePathByOriginal.get(file.entryPath)
+        const uploaded = await client.uploadFile(pid, remotePath, content)
         this.requireSuccess(uploaded, `Dataverse upload of '${file.entryPath}'`)
         const fileId = this.findUploadedFileId(uploaded.payload)
         if (!fileId) {
@@ -85,6 +99,10 @@ class ArpCreateOperation {
         const remoteId = this.arpFileEntityId(fileId, uploadIdMapping, repository.baseUrl, pid)
         uploadIdMapping[file.entityId] = remoteId
         if (file.entryPath !== file.entityId) uploadIdMapping[file.entryPath] = remoteId
+        const uploadedFile = uploaded.payload?.data?.files?.find(item =>
+          String(item?.dataFile?.id) === fileId)
+        uploadedFilePaths.set(remoteId, { response: uploadedFile, remotePath,
+          changed: remotePath !== file.entryPath })
         const fileResult = {
           entityId: file.entityId,
           entryPath: file.entryPath,
@@ -99,8 +117,28 @@ class ArpCreateOperation {
         })
       }
 
-      progress.report({ message: 'Uploading ARP RO-Crate metadata...' })
+      progress.report({ messageKey: 'uploadingArpMetadata', message: 'Uploading ARP RO-Crate metadata...' })
       const metadataUpdateCrate = this.rewriteIds(uploadCrate, uploadIdMapping)
+      for (const entity of metadataUpdateCrate['@graph']) {
+        const uploaded = uploadedFilePaths.get(entity?.['@id'])
+        if (!uploaded) continue
+        // Dataverse can rewrite non-ASCII path components during upload. Send
+        // back the path it actually stored so ARP can match this File entity.
+        const uploadedFile = uploaded.response
+        const separator = uploaded.remotePath.lastIndexOf('/')
+        const storedName = uploadedFile?.label || uploadedFile?.dataFile?.filename ||
+          (uploaded.changed ? uploaded.remotePath.slice(separator + 1) : undefined)
+        if (typeof storedName === 'string' && storedName) {
+          entity.name = storedName
+        }
+        const storedDirectory = typeof uploadedFile?.directoryLabel === 'string'
+          ? uploadedFile.directoryLabel
+          : uploaded.changed ? uploaded.remotePath.slice(0, separator) : undefined
+        if (typeof storedDirectory === 'string') {
+          if (storedDirectory) entity.directoryLabel = storedDirectory
+          else delete entity.directoryLabel
+        }
+      }
       const update = await client.updateRoCrate(pid, metadataUpdateCrate)
       this.requireSuccess(update, 'ARP RO-Crate metadata update')
       const processedRemoteCrate = this.findCrate(update.payload)
@@ -130,6 +168,19 @@ class ArpCreateOperation {
 
   checkpoint(value) {
     return this.vscode.commands.executeCommand(CHECKPOINT_COMMAND, value)
+  }
+
+  asciiUploadPath(path) {
+    return path.split('/').map(segment => {
+      if (/^[\x00-\x7f]*$/.test(segment)) return segment
+      const normalized = segment.normalize('NFKD').replace(/[\u0300-\u036f]/g, '')
+      const safe = normalized.replace(/[^A-Za-z0-9._-]+/g, '-').replace(/^-+|-+$/g, '') || 'utf8'
+      const extension = safe.match(/\.[A-Za-z0-9]{1,16}$/)?.[0] || ''
+      const digest = createHash('sha256').update(segment).digest('hex').slice(0, 12)
+      const suffix = `--${digest}`
+      const base = extension ? safe.slice(0, -extension.length) : safe
+      return `${base.slice(0, 120 - extension.length - suffix.length)}${suffix}${extension}`
+    }).join('/')
   }
 
   requireSuccess(result, action, checkValidation = false) {

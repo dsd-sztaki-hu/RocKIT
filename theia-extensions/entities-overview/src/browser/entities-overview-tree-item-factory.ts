@@ -22,7 +22,6 @@ export interface Item {
   children?: Item[] // the directly contained items; only defined for categories/containers
   valid?: boolean // whether the item is valid (to demonstrate decoration, ...); only defined for items
   backOrdered?: boolean // whether this item was backordered (to demonstrate checkboxes); only defined for items
-  selected?: boolean // whether this item was selected; only defined for items
     treeId?: string; // stable id for the tree node
 }
 

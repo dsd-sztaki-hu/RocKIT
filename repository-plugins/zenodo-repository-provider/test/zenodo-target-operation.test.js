@@ -91,6 +91,18 @@ describe('Zenodo target operation', () => {
     assert.equal(targets[0].datasetName, 'Stored dataset')
   })
 
+  it('lists account-bound links only for the matching configuration ID', async () => {
+    const env = testEnvironment()
+    env.written.set('workspace/.rockit/export-log.json', encoder.encode(JSON.stringify([{
+      pid: '42', target: 'https://zenodo.org/deposit/42', repository: 'https://zenodo.org',
+      repositoryId: 'zenodo', mappingFile: 'mapping.json', syncType: 'update', status: 'cancelled',
+    }])))
+    assert.equal((await env.operation.list({ repository: env.repository })).length, 1)
+    assert.deepEqual(await env.operation.list({
+      repository: { ...env.repository, id: 'another-account' },
+    }), [])
+  })
+
   it('marks a declined interrupted export as failed', async () => {
     const env = testEnvironment()
     const [target] = await env.operation.list({ repository: env.repository })

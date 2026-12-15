@@ -11,7 +11,7 @@ import { Alert, Button, DatePicker, Input, Select, Switch } from 'antd'
 import { AppStateService } from 'app-state/lib/browser/state/app-state-service'
 import { RoCrateHistoryService } from 'app-state/lib/browser/state/ro-crate-history-service'
 import type { GlobalEntityLibraryService } from 'global-entity-library/lib/browser/global-entity-library-service'
-import type { MetadataProfileManager, ProfileInfo } from 'rockit-common/lib/browser'
+import { encodePathEntityId, type MetadataProfileManager, type ProfileInfo } from 'rockit-common/lib/browser'
 import {
   type LoadMaskHandle,
   LoadMaskService,
@@ -3626,6 +3626,7 @@ export class MultiEditDialog extends ReactDialog<string> {
     const candidates = graph.filter((entry) =>
       this.entityMatchesTypes(entry, field.entityTypes),
     )
+    const candidateIds = new Set(candidates.map((entry) => String(entry['@id'] ?? '')))
     const existingOptionsWithLabel = candidates.map((entry) => {
       const id = String(entry['@id'])
       const name = this.getEntityDisplayName(entry)
@@ -3653,10 +3654,23 @@ export class MultiEditDialog extends ReactDialog<string> {
       .map(({ rawLabel, ...rest }) => rest)
     const globalOptionsWithLabel = this.globalEntityDocuments
       .filter((entry) => this.entityMatchesTypes(entry, field.entityTypes))
+      .filter((entry) => !candidateIds.has(String(entry['@id'] ?? '')))
       .map((entry) => {
         const recordId = String(entry.globalRecordId ?? '')
         const entityId = String(entry['@id'] ?? '')
-        const name = this.getEntityDisplayName(entry)
+        const roleName = this.getEntityDisplayName(entry)
+        const displayName = typeof entry.name === 'string' && entry.name.trim()
+          ? entry.name.trim()
+          : roleName
+        const details = [
+          roleName !== displayName ? roleName : '',
+          entry.authorAffiliation ?? entry.datasetContactAffiliation,
+          entry.datasetContactEmail ?? entry.email,
+          entry.authorIdentifier ?? entry.identifier,
+          recordId,
+        ].flatMap((value) => Array.isArray(value) ? value : [value])
+          .map((value) => String(value ?? '').trim())
+          .filter(Boolean)
         const rawType =
           this.getEntityTypeName(entry) ??
           field.entityTypes[0] ??
@@ -3667,11 +3681,13 @@ export class MultiEditDialog extends ReactDialog<string> {
           label: (
             <span className="entities-overview-entity-option">
               <span className="entities-overview-entity-option-type">{typeLabel}</span>
-              <span className="entities-overview-entity-option-name">{name}</span>
+              <span className="entities-overview-entity-option-name">{displayName}</span>
+              <span className="entities-overview-entity-option-details">{details.join(' · ')}</span>
             </span>
           ),
-          title: entityId,
-          rawLabel: String(name ?? '').toLowerCase(),
+          title: [displayName, ...details, entityId].filter(Boolean).join(' · '),
+          rawLabel: [displayName, ...details, entityId, JSON.stringify(entry)]
+            .join(' ').toLowerCase(),
         }
       })
       .filter((option) => Boolean(this.parseGlobalEntityToken(option.value)))
@@ -4071,7 +4087,9 @@ export class MultiEditDialog extends ReactDialog<string> {
     const trimmed = String(label ?? '').trim()
     const fallback = `${entityType || 'Thing'}-${Date.now()}`
     const rawId = trimmed || fallback
-    const encoded = this.isUriEncoded(rawId) ? rawId : encodeURI(rawId)
+    const encoded = /file|dataset/i.test(entityType) && !/^[A-Za-z][A-Za-z0-9+.-]*:/.test(rawId)
+      ? encodePathEntityId(rawId)
+      : this.isUriEncoded(rawId) ? rawId : encodeURI(rawId)
     const normalizedType = String(entityType ?? '').toLowerCase()
     const isDataset = normalizedType.includes('dataset')
     const isFile = normalizedType.includes('file')

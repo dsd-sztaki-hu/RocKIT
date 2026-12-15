@@ -1,0 +1,22 @@
+{
+  "@graph": [
+    {
+      "@id": "ro-crate-metadata.json",
+      "@type": "CreativeWork",
+      "about": { "@id": "./" },
+      "conformsTo": { "@id": "https://w3id.org/ro/crate/1.1" },
+      "name": "RO-Crate Metadata"
+    },
+    {
+      "@id": "./",
+      "@type": "Dataset",
+      "name": "Structural recovery fixture",
+      "hasPart": { "@id": "payload.txt" }
+    },
+    {
+      "@id": "payload.txt",
+      "@type": "File",
+      "name": "Payload"
+    }
+  ]
+}

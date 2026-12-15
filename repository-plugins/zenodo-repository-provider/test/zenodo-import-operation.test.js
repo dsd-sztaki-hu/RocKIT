@@ -145,6 +145,32 @@ function testEnvironment({ includeMetadata = true } = {}) {
 }
 
 describe('Zenodo import operation', () => {
+  it('keeps uploaded folder relationships and attaches only new files to the closest Dataset', () => {
+    const env = testEnvironment()
+    const crate = { '@graph': [
+      { '@id': './', '@type': 'Dataset', hasPart: [{ '@id': 'd_5_0/' }, { '@id': 'd_5_1/' }] },
+      { '@id': 'd_5_0/', '@type': 'Dataset', hasPart: { '@id': 'd_5_0/0.txt' } },
+      { '@id': 'd_5_1/', '@type': 'Dataset' },
+      { '@id': 'd_5_0/0.txt', '@type': 'File', name: '0.txt' },
+      { '@id': 'd_5_1/0.txt', '@type': 'File', name: '0.txt',
+        '@reverse': { hasPart: { '@id': 'd_5_1/' } } },
+    ] }
+    const first = { filename: 'd_5_0__0.txt', size: 5 }
+    const second = { filename: 'd_5_1__0.txt', size: 5 }
+    const added = { filename: 'd_5_0__extra.txt', size: 5 }
+    env.operation.addDownloadedFilesToCrate(crate, [first, second, added], new Map([
+      [first, 'd_5_0/0.txt'], [second, 'd_5_1/0.txt'], [added, 'd_5_0/extra.txt'],
+    ]))
+    const graph = crate['@graph']
+    assert.deepEqual(graph.find(entity => entity['@id'] === './').hasPart,
+      [{ '@id': 'd_5_0/' }, { '@id': 'd_5_1/' }])
+    assert.deepEqual(graph.find(entity => entity['@id'] === 'd_5_0/').hasPart,
+      [{ '@id': 'd_5_0/0.txt' }, { '@id': 'd_5_0/extra.txt' }])
+    assert.equal(graph.find(entity => entity['@id'] === 'd_5_1/').hasPart, undefined)
+    assert.deepEqual(graph.find(entity => entity['@id'] === 'd_5_1/0.txt')['@reverse'],
+      { hasPart: { '@id': 'd_5_1/' } })
+  })
+
   it('downloads an upload, restores crate paths, and persists linked-record state', async () => {
     const env = testEnvironment()
     const result = await env.operation.execute({

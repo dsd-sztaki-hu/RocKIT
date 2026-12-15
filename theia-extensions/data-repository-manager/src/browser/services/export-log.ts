@@ -15,9 +15,11 @@ interface ExportLogEvent {
 }
 
 export interface ExportLogEntry {
+    repositoryId?: string;
     target: string;
     repository: string;
     mappingFile: string;
+    recordId?: string;
     crosswalkFile?: string;
     datasetName?: string;
     collectionId?: string;
@@ -42,7 +44,8 @@ export function normalizeExportLogEntries(value: unknown): ExportLogEntry[] {
         const target = stringValue(record.target);
         const repository = stringValue(record.repository);
         const mappingFile = stringValue(record.mappingFile);
-        if (!target || !repository || !mappingFile) {
+        const recordId = stringValue(record.recordId);
+        if (!target || !repository || (!mappingFile && !recordId)) {
             continue;
         }
         const events = readEvents(record);
@@ -50,7 +53,7 @@ export function normalizeExportLogEntries(value: unknown): ExportLogEntry[] {
             continue;
         }
         const { syncedAt: _syncedAt, ...normalizedRecord } = record;
-        const key = `${normalizeUrl(repository)}\n${mappingFile}`;
+        const key = `${optionalString(record.repositoryId) ? `id:${optionalString(record.repositoryId)}` : `url:${normalizeUrl(repository)}`}\n${recordId || mappingFile}`;
         const previous = grouped.get(key);
         const candidateLatest = events[events.length - 1];
         const latest = candidateLatest;
@@ -81,13 +84,18 @@ export function appendExportLogEvent(
     entries: ExportLogEntry[],
     entry: ExportLogEntry
 ): ExportLogEntry[] {
-    return normalizeExportLogEntries([...entries, entry]);
+    const assigned = entry.repositoryId ? entries.map(previous =>
+        !previous.repositoryId && normalizeUrl(previous.repository) === normalizeUrl(entry.repository) &&
+        previous.mappingFile === entry.mappingFile
+            ? { ...previous, repositoryId: entry.repositoryId } : previous) : entries;
+    return normalizeExportLogEntries([...assigned, entry]);
 }
 
 export function serializeExportLogEntries(entries: ExportLogEntry[]): object[] {
     return normalizeExportLogEntries(entries).map(entry => {
         const {
             syncType,
+            mappingFile,
             log: _log,
             lastSuccessfulActionAt: _lastSuccessfulActionAt,
             syncedAt: _syncedAt,
@@ -99,6 +107,7 @@ export function serializeExportLogEntries(entries: ExportLogEntry[]): object[] {
         };
         return {
             ...record,
+            ...(mappingFile ? { mappingFile } : {}),
             syncType,
             ...(entry.lastSuccessfulActionAt
                 ? { lastSuccessfulActionAt: entry.lastSuccessfulActionAt }
@@ -166,4 +175,14 @@ function readStatus(value: unknown): ExportLogStatus | undefined {
     return value === 'success' || value === 'failed' || value === 'cancelled'
         ? value
         : undefined;
+}
+
+/** Match the account ID when available; older records retain URL-based matching. */
+export function matchesExportRepository(
+    entry: { repository: string; repositoryId?: string },
+    repository: { id: string; baseUrl: string }
+): boolean {
+    return entry.repositoryId
+        ? entry.repositoryId === repository.id
+        : normalizeUrl(entry.repository) === normalizeUrl(repository.baseUrl);
 }

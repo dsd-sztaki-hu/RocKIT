@@ -11,7 +11,14 @@ async function withRepositoryProgress(vscode, providerId, input, options, task) 
     typeof context.operationId !== 'string' ||
     context.commandId !== REPORT_PROGRESS
   ) {
-    return vscode.window.withProgress(options, task)
+    return vscode.window.withProgress(options, nativeProgress => task({
+      report(update = {}) {
+        nativeProgress.report({
+          ...update,
+          message: formatMessage(update.message, update.messageArgs),
+        })
+      },
+    }))
   }
   let pending = Promise.resolve()
   const progress = {
@@ -23,6 +30,8 @@ async function withRepositoryProgress(vscode, providerId, input, options, task) 
             operationId: context.operationId,
             providerId,
             message: update.message,
+            messageKey: update.messageKey,
+            messageArgs: update.messageArgs,
             completedSteps: update.completedSteps,
             totalSteps: update.totalSteps,
             awaitingInput: update.awaitingInput,
@@ -37,6 +46,12 @@ async function withRepositoryProgress(vscode, providerId, input, options, task) 
   } finally {
     await pending
   }
+}
+
+function formatMessage(message, args) {
+  if (typeof message !== 'string' || !Array.isArray(args)) return message
+  return message.replace(/\{(\d+)\}/g, (match, index) =>
+    Number(index) < args.length ? String(args[Number(index)]) : match)
 }
 
 async function withRepositoryInput(progress, task) {

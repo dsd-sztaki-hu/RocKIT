@@ -29,11 +29,15 @@ describe('Dataverse delete operation', () => {
         repository: { baseUrl: 'https://demo.dataverse.org', apiKey: 'secret' },
         exportTarget: { pid: 'doi:10.1/example' },
       },
-      { report: (update) => progress.push(update.message) },
+      { report: (update) => progress.push(update) },
     )
 
     assert.deepEqual(deleted, ['doi:10.1/example'])
-    assert.deepEqual(progress, ['Deleting Dataverse draft doi:10.1/example...'])
+    assert.deepEqual(progress, [{
+      messageKey: 'deletingDraft',
+      message: 'Deleting {0} draft {1}...',
+      messageArgs: ['Dataverse', 'doi:10.1/example'],
+    }])
     assert.deepEqual(result, {
       providerId: 'dataverse',
       remoteId: 'doi:10.1/example',

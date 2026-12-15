@@ -26,6 +26,7 @@ import {
   writeCrateAtomic,
 } from './core'
 import type { RoCrate, RoCrateEntity } from './core/types'
+import { isRoCrateSpecificationUrl } from './core/ro-crate-version'
 // Dashboard telemetry imports (optional, disabled by default)
 import { getGlobalCollector } from './dashboard/collector'
 import { startDashboardIfNeeded } from './dashboard/http-server'
@@ -75,7 +76,6 @@ import { createWebHandlers } from './server/web'
  * run* tool implementation -> structured MCP tool result
  */
 
-const ROCRATE_CONFORMS_TO_URL = 'https://w3id.org/ro/crate/1.1'
 const DEFAULT_PROFILE_CONTEXT_TTL_SEC = 3600
 const DEFAULT_SUMMARY_ISSUE_LIMIT = 10
 const DEFAULT_SUMMARY_ENTITY_ID_LIMIT = 10
@@ -128,6 +128,8 @@ const DEFAULT_CONTEXT_KNOWN_TERMS = new Set<string>([
 ])
 const EXTERNAL_CONTEXT_COVERAGE_URLS = new Set<string>([
   'https://w3id.org/ro/crate/1.1/context',
+  'https://w3id.org/ro/crate/1.2/context',
+  'https://w3id.org/ro/crate/1.3/context',
 ])
 const profileContext = createProfileContextStore({
   defaultTtlSec: DEFAULT_PROFILE_CONTEXT_TTL_SEC,
@@ -256,7 +258,7 @@ function collectProfileUrls(crate: RoCrate): string[] {
     }
     urls.push(...extractConformsToUrls(entity.conformsTo))
   }
-  return uniqueStrings(urls.filter((url) => url !== ROCRATE_CONFORMS_TO_URL))
+  return uniqueStrings(urls.filter((url) => !isRoCrateSpecificationUrl(url)))
 }
 
 /**
@@ -278,7 +280,7 @@ function collectProfileTargetsByUrl(crate: RoCrate): Record<string, string[]> {
       continue
     }
     const profileUrls = extractConformsToUrls(entity.conformsTo).filter(
-      (url) => url !== ROCRATE_CONFORMS_TO_URL,
+      (url) => !isRoCrateSpecificationUrl(url),
     )
     for (const profileUrl of profileUrls) {
       const current = targets.get(profileUrl) ?? []
@@ -324,7 +326,6 @@ const {
   getProfileContextInfo,
   deleteProfileContext,
 } = createProfileResolutionHelpers({
-  rocrateConformsToUrl: ROCRATE_CONFORMS_TO_URL,
   uniqueStrings,
   profileContext,
   loadCrateFromParams,
@@ -480,7 +481,6 @@ const {
   baseAllowedProperties: BASE_ALLOWED_PROPERTIES,
   defaultContextKnownTerms: DEFAULT_CONTEXT_KNOWN_TERMS,
   externalContextCoverageUrls: EXTERNAL_CONTEXT_COVERAGE_URLS,
-  rocrateConformsToUrl: ROCRATE_CONFORMS_TO_URL,
   entityTypes,
   extractConformsToUrls,
   collectProfileTargetsByUrl,
@@ -500,7 +500,6 @@ const {
   defaultBaseUrl: DEFAULT_DATAVERSE_BASE_URL,
   defaultOwnerId: DEFAULT_DATAVERSE_OWNER_ID,
   defaultValidatePath: DEFAULT_DATAVERSE_VALIDATE_PATH,
-  rocrateConformsToUrl: ROCRATE_CONFORMS_TO_URL,
   externalContextCoverageUrls: EXTERNAL_CONTEXT_COVERAGE_URLS,
   loadCrateFromParams,
   parseAccessMode,

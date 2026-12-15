@@ -913,6 +913,11 @@ async function run() {
     assert.ok(fs.existsSync(defaultCratePath), 'Default crate metadata should be written')
     assert.ok(fs.existsSync(defaultIgnoredPath), 'Default ignored.txt should be written')
     const defaultCrate = JSON.parse(fs.readFileSync(defaultCratePath, 'utf8'))
+    assert.equal(defaultCrate['@context'][0], 'https://w3id.org/ro/crate/1.3/context')
+    assert.equal(
+      defaultCrate['@graph'].find((entity) => entity['@id'] === 'ro-crate-metadata.json').conformsTo['@id'],
+      'https://w3id.org/ro/crate/1.3',
+    )
     assert.ok(
       defaultCrate['@graph'].some((entity) => entity['@id'] === 'data/example.txt'),
       'Default crate should include scanned file entity',
@@ -932,7 +937,7 @@ async function run() {
     assert.equal(
       defaultValidatePayload.summary.errors,
       0,
-      'Generated default crate should validate cleanly',
+      `Generated default crate should validate cleanly: ${JSON.stringify(defaultValidatePayload.errors)}`,
     )
     const defaultCrateOverwriteResponse = await request('tools/call', {
       name: 'create_default_rocrate',

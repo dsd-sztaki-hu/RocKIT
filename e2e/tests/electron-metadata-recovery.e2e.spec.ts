@@ -6,6 +6,7 @@
 
 import { readFile } from 'node:fs/promises'
 import * as path from 'node:path'
+import { pathToFileURL } from 'node:url'
 import type { MetadataRecoveryKind, RocKitPageObjects } from '../page-objects'
 import {
   unexpectedMainProcessErrors,
@@ -80,6 +81,7 @@ const runRecovery = async (
   context: RecoveryContext,
 ): Promise<void> => {
   const { electronDiagnostics, rockit, testWorkspace } = context
+  const rootName = path.basename(testWorkspace.path)
   const payloadPath = path.join(testWorkspace.path, payloadName)
   const previewPath = path.join(testWorkspace.path, 'ro-crate-preview.html')
   const ignoredPath = path.join(testWorkspace.path, '.rockit', 'ignored.txt')
@@ -87,6 +89,31 @@ const runRecovery = async (
 
   await rockit.shell.waitForReady()
   await rockit.metadataRecovery.waitFor(kind)
+  const warning =
+    'Generating a new ro-crate-metadata.json overwrites any existing file. All previous content will be lost.'
+  await expect(rockit.metadataRecovery.root.getByRole('alert')).toContainText(warning)
+
+  const originalMetadata =
+    kind === 'invalid' ? await readFile(testWorkspace.metadataPath, 'utf8') : undefined
+  await rockit.metadataRecovery.requestGeneration(kind)
+  await expect(
+    rockit.metadataRecovery.confirmation.getByText(
+      'This will replace any existing ro-crate-metadata.json file. Its previous content will be permanently lost.',
+      { exact: true },
+    ),
+  ).toBeVisible()
+  await rockit.metadataRecovery.confirmation
+    .getByRole('button', { name: 'Cancel', exact: true })
+    .click()
+  await expect(rockit.metadataRecovery.confirmation).toHaveCount(0)
+  await rockit.metadataRecovery.waitFor(kind)
+  if (kind === 'invalid') {
+    expect(await readFile(testWorkspace.metadataPath, 'utf8')).toBe(originalMetadata)
+  } else {
+    await expect(readFile(testWorkspace.metadataPath, 'utf8')).rejects.toMatchObject({
+      code: 'ENOENT',
+    })
+  }
   await rockit.metadataRecovery.generate(kind)
 
   await rockit.fileExplorer.waitForVisible()
@@ -94,7 +121,7 @@ const runRecovery = async (
   await expect(rockit.fileExplorer.fileNode(payloadName)).toBeVisible()
   await expect(rockit.fileExplorer.fileNode('ro-crate-metadata.json')).toBeVisible()
   await expect(rockit.editor.property('@id')).toContainText('./')
-  await expect(rockit.editor.propertyInput('name')).toHaveValue('workspace')
+  await expect(rockit.editor.propertyInput('name')).toHaveValue(rootName)
 
   await expect
     .poll(() => readRecoveredCrate(testWorkspace.metadataPath), {
@@ -116,6 +143,7 @@ const runRecovery = async (
       root: expect.objectContaining({
         '@id': './',
         '@type': 'Dataset',
+        name: rootName,
       }),
     })
 
@@ -153,5 +181,43 @@ test.describe('Electron malformed-metadata recovery', () => {
     testWorkspace,
   }) => {
     await runRecovery('invalid', { electronDiagnostics, rockit, testWorkspace })
+  })
+})
+
+test.describe('Electron Unicode metadata recovery', () => {
+  test.use({
+    workspaceFixtureName: 'recovery-unicode-ro-crate',
+    workspaceFixtureFiles: { 'café folder/東京 file.txt': 'preview test\n' },
+  })
+
+  test('initializes encoded path IDs and navigable HTML preview', async ({
+    appPage,
+    rockit,
+    testWorkspace,
+  }) => {
+    const directoryId = 'caf%C3%A9%20folder/'
+    const fileId = `${directoryId}%E6%9D%B1%E4%BA%AC%20file.txt`
+    await rockit.shell.waitForReady()
+    await rockit.metadataRecovery.waitFor('missing')
+    await rockit.metadataRecovery.generate('missing')
+
+    await expect
+      .poll(() => readRecoveredCrate(testWorkspace.metadataPath))
+      .toMatchObject({
+        graph: expect.arrayContaining([
+          expect.objectContaining({ '@id': directoryId, hasPart: [{ '@id': fileId }] }),
+          expect.objectContaining({ '@id': fileId }),
+        ]),
+      })
+
+    await rockit.editor.waitForVisible()
+    await rockit.editor.save()
+    const saved = await readRecoveredCrate(testWorkspace.metadataPath)
+    expect(saved.graph.map((entity) => entity['@id'])).toContain(fileId)
+    expect(referenceIds(saved.root.hasPart)).toContain(directoryId)
+
+    const previewPath = path.join(testWorkspace.path, 'ro-crate-preview.html')
+    await appPage.goto(`${pathToFileURL(previewPath).href}#${encodeURIComponent(fileId)}`)
+    await expect(appPage.locator('.entity-section.active h2')).toHaveText('東京 file.txt')
   })
 })

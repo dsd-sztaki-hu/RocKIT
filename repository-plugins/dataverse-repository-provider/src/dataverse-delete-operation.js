@@ -25,7 +25,7 @@ class DataverseDeleteOperation {
       )
     }
 
-    progress.report({ message: `Deleting Dataverse draft ${persistentId}...` })
+    progress.report({ messageKey: 'deletingDraft', message: 'Deleting {0} draft {1}...', messageArgs: ['Dataverse', persistentId] })
     const result = await this.clientFactory(repository).deleteDraft(persistentId)
     if (!result?.ok || this.isError(result.payload)) {
       throw new Error(

@@ -31,11 +31,15 @@ verifies the zero-error state and saved JSON without using the network.
 
 `electron-file-omit-include.e2e.spec.ts` omits a real payload in the temporary
 workspace, verifies its ignore rule and metadata removal without deleting the
-file, then includes it back and verifies it remains intentionally undescribed.
+file, then includes it back and verifies its metadata and root reference are restored.
 
 `electron-metadata-recovery.e2e.spec.ts` accepts RocKIT's recovery action for
 both missing and malformed metadata, then verifies the generated crate, preview,
 ignore store, editor state, and preservation of the real local payload.
+
+`electron-structural-recovery.e2e.spec.ts` opens crates missing `@context` or
+`@graph`, checks the Validation Errors panel and blocked editor, then verifies
+consented repair or regeneration, an untouched backup, and restored editor access.
 
 `electron-package-commands.e2e.spec.ts` creates and inspects a normal ZIP via a
 mocked native Save dialog, then verifies the Electron-only reveal and system-

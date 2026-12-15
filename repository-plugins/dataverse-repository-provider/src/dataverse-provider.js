@@ -227,12 +227,15 @@ async function activateDataverseProvider(
     },
     importInput: {
       kind: 'url',
-      title: 'Import Dataverse Dataset',
-      description: 'Enter a Dataverse dataset persistent ID or dataset URL to import.',
+      title: { key: 'rockit/dataRepository/importDataverseDataset', defaultValue: 'Import Dataverse Dataset' },
+      description: {
+        key: 'rockit/dataRepository/importDataverseDatasetDescription',
+        defaultValue: 'Enter a Dataverse dataset persistent ID or dataset URL to import.',
+      },
       placeholder: 'https://demo.dataverse.org/dataset.xhtml?persistentId=doi:...',
-      fieldLabel: 'Dataset PID or URL',
+      fieldLabel: { key: 'rockit/dataRepository/datasetPidOrUrl', defaultValue: 'Dataset PID or URL' },
     },
-    connection: { requiresApiKey: true },
+    connection: { authentication: 'apiKey', requiresApiKey: true },
   })
 }
 

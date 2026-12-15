@@ -81,7 +81,7 @@
     "pretest": "yarn compile",
     "pretest:unit": "yarn compile",
     "test": "theiaext test",
-    "test:unit": "mocha --config ../../configs/mocharc.yml \"./lib/browser/navigator-filter.spec.js\"",
+    "test:unit": "mocha --config ../../configs/mocharc.yml \"./lib/browser/{navigator-filter,ro-crate-path-index}.spec.js\"",
     "watch": "tsc -b -w --preserveWatchOutput"
   },
   "devDependencies": {

@@ -45,6 +45,10 @@ const staleCrate = {
 }
 
 class TemporaryFileService {
+  async resolve(resource: URI): Promise<{ isDirectory: boolean }> {
+    return { isDirectory: (await stat(FileUri.fsPath(resource))).isDirectory() }
+  }
+
   async exists(resource: URI): Promise<boolean> {
     try {
       await stat(FileUri.fsPath(resource))

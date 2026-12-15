@@ -34,11 +34,14 @@ const getCanonicalRoot = root => {
 };
 
 const canonicalRoot = getCanonicalRoot(resolvedRoot);
+const isProduction = process.argv.includes('--production');
 
 const env = {
     ...process.env,
     INIT_CWD: canonicalRoot,
-    PWD: canonicalRoot
+    PWD: canonicalRoot,
+    ROCKIT_BUILD_MODE: isProduction ? 'production' : 'development',
+    ROCKIT_BUILD_TARGET: 'electron'
 };
 
 const isRebuild = process.argv.includes('--rebuild');
@@ -96,7 +99,6 @@ const rebuildWindowsNativeModules = () => {
     }
 };
 
-// This must run before clean removes Electron and the MCP server from disk.
 if (isRebuild) {
     try {
         stopWorkspaceMcpProcesses(canonicalRoot);

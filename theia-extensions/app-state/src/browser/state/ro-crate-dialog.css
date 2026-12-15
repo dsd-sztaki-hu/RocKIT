@@ -1,0 +1,70 @@
+/* Copyright (C) 2026 SZTAKI, Department of Distributed Systems.
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+.ro-crate-recovery-warning {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  margin-bottom: 20px;
+  padding: 10px 12px;
+  border: 1px solid var(--theia-inputValidation-warningBorder, #b89500);
+  border-radius: 4px;
+  background-color: var(
+    --theia-inputValidation-warningBackground,
+    rgba(184, 149, 0, 0.15)
+  );
+  color: var(--theia-inputValidation-warningForeground, var(--theia-foreground));
+}
+
+.ro-crate-recovery-warning__icon {
+  flex: 0 0 auto;
+  margin-top: 2px;
+  font-size: 20px;
+}
+
+.ro-crate-recovery-warning__title {
+  margin-bottom: 4px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.ro-crate-recovery-warning__description {
+  line-height: 1.4;
+}
+
+.ro-crate-generation-confirm {
+  display: flex;
+  align-items: flex-start;
+  gap: 16px;
+  padding: 16px 12px;
+}
+
+.ro-crate-generation-confirm__icon {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 44px;
+  height: 44px;
+  border-radius: 50%;
+  background-color: var(
+    --theia-inputValidation-warningBackground,
+    rgba(184, 149, 0, 0.15)
+  );
+  color: var(--theia-editorWarning-foreground, #b89500);
+  font-size: 22px;
+}
+
+.ro-crate-generation-confirm h3 {
+  margin: 0 0 10px;
+  color: var(--theia-foreground);
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.ro-crate-generation-confirm p {
+  margin: 0;
+  color: var(--theia-descriptionForeground);
+  line-height: 1.5;
+}

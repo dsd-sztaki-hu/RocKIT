@@ -1,6 +1,6 @@
 {
   "name": "remote-ro-crate-conversion",
-  "description": "RocKIT command for converting remote ARP RO-Crate entity IDs back to local IDs.",
+  "description": "RocKIT command for converting remote RO-Crate file and dataset IDs to local IDs.",
   "keywords": [
     "theia-extension"
   ],
@@ -26,6 +26,7 @@
   "scripts": {
     "clean": "rimraf lib",
     "build": "tsc",
+    "test": "jest --runInBand",
     "watch": "tsc -w"
   },
   "theiaExtensions": [
