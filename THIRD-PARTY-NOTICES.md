@@ -1,5 +1,30 @@
 # Third-Party Notices
 
+## Embedded agent provider icons
+
+The Pi Coding Agent icon in `theia-extensions/agent-launcher/src/electron-browser/icons/pi.svg`
+comes from the [Pi website](https://pi.dev/logo-auto.svg).
+The ZCode icon in `theia-extensions/agent-launcher/src/electron-browser/icons/zcode.png`
+comes from the [ZCode website](https://zcode.z.ai/en).
+
+The DeepSeek icon embedded in `theia-extensions/agent-launcher/src/electron-browser/native-agent-chat.css` comes from DeepSeek's
+[official brand assets](https://github.com/deepseek-ai/awesome-deepseek-integration/blob/main/docs/_logo%20svg/ICON.svg)
+and is used to identify the DeepSeek Harness integration. Its
+[usage guidelines](https://github.com/deepseek-ai/awesome-deepseek-integration/blob/main/docs/_logo%20svg/guidelines.md)
+apply.
+
+The Antigravity icon in `theia-extensions/agent-launcher/src/electron-browser/icons/antigravity.svg` comes from Google's
+[official Antigravity press assets](https://antigravity.google/press) (Icon - Full Color)
+and is used to identify the Antigravity integration. The mark remains Google's.
+
+The OpenCode icons in `theia-extensions/agent-launcher/src/electron-browser/icons/opencode-light.svg`
+and `opencode-dark.svg` come from [OpenCode's brand assets](https://opencode.ai/brand).
+The Qwen Code icon in `theia-extensions/agent-launcher/src/electron-browser/icons/qwen-code.svg`
+comes from the [Qwen Code project](https://github.com/QwenLM/qwen-code/blob/main/packages/desktop/bootstrap/qwen-code-logo.svg).
+The Gemini icon in `theia-extensions/agent-launcher/src/electron-browser/icons/gemini.svg`
+comes from the [Gemini web app](https://gemini.google.com/app) and its [Google hosted asset](https://www.gstatic.com/lamda/images/gemini_sparkle_aurora_33f86dc0c0257da337c63.svg).
+The Claude icon uses the color specified in [Claude's platform documentation](https://platform.claude.com/docs/en/manage-claude/oauth-apps/linked-billing/link-button).
+
 ## README Platform Icons
 
 The Windows, Apple, and Linux platform icons in `readme-assets/icon-windows.svg`,
@@ -62,8 +87,11 @@ runtime binaries, or executable helper files in RocKIT Electron builds.
 | `@vscode/ripgrep` | 1.17.1 | Search backend binary used by Theia/VS Code search features | MIT | `node_modules/@vscode/ripgrep/LICENSE` |
 | `node-pty` | 1.1.0-beta27 | Pseudoterminal support for integrated terminals and agent processes | MIT | `node_modules/node-pty/LICENSE`; bundled `winpty` files also carry `node_modules/node-pty/deps/winpty/LICENSE` |
 | `keytar` | 7.9.0 | Native bindings for operating-system credential storage | MIT | `node_modules/keytar/LICENSE.md` |
-| `@anthropic-ai/claude-agent-sdk` | resolved from `^0.2.111` | Optional Claude agent SDK integration used by RocKIT agent launcher | See package license | `node_modules/@anthropic-ai/claude-agent-sdk/LICENSE.md` and `README.md` |
+| `@agentclientprotocol/claude-agent-acp` | 0.114.0 | Bundled Claude ACP adapter for embedded chat | Apache-2.0 | `node_modules/@agentclientprotocol/claude-agent-acp/LICENSE` |
+| `@anthropic-ai/claude-agent-sdk` | version resolved by the Claude ACP adapter | Bundled Claude runtime used by the ACP adapter | See package license | `node_modules/@anthropic-ai/claude-agent-sdk/LICENSE.md` and `README.md` |
 | `@anthropic-ai/claude-agent-sdk-*` platform package | matching installed SDK version | Platform-specific Claude executable packaged with the SDK when installed for the target platform | See package license | `node_modules/@anthropic-ai/claude-agent-sdk-*/LICENSE.md` |
+| `@agentclientprotocol/codex-acp` | 2.12.1 | ACP adapter for RocKIT's embedded Codex chat | Apache-2.0 | `node_modules/@agentclientprotocol/codex-acp/LICENSE` |
+| `@openai/codex` and platform package | 0.172.0 | Codex runtime used by the ACP adapter | Apache-2.0 | `node_modules/@openai/codex/package.json` and platform package metadata |
 
 RocKIT build scripts prepare some of these components before packaging:
 

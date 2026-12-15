@@ -37,6 +37,8 @@ export default new ContainerModule((bind) => {
       )
       return {
         onDidChangeSession: onDidChangeSessionEmitter.event,
+        listAcpProviders: () => proxy.listAcpProviders(),
+        refreshAcpProviders: () => proxy.refreshAcpProviders(),
         startSession: (input) => proxy.startSession(input),
         getSession: (sessionId) => proxy.getSession(sessionId),
         listChatSessions: (input) => proxy.listChatSessions(input),
@@ -45,6 +47,12 @@ export default new ContainerModule((bind) => {
         renameChatSession: (sessionId, title) => proxy.renameChatSession(sessionId, title),
         listPromptHistory: (input) => proxy.listPromptHistory(input),
         sendMessage: (input) => proxy.sendMessage(input),
+        loadModelOptions: (sessionId) => proxy.loadModelOptions(sessionId),
+        setModel: (sessionId, modelId) => proxy.setModel(sessionId, modelId),
+        setEffort: (sessionId, effortId) => proxy.setEffort(sessionId, effortId),
+        respondToPermission: (sessionId, requestId, optionId) =>
+          proxy.respondToPermission(sessionId, requestId, optionId),
+        authenticate: (sessionId) => proxy.authenticate(sessionId),
         cancel: (sessionId) => proxy.cancel(sessionId),
         closeSession: (sessionId) => proxy.closeSession(sessionId),
       }

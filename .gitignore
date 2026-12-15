@@ -13,6 +13,9 @@ node_modules
 .browser_modules
 /plugins/
 
+# Yarn manages dependencies at the repository root.
+/package-lock.json
+
 # Logs
 *.log
 __pycache__/

@@ -33,7 +33,7 @@ export class RocKitMetadataRecovery {
       has: page
         .locator('.dialogTitle')
         .getByText(
-          /^(Invalid ro-crate-metadata\.json|ro-crate-metadata\.json Not Found)$/,
+          /^(Invalid ro-crate-metadata\.json|ro-crate-metadata\.json Not Found|Repair RO-Crate metadata|Incomplete RO-Crate metadata)$/,
         ),
     })
     this.confirmation = page.locator('#theia-dialog-shell').filter({

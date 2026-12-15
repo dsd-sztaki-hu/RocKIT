@@ -106,10 +106,15 @@ test.describe('Electron file omit/include workflow', () => {
       })
       .not.toContain(payloadName)
 
-    expect(await readCrateState(testWorkspace.metadataPath)).toEqual({
-      fileIds: expect.not.arrayContaining([payloadName]),
-      rootPartIds: expect.not.arrayContaining([payloadName]),
-    })
+    await expect(payloadNode).not.toHaveClass(/not-in-ro-crate/)
+    await expect
+      .poll(() => readCrateState(testWorkspace.metadataPath), {
+        message: `${payloadName} and its root reference to be restored in metadata`,
+      })
+      .toEqual({
+        fileIds: expect.arrayContaining([payloadName]),
+        rootPartIds: expect.arrayContaining([payloadName]),
+      })
     expect(await readFile(payloadPath, 'utf8')).toBe(originalPayload)
 
     expect(

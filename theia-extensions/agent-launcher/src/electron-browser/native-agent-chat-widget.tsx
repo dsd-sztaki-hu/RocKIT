@@ -5,6 +5,7 @@
 // ******************************************************************************************
 
 import * as React from 'react'
+import * as ReactDOM from '@theia/core/shared/react-dom'
 import MarkdownIt = require('markdown-it')
 import { ApplicationShell, OpenerService, Widget, WidgetManager, open } from '@theia/core/lib/browser'
 import { ConfirmDialog } from '@theia/core/lib/browser/dialogs'
@@ -23,29 +24,44 @@ import { inject, injectable, optional } from '@theia/core/shared/inversify'
 import { AppStateService } from 'app-state/lib/browser/state/app-state-service'
 import { RoCrateEditorWidget } from 'ro-crate-editor/lib/browser/ro-crate-editor-widget'
 import {
+  NATIVE_AGENT_PROVIDER_LABELS,
+  isAcpProtocolFrame,
+  looksLikeNativeAuthFailure,
   NativeAgentProvider,
   NativeChatSessionIndex,
   NativeAgentMessage,
   NativeAgentMessageDetail,
+  NativeAgentMcpServer,
   NativeAgentService,
   NativeAgentSession,
 } from '../common/native-agent-protocol'
+import {
+  activeStreamingAssistantId,
+  buildNativeAgentTimeline,
+  dataverseReplacementMayApply,
+  NativeAgentTimelineItem,
+  nativeAgentWorkingState,
+  NativeAgentWorkingState,
+  OptimisticUserMessage,
+  unmatchedOptimisticUserMessages,
+  visibleNativeAgentMessages,
+  widgetAcceptsSessionCompletion,
+} from './native-chat-view-model'
 import './native-agent-chat.css'
 
 export interface NativeAgentChatWidgetOptions {
   instanceId?: string
   provider: NativeAgentProvider
   cwd: string
+  mcpServer?: NativeAgentMcpServer
+  /** Show the tab while the launcher prepares provider detection and MCP. */
+  deferSession?: boolean
+  /**
+   * Stored chat to reopen instead of starting a new one — how the launcher
+   * reaches a disappeared provider's saved history (read-only).
+   */
+  resumeSessionId?: string
 }
-
-type NativeAgentTimelineItem =
-  | { type: 'message'; message: NativeAgentMessage }
-  | {
-      type: 'assistant-turn'
-      id: string
-      assistants: NativeAgentMessage[]
-      activities: NativeAgentMessage[]
-    }
 
 type NativeAgentActivityStatus = 'running' | 'done' | 'fail'
 
@@ -69,6 +85,10 @@ type NativeAgentChatViewProps = {
   provider: NativeAgentProvider
   cwd: string
   session: NativeAgentSession | undefined
+  authError?: string
+  startupMessage?: string
+  startupError?: boolean
+  optimisticMessages: OptimisticUserMessage[]
   entityIds: string[]
   activityExpanded: boolean
   onActivityExpandedChange: (expanded: boolean) => void
@@ -78,14 +98,227 @@ type NativeAgentChatViewProps = {
   onShowHistory: () => void
   onSearchPromptHistory: () => Promise<string | undefined>
   onCancel: () => void
+  onRespondToPermission: (sessionId: string, requestId: string, optionId?: string) => void
+  onSignIn: (sessionId: string) => Promise<void>
+  onSetModel: (sessionId: string, modelId: string) => Promise<void>
+  onSetEffort: (sessionId: string, effortId: string) => Promise<void>
+  modelOptionsLoading: boolean
   onSend: (text: string) => Promise<void>
   onError: (error: unknown) => void
-  promptHistory: string[]
 }
 
 type NativeAgentChatViewState = {
   draft: string
   sending: boolean
+  signingIn: boolean
+  changingModel: boolean
+  changingEffort: boolean
+}
+
+type AgentModelSettingsPickerProps = {
+  model: NativeAgentSession['model']
+  effort: NativeAgentSession['effort']
+  loading: boolean
+  disabled: boolean
+  changingModel: boolean
+  changingEffort: boolean
+  onModelChange: (value: string) => void
+  onEffortChange: (value: string) => void
+}
+
+class AgentModelSettingsPicker extends React.Component<AgentModelSettingsPickerProps, { open: boolean; expanded: boolean; query: string }> {
+  override state = { open: false, expanded: false, query: '' }
+  protected root: HTMLDivElement | null = null
+  protected menu: HTMLDivElement | null = null
+  protected trigger: HTMLButtonElement | null = null
+  protected searchInput: HTMLInputElement | null = null
+
+  override componentDidMount(): void {
+    document.addEventListener('pointerdown', this.handleOutsidePointer)
+    window.addEventListener('resize', this.handleViewportChange)
+    window.addEventListener('scroll', this.handleViewportChange, true)
+  }
+
+  override componentWillUnmount(): void {
+    document.removeEventListener('pointerdown', this.handleOutsidePointer)
+    window.removeEventListener('resize', this.handleViewportChange)
+    window.removeEventListener('scroll', this.handleViewportChange, true)
+  }
+
+  protected readonly handleOutsidePointer = (event: PointerEvent): void => {
+    if (this.state.open && !this.root?.contains(event.target as Node) && !this.menu?.contains(event.target as Node)) {
+      this.setState({ open: false, expanded: false, query: '' })
+    }
+  }
+
+  protected readonly handleViewportChange = (event: Event): void => {
+    if (this.state.open && (!(event.target instanceof Node) ||
+        (!this.root?.contains(event.target) && !this.menu?.contains(event.target)))) {
+      this.forceUpdate()
+    }
+  }
+
+  protected readonly openMenu = (): void => {
+    this.setState({ open: true, expanded: false, query: '' }, () => this.searchInput?.focus())
+  }
+
+  protected readonly closeMenu = (focusTrigger = false): void => {
+    this.setState({ open: false, expanded: false, query: '' }, () => {
+      if (focusTrigger) this.trigger?.focus()
+    })
+  }
+
+  override componentDidUpdate(): void {
+    if (this.props.disabled && this.state.open) this.setState({ open: false, expanded: false, query: '' })
+  }
+
+  protected readonly handleKeyDown = (event: React.KeyboardEvent<HTMLDivElement>): void => {
+    if (event.key === 'Escape' && this.state.open) {
+      event.preventDefault()
+      this.closeMenu(true)
+    } else if (event.key === 'ArrowDown' && !this.state.open && !this.props.disabled) {
+      event.preventDefault()
+      this.openMenu()
+    }
+  }
+
+  override render(): React.ReactNode {
+    const { model, effort, loading, disabled, changingModel, changingEffort, onModelChange, onEffortChange } = this.props
+    const query = this.state.query.trim().toLocaleLowerCase()
+    const visibleModels = model?.options.filter((entry) =>
+      entry.name.toLocaleLowerCase().includes(query) || entry.value.toLocaleLowerCase().includes(query))
+    const menuWidth = Math.min(this.state.expanded ? 640 : 340, window.innerWidth - 32)
+    const triggerBounds = this.root?.getBoundingClientRect()
+    const menuLeft = Math.max(16, Math.min(triggerBounds?.left ?? 16, window.innerWidth - menuWidth - 16))
+    const preferredHeight = this.state.expanded ? 520 : 360
+    const spaceAbove = (triggerBounds?.top ?? window.innerHeight) - 22
+    const spaceBelow = window.innerHeight - (triggerBounds?.bottom ?? window.innerHeight) - 22
+    const openAbove = spaceAbove >= preferredHeight || spaceAbove >= spaceBelow
+    const menuHeight = Math.min(preferredHeight, Math.max(80, openAbove ? spaceAbove : spaceBelow))
+    const menuStyle: React.CSSProperties = {
+      width: menuWidth,
+      left: menuLeft,
+      height: menuHeight,
+      ...(openAbove
+        ? { bottom: window.innerHeight - (triggerBounds?.top ?? window.innerHeight) + 6 }
+        : { top: (triggerBounds?.bottom ?? 0) + 6 }),
+    }
+    const modelName = model?.options.find((entry) => entry.value === model.currentValue)?.name ?? model?.currentValue
+    const effortName = effort?.options.find((entry) => entry.value === effort.currentValue)?.name ?? effort?.currentValue
+    const label = [modelName, effortName].filter(Boolean).join(' · ') ||
+      (loading ? nls.localize('rockit/agentChat/loadingModels', 'Loading models…') : '')
+    return (
+      <div
+        ref={(element) => { this.root = element }}
+        className={`native-agent-settings-picker${this.state.expanded ? ' expanded' : ''}`}
+        onKeyDown={this.handleKeyDown}
+        onBlur={(event) => {
+          const next = event.relatedTarget as Node | null
+          if (!event.currentTarget.contains(next) && !this.menu?.contains(next)) {
+            this.setState({ open: false, expanded: false, query: '' })
+          }
+        }}
+      >
+        <button
+          ref={(element) => { this.trigger = element }}
+          type="button"
+          className="native-agent-settings-trigger"
+          aria-label={nls.localize('rockit/agentChat/modelAndReasoning', 'Model and reasoning level') + ': ' + label}
+          aria-haspopup="dialog"
+          aria-expanded={this.state.open}
+          title={label}
+          disabled={disabled}
+          onClick={() => this.state.open ? this.closeMenu() : this.openMenu()}
+        >
+          <span className="native-agent-settings-name">{label}</span>
+        </button>
+        {this.state.open && !disabled ? ReactDOM.createPortal(
+          <div
+            ref={(element) => { this.menu = element }}
+            className={`native-agent-settings-menu${this.state.expanded ? ' expanded' : ''}`}
+            role="dialog"
+            aria-label={nls.localize('rockit/agentChat/modelAndReasoning', 'Model and reasoning level')}
+            style={menuStyle}
+          >
+            <div className="native-agent-settings-content">
+            {model ? (
+              <div className="native-agent-settings-column native-agent-settings-models">
+                <div className="native-agent-settings-heading-row">
+                  <div className="native-agent-settings-heading">{nls.localize('rockit/agentChat/model', 'Model')}</div>
+                  <button
+                    type="button"
+                    className="native-agent-settings-size-toggle"
+                    aria-label={this.state.expanded
+                      ? nls.localize('rockit/agentChat/compactModelList', 'Compact model selector')
+                      : nls.localize('rockit/agentChat/expandModelList', 'Expand model selector')}
+                    title={this.state.expanded
+                      ? nls.localize('rockit/agentChat/compactModelList', 'Compact model selector')
+                      : nls.localize('rockit/agentChat/expandModelList', 'Expand model selector')}
+                    aria-pressed={this.state.expanded}
+                    onClick={() => this.setState({ expanded: !this.state.expanded })}
+                  >
+                    <span className={`codicon ${this.state.expanded ? 'codicon-screen-normal' : 'codicon-link-external'}`} aria-hidden="true" />
+                  </button>
+                </div>
+                <input
+                  ref={(element) => { this.searchInput = element }}
+                  className="native-agent-settings-search"
+                  type="search"
+                  value={this.state.query}
+                  placeholder={nls.localize('rockit/agentChat/searchModels', 'Search models')}
+                  aria-label={nls.localize('rockit/agentChat/searchModels', 'Search models')}
+                  onChange={(event) => this.setState({ query: event.currentTarget.value })}
+                />
+                <div className="native-agent-settings-options">
+                  {visibleModels?.map((entry) => (
+                    <button key={entry.value} type="button"
+                      className={`native-agent-settings-option${entry.value === model.currentValue ? ' selected' : ''}`}
+                      disabled={changingModel}
+                      title={entry.name}
+                      onClick={() => {
+                        if (entry.value !== model.currentValue) onModelChange(entry.value)
+                        this.closeMenu(true)
+                      }}>
+                      <span>{entry.name}</span>
+                      {entry.value === model.currentValue ? <span aria-hidden="true">✓</span> : undefined}
+                    </button>
+                  ))}
+                  {visibleModels?.length === 0 ? (
+                    <div className="native-agent-settings-empty">
+                      {nls.localize('rockit/agentChat/noMatchingModels', 'No matching models')}
+                    </div>
+                  ) : undefined}
+                </div>
+              </div>
+            ) : undefined}
+            {effort ? (
+              <div className="native-agent-settings-column native-agent-settings-efforts">
+                <div className="native-agent-settings-heading">{nls.localize('rockit/agentChat/reasoningLevel', 'Reasoning level')}</div>
+                <div className="native-agent-settings-options">
+                  {effort.options.map((entry) => (
+                    <button key={entry.value} type="button"
+                      className={`native-agent-settings-option${entry.value === effort.currentValue ? ' selected' : ''}`}
+                      disabled={changingEffort || changingModel}
+                      title={entry.value === 'default'
+                        ? nls.localize('rockit/agentChat/automaticReasoning', 'The model provider chooses the reasoning level')
+                        : entry.name}
+                      onClick={() => {
+                        if (entry.value !== effort.currentValue) onEffortChange(entry.value)
+                        this.closeMenu(true)
+                      }}>
+                      <span>{entry.name}</span>
+                      {entry.value === effort.currentValue ? <span aria-hidden="true">✓</span> : undefined}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            ) : undefined}
+            </div>
+          </div>
+        , document.body) : undefined}
+      </div>
+    )
+  }
 }
 
 type NativeChatHistoryPick = QuickPickItem & (
@@ -184,14 +417,15 @@ class NativeAgentChatView extends React.Component<
   override state: NativeAgentChatViewState = {
     draft: '',
     sending: false,
+    signingIn: false,
+    changingModel: false,
+    changingEffort: false,
   }
 
   protected messagesElement: HTMLDivElement | undefined
   protected followChatEnd = true
   protected scrollFrame: number | undefined
   protected autoScrollPending = false
-  protected promptHistoryIndex: number | undefined
-  protected draftBeforeHistory = ''
   protected readonly markdown = this.createMarkdownRenderer()
 
   protected createMarkdownRenderer(): MarkdownIt {
@@ -234,8 +468,16 @@ class NativeAgentChatView extends React.Component<
     const { cwd, provider, session } = this.props
     const { draft, sending } = this.state
     const workspaceLabel = this.getWorkspaceLabel(cwd)
-    const providerLabel = provider === 'codex' ? 'Codex' : 'Claude'
-    const timeline = session ? this.buildTimeline(session.messages) : []
+    const providerLabel = NATIVE_AGENT_PROVIDER_LABELS[provider]
+    const timeline = session
+      ? this.buildTimeline(visibleNativeAgentMessages(session, this.props.optimisticMessages))
+      : []
+    const working = nativeAgentWorkingState(session, this.props.optimisticMessages, sending)
+    const streamingAssistantId = activeStreamingAssistantId(session, this.props.optimisticMessages)
+    const lastUserIndex = timeline.map((item) => item.type === 'message' && item.message.role === 'user').lastIndexOf(true)
+    const currentAssistantTurn = timeline.slice(lastUserIndex + 1).find((item) => item.type === 'assistant-turn')
+    const workingTurnId = working.show && currentAssistantTurn?.type === 'assistant-turn'
+      ? currentAssistantTurn.id : undefined
     return (
       <div className="native-agent-chat-shell">
         <div className="native-agent-chat-header">
@@ -273,13 +515,15 @@ class NativeAgentChatView extends React.Component<
                 'rockit/agentChat/copyTranscript',
                 'Copy full chat transcript',
               )}
-              disabled={!session?.messages.length}
+              disabled={!timeline.length}
               onClick={this.handleCopyChat}
             >
               {nls.localize('rockit/agentChat/copy', 'Copy')}
             </button>
-            <div className={`native-agent-chat-status status-${session?.status ?? 'starting'}`}>
-              {this.localizeSessionStatus(session?.status ?? 'starting')}
+            <div className={`native-agent-chat-status status-${this.props.startupError ? 'error' : session?.status ?? 'starting'}`}>
+              {this.props.startupError
+                ? nls.localize('rockit/agentChat/statusError', 'Error')
+                : this.localizeSessionStatus(session?.status ?? 'starting')}
             </div>
           </div>
         </div>
@@ -290,16 +534,37 @@ class NativeAgentChatView extends React.Component<
           onWheel={this.handleMessagesWheel}
         >
           {timeline.length ? (
-            timeline.map((item) => this.renderTimelineItem(item))
+            timeline.map((item) => this.renderTimelineItem(
+              item,
+              streamingAssistantId,
+              item.type === 'assistant-turn' && item.id === workingTurnId ? working : undefined,
+            ))
           ) : (
-            <div className="native-agent-chat-empty">
-              {nls.localize(
+            <div className="native-agent-chat-empty" role={this.props.startupMessage ? 'status' : undefined}>
+              {this.props.startupMessage && !this.props.startupError
+                ? <span className="native-agent-startup-spinner" aria-hidden="true" />
+                : undefined}
+              <span>{this.props.startupMessage ?? nls.localize(
                 'rockit/agentChat/emptyPrompt',
                 'Ask the agent to curate, validate, or explain this RO-Crate.',
-              )}
+              )}</span>
             </div>
           )}
+          {working.show && !workingTurnId ? (
+            <div className="native-agent-message role-assistant native-agent-pending-response" role="status">
+              <div className="native-agent-message-role">{this.localizeMessageRole('assistant')}</div>
+              {this.renderWorkingState(this.workingLabel(working))}
+            </div>
+          ) : undefined}
+          {this.props.authError ? (
+            <div className="native-agent-message role-error" role="alert">
+              <div className="native-agent-message-role">{this.localizeMessageRole('error')}</div>
+              <div className="native-agent-message-content">{this.props.authError}</div>
+            </div>
+          ) : undefined}
         </div>
+        {this.renderPermissionCard(session?.pendingPermission, session?.id)}
+        {this.renderSignInCard(session)}
         <form className="native-agent-chat-composer" onSubmit={this.handleSubmit}>
           <textarea
             value={draft}
@@ -307,28 +572,154 @@ class NativeAgentChatView extends React.Component<
               'rockit/agentChat/promptPlaceholder',
               'Ask about this RO-Crate...',
             )}
+            title={nls.localize('rockit/agentChat/sendShortcut', 'Enter to send · Shift+Enter for a new line')}
             onChange={this.handleDraftChange}
             onKeyDown={this.handleKeyDown}
-            disabled={sending}
+            disabled={!session || sending || session.readOnly}
           />
           <div className="native-agent-chat-actions">
-            <button
-              type="button"
-              disabled={!session || session.status !== 'running'}
-              onClick={this.handleCancel}
-            >
-              {nls.localize('rockit/agentChat/stop', 'Stop')}
-            </button>
-            <button
-              type="submit"
-              disabled={!draft.trim() || sending || session?.status === 'running'}
-            >
-              {nls.localize('rockit/agentChat/send', 'Send')}
-            </button>
+            {session?.model || session?.effort || this.props.modelOptionsLoading ? (
+              <AgentModelSettingsPicker
+                model={session?.model}
+                effort={session?.effort}
+                loading={this.props.modelOptionsLoading}
+                disabled={!session?.model && !session?.effort || session?.status === 'running' || !!session?.readOnly}
+                changingModel={this.state.changingModel}
+                changingEffort={this.state.changingEffort}
+                onModelChange={(value) => void this.handleModelChange(value)}
+                onEffortChange={(value) => void this.handleEffortChange(value)}
+              />
+            ) : undefined}
+            <div className="native-agent-send-actions">
+              {session?.status === 'running' ? (
+                <button
+                  type="button"
+                  className="native-agent-send-button is-stop"
+                  aria-label={nls.localize('rockit/agentChat/stopResponse', 'Stop response')}
+                  title={nls.localize('rockit/agentChat/stopResponse', 'Stop response')}
+                  onClick={this.handleCancel}
+                >
+                  <span className="native-agent-stop-symbol" aria-hidden="true" />
+                </button>
+              ) : (
+                <button
+                  type="submit"
+                  className="native-agent-send-button is-send"
+                  aria-label={nls.localize('rockit/agentChat/send', 'Send')}
+                  title={nls.localize('rockit/agentChat/sendShortcut', 'Enter to send · Shift+Enter for a new line')}
+                  disabled={!session || !draft.trim() || sending || session.readOnly || this.state.signingIn}
+                >
+                  <span className="codicon codicon-arrow-up" aria-hidden="true" />
+                </button>
+              )}
+            </div>
           </div>
         </form>
       </div>
     )
+  }
+
+  /**
+   * One generic permission surface for every provider: the agent's own
+   * request context and options as buttons plus an explicit decline.
+   * Nothing is ever approved without the user's click, and every answer
+   * carries the request's own RocKIT token plus the id of the session that
+   * owns this card, so a click on a stale card cannot answer a newer
+   * request or a different chat's session.
+   */
+  protected renderPermissionCard(
+    permission: NativeAgentSession['pendingPermission'],
+    sessionId: string | undefined,
+  ): React.ReactNode {
+    if (!permission || sessionId === undefined) {
+      return undefined
+    }
+    return (
+      <div className="native-agent-permission-card">
+        <div className="native-agent-permission-title">{permission.title}</div>
+        {permission.description ? (
+          <div className="native-agent-permission-description">{permission.description}</div>
+        ) : undefined}
+        <div className="native-agent-permission-options">
+          {permission.options.map((option) => (
+            <button
+              key={option.optionId}
+              type="button"
+              className={`native-agent-permission-option kind-${option.kind}`}
+              onClick={() =>
+                this.props.onRespondToPermission(sessionId, permission.requestId, option.optionId)
+              }
+            >
+              {option.name}
+            </button>
+          ))}
+          <button
+            type="button"
+            className="native-agent-permission-option native-agent-permission-decline"
+            onClick={() => this.props.onRespondToPermission(sessionId, permission.requestId)}
+          >
+            {nls.localize('rockit/agentChat/permissionDecline', 'Decline')}
+          </button>
+        </div>
+      </div>
+    )
+  }
+
+  /**
+   * Offers the standard ACP in-chat sign-in after a credentials error. The
+   * agent runs its own browser-driven flow (for the bundled Codex adapter:
+   * the ChatGPT sign-in page); no credential is typed into or stored by
+   * RocKIT.
+   */
+  protected renderSignInCard(session: NativeAgentSession | undefined): React.ReactNode {
+    if (
+      !session ||
+      session.status === 'running' ||
+      !(
+        (session.status === 'error' && looksLikeNativeAuthFailure(session.lastError)) ||
+        looksLikeNativeAuthFailure(this.props.authError)
+      ) ||
+      session.pendingPermission
+    ) {
+      return undefined
+    }
+    return (
+      <div className="native-agent-permission-card native-agent-signin-card">
+        <div className="native-agent-permission-title">
+          {nls.localize(
+            'rockit/agentChat/signInTitle',
+            'Sign in to {0}',
+            NATIVE_AGENT_PROVIDER_LABELS[this.props.provider],
+          )}
+        </div>
+        <div className="native-agent-permission-options">
+          <button
+            type="button"
+            className="native-agent-permission-option native-agent-signin-button"
+            disabled={this.state.signingIn}
+            onClick={() => void this.handleSignIn(session.id)}
+          >
+            {this.state.signingIn
+              ? nls.localize('rockit/agentChat/signingIn', 'Signing in…')
+              : nls.localize('rockit/agentChat/signIn', 'Sign in')}
+          </button>
+        </div>
+      </div>
+    )
+  }
+
+  protected readonly handleSignIn = (sessionId: string): void => {
+    if (this.state.signingIn) {
+      return
+    }
+    this.setState({ signingIn: true })
+    // The session that owns the sign-in card, captured at click time: a
+    // stale click after a chat switch signs in (or is rejected for) that
+    // session, never whichever session is currently open.
+    void this.props
+      .onSignIn(sessionId)
+      .catch(() => undefined)
+      .finally(() => this.setState({ signingIn: false }))
   }
 
   protected localizeSessionStatus(status: string): string {
@@ -362,44 +753,24 @@ class NativeAgentChatView extends React.Component<
   }
 
   protected buildTimeline(messages: NativeAgentMessage[]): NativeAgentTimelineItem[] {
-    const items: NativeAgentTimelineItem[] = []
-    let activeAssistantTurn: Extract<NativeAgentTimelineItem, { type: 'assistant-turn' }> | undefined
-
-    for (const message of messages) {
-      if (message.role === 'system') {
-        continue
-      }
-      if (message.role === 'assistant') {
-        if (!activeAssistantTurn) {
-          activeAssistantTurn = {
-            type: 'assistant-turn',
-            id: message.id,
-            assistants: [],
-            activities: [],
-          }
-          items.push(activeAssistantTurn)
-        }
-        activeAssistantTurn.assistants.push(message)
-        continue
-      }
-
-      if ((message.role === 'activity' || message.role === 'error') && activeAssistantTurn) {
-        activeAssistantTurn.activities.push(message)
-        continue
-      }
-
-      activeAssistantTurn = undefined
-      items.push({ type: 'message', message })
-    }
-
-    return items
+    // See native-chat-view-model.ts: system messages stay hidden technical
+    // chatter unless marked as user-facing notices (the read-only reason,
+    // the new-provider-session note).
+    return buildNativeAgentTimeline(messages)
   }
 
-  protected renderTimelineItem(item: NativeAgentTimelineItem): React.ReactNode {
-    if (item.type === 'message') {
-      return this.renderMessage(item.message)
+  protected renderTimelineItem(
+    item: NativeAgentTimelineItem,
+    streamingAssistantId?: string,
+    working?: NativeAgentWorkingState,
+  ): React.ReactNode {
+    if (item.type === 'notice') {
+      return this.renderNotice(item.message)
     }
-    const streaming = item.assistants.some((message) => message.streaming)
+    if (item.type === 'message') {
+      return this.renderMessage(item.message, streamingAssistantId)
+    }
+    const streaming = item.assistants.some((message) => message.id === streamingAssistantId)
     return (
       <div
         key={item.id}
@@ -408,23 +779,29 @@ class NativeAgentChatView extends React.Component<
         <div className="native-agent-message-role">
           {this.localizeMessageRole('assistant')}
         </div>
-        {item.assistants.length
-          ? item.assistants.map((message) => (
-              <div key={message.id} className="native-agent-assistant-part">
-                {this.renderMessageBody(message)}
-              </div>
-            ))
-          : this.renderWorkingState()}
+        {item.assistants
+          .filter((message) => message.text || message.details?.length)
+          .map((message) => (
+            <div key={message.id} className="native-agent-assistant-part">
+              {this.renderMessageBody(message)}
+            </div>
+          ))}
+        {streaming || working?.show ? (
+          <div className="native-agent-assistant-working" role="status">
+            {this.renderWorkingState(streaming ? undefined : this.workingLabel(working!))}
+          </div>
+        ) : undefined}
         {this.renderActivityTrail(item.activities)}
       </div>
     )
   }
 
-  protected renderMessage(message: NativeAgentMessage): React.ReactNode {
+  protected renderMessage(message: NativeAgentMessage, streamingAssistantId?: string): React.ReactNode {
+    const streaming = message.role === 'assistant' && message.id === streamingAssistantId
     return (
       <div
         key={message.id}
-        className={`native-agent-message role-${message.role}${message.streaming ? ' is-streaming' : ''}`}
+        className={`native-agent-message role-${message.role}${streaming ? ' is-streaming' : ''}`}
       >
         <div className="native-agent-message-role">
           {this.localizeMessageRole(message.role)}
@@ -434,24 +811,47 @@ class NativeAgentChatView extends React.Component<
     )
   }
 
+  /**
+   * One user-facing notice in the timeline: the actionable reason a chat
+   * is read-only, or the note that a new provider session continues an
+   * earlier transcript. Plain text only — the technical system chatter
+   * around these notices stays out of the timeline entirely.
+   */
+  protected renderNotice(message: NativeAgentMessage): React.ReactNode {
+    const paragraphs = message.text
+      .replace(/\r\n/g, '\n')
+      .split(/\n+/)
+      .map((paragraph) => paragraph.trim())
+      .filter(Boolean)
+    return (
+      <div
+        key={message.id}
+        className={`native-agent-notice notice-${message.notice ?? 'generic'}`}
+      >
+        {paragraphs.map((paragraph, index) => (
+          <p key={index}>{paragraph}</p>
+        ))}
+      </div>
+    )
+  }
+
   protected renderMessageBody(message: NativeAgentMessage): React.ReactNode {
-    if (!message.text && message.streaming) {
-      return this.renderWorkingState()
+    if (!message.text && !message.details?.length) {
+      return undefined
     }
 
     return (
       <div className="native-agent-message-content">
         {this.renderMarkdown(message)}
         {this.renderDetails(message)}
-        {message.streaming ? <div className="native-agent-progress" /> : undefined}
       </div>
     )
   }
 
-  protected renderWorkingState(): React.ReactNode {
+  protected renderWorkingState(label?: string): React.ReactNode {
     return (
       <div className="native-agent-working">
-        <span>{nls.localize('rockit/agentChat/working', 'Working')}</span>
+        <span>{label ?? nls.localize('rockit/agentChat/working', 'Working')}</span>
         <span className="native-agent-dots" aria-hidden="true">
           <span />
           <span />
@@ -460,6 +860,16 @@ class NativeAgentChatView extends React.Component<
         <div className="native-agent-progress" />
       </div>
     )
+  }
+
+  protected workingLabel(working: NativeAgentWorkingState): string | undefined {
+    if (!working.action) {
+      return undefined
+    }
+    const name = this.formatToolName(working.action.name)
+    return working.action.status === 'running'
+      ? nls.localize('rockit/agentChat/currentAction', 'Current action: {0}', name)
+      : undefined
   }
 
   protected renderActivityTrail(
@@ -475,7 +885,6 @@ class NativeAgentChatView extends React.Component<
     const errors = displayActivities.filter(
       (activity) => activity.message.role === 'error' || activity.status === 'fail',
     ).length
-    const latest = displayActivities[displayActivities.length - 1]
     return (
       <details
         className="native-agent-activity-trail"
@@ -485,9 +894,6 @@ class NativeAgentChatView extends React.Component<
         <summary>
           <span className="native-agent-activity-summary-main">
             <span>{nls.localize('rockit/agentChat/activity', 'Agent activity')}</span>
-            <span className="native-agent-activity-latest">
-              {latest.label}
-            </span>
           </span>
           <span className="native-agent-activity-count">
             {displayActivities.length}
@@ -526,6 +932,11 @@ class NativeAgentChatView extends React.Component<
     let latestToolRow: NativeAgentActivityDisplay | undefined
 
     for (const activity of activities) {
+      if (activity.text.endsWith(' output') && activity.details?.some((detail) =>
+        detail.title.toLowerCase() === 'stderr' && isAcpProtocolFrame(detail.text.trim()),
+      )) {
+        continue
+      }
       const raw = activity.text.trim()
       const toolMatch = raw.match(/^Tool:\s*(.+)$/)
       if (toolMatch) {
@@ -748,6 +1159,7 @@ class NativeAgentChatView extends React.Component<
   protected formatToolName(rawName: string): string {
     const normalized = rawName
       .trim()
+      .replace(/^mcp\.[^.]+\./i, '')
       .replace(/^mcp__/, '')
       .replace(/^mcp_/, '')
       .replace(/^rocrate__/, '')
@@ -1145,66 +1557,12 @@ class NativeAgentChatView extends React.Component<
       void this.searchPromptHistory()
       return
     }
-    if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') {
+    if (event.key === 'Enter' && !event.shiftKey && !event.altKey &&
+        !event.nativeEvent.isComposing && event.keyCode !== 229) {
       event.preventDefault()
-      void this.submitDraft()
+      if (!event.repeat) void this.submitDraft()
       return
     }
-    if (event.key === 'ArrowUp' && this.shouldNavigatePromptHistory(event.currentTarget, 'previous')) {
-      event.preventDefault()
-      this.navigatePromptHistory('previous')
-      return
-    }
-    if (event.key === 'ArrowDown' && this.shouldNavigatePromptHistory(event.currentTarget, 'next')) {
-      event.preventDefault()
-      this.navigatePromptHistory('next')
-    }
-  }
-
-  protected shouldNavigatePromptHistory(
-    textarea: HTMLTextAreaElement,
-    direction: 'previous' | 'next',
-  ): boolean {
-    if (!this.props.promptHistory.length) {
-      return false
-    }
-    if (!this.state.draft.trim()) {
-      return true
-    }
-    const cursor = textarea.selectionStart
-    if (textarea.selectionStart !== textarea.selectionEnd) {
-      return false
-    }
-    if (direction === 'previous') {
-      return !textarea.value.slice(0, cursor).includes('\n')
-    }
-    return !textarea.value.slice(cursor).includes('\n')
-  }
-
-  protected navigatePromptHistory(direction: 'previous' | 'next'): void {
-    const history = this.props.promptHistory
-    if (!history.length) {
-      return
-    }
-    if (this.promptHistoryIndex === undefined) {
-      this.draftBeforeHistory = this.state.draft
-      if (direction === 'next') {
-        return
-      }
-      this.promptHistoryIndex = 0
-      this.setState({ draft: history[0] })
-      return
-    }
-    const nextIndex = direction === 'previous'
-      ? Math.min(this.promptHistoryIndex + 1, history.length - 1)
-      : this.promptHistoryIndex - 1
-    if (nextIndex < 0) {
-      this.promptHistoryIndex = undefined
-      this.setState({ draft: this.draftBeforeHistory })
-      return
-    }
-    this.promptHistoryIndex = nextIndex
-    this.setState({ draft: history[nextIndex] })
   }
 
   protected readonly handleSubmit = (event: React.FormEvent): void => {
@@ -1224,11 +1582,35 @@ class NativeAgentChatView extends React.Component<
     this.props.onShowHistory()
   }
 
+  protected readonly handleModelChange = async (modelId: string): Promise<void> => {
+    const sessionId = this.props.session?.id
+    if (!sessionId) return
+    this.setState({ changingModel: true })
+    try {
+      await this.props.onSetModel(sessionId, modelId)
+    } catch (error) {
+      this.props.onError(error)
+    } finally {
+      this.setState({ changingModel: false })
+    }
+  }
+
+  protected readonly handleEffortChange = async (effortId: string): Promise<void> => {
+    const sessionId = this.props.session?.id
+    if (!sessionId) return
+    this.setState({ changingEffort: true })
+    try {
+      await this.props.onSetEffort(sessionId, effortId)
+    } catch (error) {
+      this.props.onError(error)
+    } finally {
+      this.setState({ changingEffort: false })
+    }
+  }
+
   protected async searchPromptHistory(): Promise<void> {
     const selected = await this.props.onSearchPromptHistory()
     if (selected !== undefined) {
-      this.promptHistoryIndex = undefined
-      this.draftBeforeHistory = ''
       this.setState({ draft: selected })
     }
   }
@@ -1249,6 +1631,9 @@ class NativeAgentChatView extends React.Component<
         </svg>
       )
     }
+    if (provider !== 'codex') {
+      return <span className="native-agent-provider-icon-glyph" />
+    }
     return (
       <svg viewBox="0 0 16 16" className="native-agent-provider-icon-svg">
         <path
@@ -1261,7 +1646,14 @@ class NativeAgentChatView extends React.Component<
 
   protected async submitDraft(): Promise<void> {
     const text = this.state.draft.trim()
-    if (!text || !this.props.session || this.state.sending || this.props.session.status === 'running') {
+    if (
+      !text ||
+      !this.props.session ||
+      this.state.sending ||
+      this.props.session.status === 'running' ||
+      this.props.session.readOnly ||
+      this.state.signingIn
+    ) {
       return
     }
     this.setState({ draft: '', sending: true })
@@ -1313,17 +1705,32 @@ export class NativeAgentChatWidget extends ReactWidget {
   protected readonly connectionSource: WebSocketConnectionSource
 
   protected session: NativeAgentSession | undefined
+  protected inlineAuthError: { sessionId: string; message: string } | undefined
+  protected startupMessage: string | undefined
+  protected startupError = false
+  protected readonly modelOptionsLoadedFor = new Set<string>()
   protected provider: NativeAgentProvider = 'codex'
   protected cwd = ''
+  protected mcpServer: NativeAgentMcpServer | undefined
   protected initialized = false
   protected readonly openingEntities = new Set<string>()
   protected readonly editorFocusOrder: string[] = []
   protected readonly promptedDataverseUploadKeys = new Set<string>()
   protected dataverseReplacementPrompt: Promise<void> | undefined
   protected backendCloseRequested = false
-  protected promptHistory: string[] = []
+  protected optimisticMessages: OptimisticUserMessage[] = []
   protected sessionRefreshTimer: number | undefined
   protected sessionRefreshUntil = 0
+  /**
+   * Identity of the widget's current send attempt. A real Stop
+   * acknowledgment for that attempt may release the composer before the
+   * backend send settles (a stop during a slow setup keeps the send pending
+   * until the setup answers); the identity keeps a stale stop
+   * acknowledgment from releasing a newer attempt's composer.
+   */
+  protected sendAttemptId = 0
+  /** Stop release for the in-flight send attempt, when there is one. */
+  protected sendAttemptStop: { attempt: number; resolve: () => void } | undefined
   protected readonly deleteChatSessionButton: QuickInputButton = {
     iconClass: 'codicon-trashcan',
     tooltip: nls.localize('rockit/agentChat/deleteChat', 'Delete chat'),
@@ -1344,6 +1751,10 @@ export class NativeAgentChatWidget extends ReactWidget {
       this.nativeAgentService.onDidChangeSession((event) => {
         if (event.sessionId === this.session?.id) {
           this.session = event.session
+          this.optimisticMessages = unmatchedOptimisticUserMessages(
+            event.session,
+            this.optimisticMessages,
+          )
           this.updateTitle()
           this.update()
           if (event.session.status === 'running') {
@@ -1385,11 +1796,45 @@ export class NativeAgentChatWidget extends ReactWidget {
       `${NativeAgentChatWidget.ID}:${Math.random().toString(36).slice(2)}`
     this.provider = options.provider
     this.cwd = options.cwd
-    this.session = await this.nativeAgentService.startSession(options)
-    await this.refreshPromptHistory()
+    this.mcpServer = options.mcpServer
+    this.startupMessage = nls.localize(
+      'rockit/agentChat/preparingMcp',
+      'Preparing the agent and RO-Crate MCP connection…',
+    )
+    this.startupError = false
+    this.updateTitle()
+    this.update()
+    if (options.deferSession) {
+      return
+    }
+    // A widget without an MCP server is an offline history widget: every
+    // session it starts is history-only (read-only, no adapter), so it can
+    // never produce a send-capable chat missing the RO-Crate proxy — the
+    // normal launcher open is what prepares MCP for send-capable chats.
+    const session = await this.nativeAgentService.startSession({
+      ...options,
+      historyOnly: options.mcpServer === undefined,
+    })
+    if (this.isDisposed) {
+      // The widget went away while the start was pending: dispose already
+      // closed whatever session this widget held, and the late-returned
+      // session (with its backend record and writer slot) must not survive
+      // behind a gone widget.
+      await this.closeLiveSession(session.id)
+      return
+    }
+    this.session = session
+    this.startupMessage = undefined
+    void this.loadModelOptions(session.id)
     this.updateTitle()
     this.update()
     void this.maybePromptForDataverseCrateReplacement()
+  }
+
+  showStartupError(message: string): void {
+    this.startupMessage = message
+    this.startupError = true
+    this.update()
   }
 
   override dispose(): void {
@@ -1423,10 +1868,10 @@ export class NativeAgentChatWidget extends ReactWidget {
     const label = nls.localize(
       'rockit/agentChat/providerChat',
       '{0} Chat',
-      this.provider === 'codex' ? 'Codex' : 'Claude',
+      NATIVE_AGENT_PROVIDER_LABELS[this.provider],
     )
     this.title.label = label
-    this.title.caption = `${label} - ${this.cwd}`
+    this.title.caption = label
     this.title.iconClass = `native-agent-tab-icon provider-${this.provider}`
   }
 
@@ -1436,6 +1881,11 @@ export class NativeAgentChatWidget extends ReactWidget {
         provider={this.provider}
         cwd={this.cwd}
         session={this.session}
+        authError={this.inlineAuthError && this.inlineAuthError.sessionId === this.session?.id
+          ? this.inlineAuthError.message : undefined}
+        startupMessage={this.startupMessage}
+        startupError={this.startupError}
+        optimisticMessages={this.optimisticMessages}
         entityIds={this.getEntityIds()}
         activityExpanded={this.appStateService.nativeAgentActivityExpanded}
         onActivityExpandedChange={this.handleActivityExpandedChange}
@@ -1445,9 +1895,14 @@ export class NativeAgentChatWidget extends ReactWidget {
         onShowHistory={this.handleShowHistory}
         onSearchPromptHistory={this.handleSearchPromptHistory}
         onCancel={this.handleCancel}
+        onRespondToPermission={this.handleRespondToPermission}
+        onSignIn={this.handleSignIn}
+        onSetModel={this.handleSetModel}
+        onSetEffort={this.handleSetEffort}
+        modelOptionsLoading={!!this.session && !this.session.readOnly && !this.session.model &&
+          !this.modelOptionsLoadedFor.has(this.session.id)}
         onSend={this.handleSend}
         onError={this.handleError}
-        promptHistory={this.promptHistory}
       />
     )
   }
@@ -1474,15 +1929,6 @@ export class NativeAgentChatWidget extends ReactWidget {
 
   protected readonly handleSearchPromptHistory = async (): Promise<string | undefined> => {
     return this.showPromptHistorySearch()
-  }
-
-  protected async refreshPromptHistory(): Promise<void> {
-    const entries = await this.nativeAgentService.listPromptHistory({
-      cwd: this.cwd,
-      provider: this.provider,
-      limit: 200,
-    })
-    this.promptHistory = entries.map((entry) => entry.text)
   }
 
   protected async showPromptHistorySearch(): Promise<string | undefined> {
@@ -1591,7 +2037,7 @@ export class NativeAgentChatWidget extends ReactWidget {
     await this.nativeAgentService.deleteChatSession(session.id)
     remainingSessions.delete(session.id)
     removeItem()
-    if (this.session?.id === session.id) {
+    if (this.openStoredChatId() === session.id) {
       await this.startFreshChatSession()
     }
   }
@@ -1621,26 +2067,111 @@ export class NativeAgentChatWidget extends ReactWidget {
     await this.startFreshChatSession()
   }
 
+  /** The stored chat id of the open session (its own id for a new chat). */
+  protected openStoredChatId(): string | undefined {
+    return this.session ? this.session.storedChatId ?? this.session.id : undefined
+  }
+
+  /**
+   * True when a backend completion — a send's returned session, a refresh
+   * snapshot, a sign-in result — may still write through to this widget:
+   * it must be alive and showing the completion's session. A completion
+   * that settles after the widget was disposed (a history reopen still
+   * pending, a refresh in flight) is dropped instead of updating a gone
+   * widget or firing its side effects.
+   */
+  protected completionIsCurrent(sessionId: string | undefined): boolean {
+    return widgetAcceptsSessionCompletion(this.session, sessionId, this.isDisposed)
+  }
+
+  /**
+   * Closes a live backend session this widget is done with, so a chat
+   * switch never leaves a second live record (and its agent process)
+   * running behind the widget — each open owns exactly one live session.
+   */
+  protected async closeLiveSession(sessionId: string): Promise<void> {
+    try {
+      await this.nativeAgentService.closeSession(sessionId)
+    } catch (error) {
+      console.warn('Failed to close the previous native agent session:', error)
+    }
+  }
+
   protected async startFreshChatSession(): Promise<void> {
-    this.session = await this.nativeAgentService.startSession({
-      provider: this.provider,
-      cwd: this.cwd,
-    })
-    await this.refreshPromptHistory()
+    try {
+      const next = await this.nativeAgentService.startSession({
+        provider: this.provider,
+        cwd: this.cwd,
+        mcpServer: this.mcpServer,
+        historyOnly: this.mcpServer === undefined,
+      })
+      if (this.isDisposed) {
+        // The widget went away while the fresh start was pending: the
+        // late-returned session (with its backend record and writer slot)
+        // must not survive behind a gone widget — dispose already closed
+        // the chat this widget held.
+        await this.closeLiveSession(next.id)
+        return
+      }
+      this.session = next
+      void this.loadModelOptions(next.id)
+    } catch (error) {
+      // A fresh chat needs the provider's entry point installed (the
+      // backend's installed-only gate): when it is not — for example after
+      // the stored history of a disappeared provider was cleared — the
+      // widget settles on no session instead of silently failing, and the
+      // error says what is missing.
+      this.session = undefined
+      this.messageService.error(
+        localizeNativeAgentServiceMessage(
+          error instanceof Error ? error.message : String(error),
+        ),
+      )
+    }
     this.updateTitle()
     this.update()
   }
 
   protected async reopenChatSession(sessionId: string): Promise<void> {
-    if (this.session?.id === sessionId) {
+    if (this.openStoredChatId() === sessionId) {
       return
     }
-    this.session = await this.nativeAgentService.startSession({
-      provider: this.provider,
-      cwd: this.cwd,
-      resumeSessionId: sessionId,
-    })
-    await this.refreshPromptHistory()
+    let next: NativeAgentSession | undefined
+    try {
+      next = await this.nativeAgentService.startSession({
+        provider: this.provider,
+        cwd: this.cwd,
+        resumeSessionId: sessionId,
+        mcpServer: this.mcpServer,
+        historyOnly: this.mcpServer === undefined,
+      })
+    } catch (error) {
+      // A stored chat that can no longer be opened (for example its file
+      // went missing) keeps the currently open chat instead of leaving the
+      // history picker stuck; the error stays actionable.
+      this.messageService.error(
+        localizeNativeAgentServiceMessage(
+          error instanceof Error ? error.message : String(error),
+        ),
+      )
+      return
+    }
+    if (this.isDisposed) {
+      // The widget went away while the reopen was pending: dispose already
+      // closed the chat this widget was moving away from, and the reopened
+      // session must not survive — its backend record and reserved writer
+      // slot included — behind a gone widget.
+      await this.closeLiveSession(next.id)
+      return
+    }
+    // Switch only on success, then close the live session this widget is
+    // moving away from — every open owns exactly one live backend record.
+    const previous = this.session
+    this.session = next
+    void this.loadModelOptions(next.id)
+    if (previous) {
+      await this.closeLiveSession(previous.id)
+    }
     this.updateTitle()
     this.update()
   }
@@ -1681,7 +2212,7 @@ export class NativeAgentChatWidget extends ReactWidget {
     }
     lines.push('')
 
-    for (const message of session.messages) {
+    for (const message of visibleNativeAgentMessages(session, this.optimisticMessages)) {
       if (message.role === 'system') {
         continue
       }
@@ -1758,24 +2289,36 @@ export class NativeAgentChatWidget extends ReactWidget {
     }
     try {
       const session = await this.nativeAgentService.getSession(sessionId)
-      if (session) {
+      // A refresh that settles after the widget switched chats (or closed)
+      // is ignored: it describes the old session — or arrives for a widget
+      // that is gone — and the currently open chat keeps its own state. A
+      // disposed widget is never updated and never runs the refresh's side
+      // effects (the Dataverse replacement prompt).
+      if (session && this.completionIsCurrent(sessionId)) {
         this.session = session
         this.updateTitle()
         this.update()
         void this.maybePromptForDataverseCrateReplacement()
       }
-      if (this.session?.status === 'running' && Date.now() < this.sessionRefreshUntil) {
+      if (
+        this.completionIsCurrent(sessionId) &&
+        this.session?.status === 'running' &&
+        Date.now() < this.sessionRefreshUntil
+      ) {
         this.scheduleSessionRefresh(1000)
       }
     } catch (error) {
-      if (Date.now() < this.sessionRefreshUntil) {
+      if (this.completionIsCurrent(sessionId) && Date.now() < this.sessionRefreshUntil) {
         this.scheduleSessionRefresh(1000)
       }
     }
   }
 
   protected maybePromptForDataverseCrateReplacement(): void {
-    if (this.dataverseReplacementPrompt) {
+    // A disposed widget never starts the prompt chain — not from a stale
+    // refresh, not from a send settling after close: the ConfirmDialog
+    // (and the file write it can trigger) belongs to a live chat only.
+    if (this.isDisposed || this.dataverseReplacementPrompt) {
       return
     }
     const candidate = this.findDataverseUploadReplacementCandidate()
@@ -1822,7 +2365,12 @@ export class NativeAgentChatWidget extends ReactWidget {
         'Keep Local Version',
       ),
     }).open()
-    if (!accepted) {
+    if (!dataverseReplacementMayApply(accepted, this.isDisposed)) {
+      // A cancellation stays a cancellation, and an acceptance that
+      // resolved after the widget was disposed is dropped: the dialog is
+      // application-level and outlives the chat that opened it, but the
+      // metadata write and the app state change belong to a live chat
+      // only.
       return
     }
     await this.replaceLocalRoCrateWithDataverseCrate(candidate)
@@ -2113,8 +2661,111 @@ export class NativeAgentChatWidget extends ReactWidget {
   }
 
   protected readonly handleCancel = (): void => {
-    if (this.session) {
-      void this.nativeAgentService.cancel(this.session.id)
+    const sessionId = this.session?.id
+    if (sessionId) {
+      void this.releaseComposerOnRealStop(sessionId)
+    }
+  }
+
+  /**
+   * A real Stop releases the in-flight send attempt's composer wait, but
+   * only when it is safe: the stop must be acknowledged (the peer answered
+   * or no turn was on the wire, so the returned session is no longer
+   * running) and it must still apply to the same send attempt it was
+   * clicked for. A stop the peer never acknowledged keeps the send's
+   * normal wait, exactly like before.
+   */
+  protected async releaseComposerOnRealStop(sessionId: string): Promise<void> {
+    const attemptAtStop = this.sendAttemptStop?.attempt
+    if (attemptAtStop === undefined) {
+      // No send of ours is waiting: the stop only cancels the backend turn.
+      await this.nativeAgentService.cancel(sessionId).catch(() => undefined)
+      return
+    }
+    let stopped: NativeAgentSession | undefined
+    try {
+      stopped = await this.nativeAgentService.cancel(sessionId)
+    } catch {
+      // The stop itself failed; the send keeps its normal wait.
+      return
+    }
+    if (
+      stopped &&
+      stopped.status !== 'running' &&
+      this.sendAttemptStop?.attempt === attemptAtStop
+    ) {
+      this.sendAttemptStop.resolve()
+    }
+  }
+
+  protected readonly handleRespondToPermission = (
+    sessionId: string,
+    requestId: string,
+    optionId?: string,
+  ): void => {
+    // The session that owns the clicked card, captured when the card was
+    // rendered — never whichever session is currently open in this widget.
+    // A click on a card whose session was closed or switched away from is
+    // rejected by the backend and dropped here instead of answering some
+    // other session's pending request.
+    void this.nativeAgentService
+      .respondToPermission(sessionId, requestId, optionId)
+      .catch((error) =>
+        console.warn('NativeAgentChatWidget: dropped a stale permission answer', error),
+      )
+  }
+
+  /** Runs the standard sign-in for the session that owns the sign-in card. */
+  protected readonly handleSignIn = async (sessionId: string): Promise<void> => {
+    const session = await this.nativeAgentService.authenticate(sessionId)
+    // The sign-in ran for the session that owned the card (captured at
+    // click); only its completion must not flip the widget back to a chat
+    // the user already switched away from — or update a widget that is
+    // gone.
+    if (session && this.completionIsCurrent(sessionId)) {
+      this.session = session
+      this.inlineAuthError = undefined
+      if (session.status === 'ready' && !session.model) {
+        void this.loadModelOptions(sessionId)
+      }
+    }
+    if (!this.isDisposed) {
+      this.update()
+    }
+  }
+
+  protected async loadModelOptions(sessionId: string): Promise<void> {
+    this.modelOptionsLoadedFor.delete(sessionId)
+    if (this.completionIsCurrent(sessionId)) this.update()
+    try {
+      const session = await this.nativeAgentService.loadModelOptions(sessionId)
+      if (this.completionIsCurrent(sessionId)) {
+        this.session = session
+      }
+    } catch (error) {
+      console.warn('Model options unavailable:', error)
+      if (this.completionIsCurrent(sessionId)) {
+        this.handleError(error)
+      }
+    } finally {
+      this.modelOptionsLoadedFor.add(sessionId)
+      if (this.completionIsCurrent(sessionId)) this.update()
+    }
+  }
+
+  protected readonly handleSetModel = async (sessionId: string, modelId: string): Promise<void> => {
+    const session = await this.nativeAgentService.setModel(sessionId, modelId)
+    if (this.completionIsCurrent(sessionId)) {
+      this.session = session
+      this.update()
+    }
+  }
+
+  protected readonly handleSetEffort = async (sessionId: string, effortId: string): Promise<void> => {
+    const session = await this.nativeAgentService.setEffort(sessionId, effortId)
+    if (this.completionIsCurrent(sessionId)) {
+      this.session = session
+      this.update()
     }
   }
 
@@ -2122,26 +2773,89 @@ export class NativeAgentChatWidget extends ReactWidget {
     if (!this.session) {
       return
     }
+    const sessionId = this.session.id
+    const attempt = ++this.sendAttemptId
+    this.optimisticMessages.push({
+      sessionId,
+      message: {
+        id: `optimistic-${sessionId}-${attempt}`,
+        role: 'user',
+        text,
+        createdAt: new Date().toISOString(),
+      },
+      insertAt: this.session.messages.length,
+      knownMessageIds: this.session.messages.map((message) => message.id),
+    })
+    this.update()
+    // The composer's send wait races a real Stop for this attempt: the user
+    // stopping a send that is still settling (for example a stop during a
+    // slow setup, whose backend send stays pending until the setup answers)
+    // must not keep the composer locked until that answer arrives.
+    const stoppedByUser = new Promise<void>((resolve) => {
+      this.sendAttemptStop = { attempt, resolve }
+    })
     this.keepRefreshingRunningSession()
-    this.session = await this.nativeAgentService.sendMessage({
-      sessionId: this.session.id,
+    const request = this.nativeAgentService.sendMessage({
+      sessionId,
       text,
       context: {
         selectedEntityId: this.appStateService.selectedEntityId,
         validationErrors: this.appStateService.validationErrors,
       },
     })
-    await this.refreshPromptHistory()
+    let settledForAnotherChat = false
+    try {
+      const session = await Promise.race([request, stoppedByUser])
+      if (session && this.completionIsCurrent(sessionId)) {
+        // A completion for a session this widget switched away from (or
+        // that was closed) mid-send is ignored: its outcome already
+        // reached that chat through the session event stream, and the
+        // currently open chat must not be replaced by the stale snapshot.
+        this.session = session
+        if (session.status === 'ready' && !session.lastError) {
+          this.inlineAuthError = undefined
+        }
+        this.optimisticMessages = unmatchedOptimisticUserMessages(
+          session,
+          this.optimisticMessages,
+        )
+      }
+    } catch (error) {
+      if (this.completionIsCurrent(sessionId)) {
+        throw error
+      }
+      // The send failed for a chat this widget no longer shows: reported
+      // there through the session events, never surfaced as an error of
+      // the chat the user switched to.
+      settledForAnotherChat = true
+    } finally {
+      if (this.sendAttemptStop?.attempt === attempt) {
+        this.sendAttemptStop = undefined
+      }
+      // The send may have lost the race to the stop; its late settlement
+      // (including a rejection) must never surface as an unhandled error —
+      // the session event stream already reports it in the chat.
+      request.then(() => undefined, () => undefined)
+    }
+    if (settledForAnotherChat || this.isDisposed) {
+      // A send that settled for another chat — or for a widget that is
+      // gone — has nothing left to refresh or prompt here.
+      return
+    }
     this.update()
     this.scheduleSessionRefresh(750)
     void this.maybePromptForDataverseCrateReplacement()
   }
 
   protected readonly handleError = (error: unknown): void => {
-    this.messageService.error(
-      localizeNativeAgentServiceMessage(
-        error instanceof Error ? error.message : String(error),
-      ),
+    const message = localizeNativeAgentServiceMessage(
+      error instanceof Error ? error.message : String(error),
     )
+    if (this.session && looksLikeNativeAuthFailure(message)) {
+      this.inlineAuthError = { sessionId: this.session.id, message }
+      this.update()
+      return
+    }
+    this.messageService.error(message)
   }
 }

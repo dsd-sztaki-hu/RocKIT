@@ -62,6 +62,12 @@ test.describe('Electron packages with external files', () => {
     }) => {
       const original = await readFile(testWorkspace.metadataPath, 'utf8')
       await rockit.shell.waitForReady()
+      // Keep the external IDs intact so packaging can localize them in the ZIP.
+      const conversionDialog = appPage.locator('#theia-dialog-shell').filter({
+        has: appPage.locator('.dialogTitle').getByText('Convert RO-Crate metadata', { exact: true }),
+      })
+      await conversionDialog.getByRole('button', { name: 'Keep existing metadata', exact: true }).click()
+      await expect(conversionDialog).toBeHidden()
       await rockit.editor.waitForVisible()
       const cdp = await appPage.context().newCDPSession(appPage)
       await cdp.send('Emulation.setTimezoneOverride', { timezoneId: 'Europe/Budapest' })

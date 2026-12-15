@@ -76,11 +76,13 @@
   "scripts": {
     "bundle": "yarn run stage:rocrate-mcp-standalone && yarn run rebuild && theia build --mode development",
     "fetch:darwin-native": "node ../scripts/fetch-darwin-native.js",
+    "verify:claude-native": "node ../scripts/verify-claude-native.js",
     "stage:plugins:production": "node ../scripts/stage-local-vscode-plugins.js --production --target=electron && node ../scripts/stage-electron-package-plugins.js",
     "stage:rocrate-mcp-standalone": "yarn workspace @arpproject/rocrate-mcp-server build:standalone",
-    "dist:mac:arm64": "yarn run stage:plugins:production && yarn run fetch:darwin-native arm64 && electron-builder --mac dmg zip --arm64 --publish never",
-    "dist:mac:x64": "yarn run stage:plugins:production && yarn run fetch:darwin-native x64 && electron-builder --mac dmg zip --x64 --publish never",
+    "dist:mac:arm64": "yarn run stage:plugins:production && yarn run fetch:darwin-native arm64 && yarn run verify:claude-native darwin arm64 && electron-builder --mac dmg zip --arm64 --publish never",
+    "dist:mac:x64": "yarn run stage:plugins:production && yarn run fetch:darwin-native x64 && yarn run verify:claude-native darwin x64 && electron-builder --mac dmg zip --x64 --publish never",
     "dist:mac": "yarn run dist:mac:x64 && yarn run dist:mac:arm64",
+    "dist:linux": "yarn run stage:plugins:production && yarn run verify:claude-native linux && electron-builder --linux",
     "rebuild": "node ../scripts/ensure-electron-runtime.js && theia rebuild:electron --cacheRoot ..",
     "prestart": "node ../scripts/ensure-electron-runtime.js",
     "start": "theia start",
@@ -132,6 +134,10 @@
       }
     ],
     "asarUnpack": [
+      "node_modules/@agentclientprotocol/codex-acp/**",
+      "node_modules/@agentclientprotocol/claude-agent-acp/**",
+      "node_modules/@anthropic-ai/claude-agent-sdk*/**",
+      "node_modules/@openai/codex*/**",
       "node_modules/@arpproject/rocrate-mcp-server/**",
       "node_modules/rockit-common/**",
       "node_modules/rocrate-context-core/**",

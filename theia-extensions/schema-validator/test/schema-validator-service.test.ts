@@ -323,8 +323,14 @@ describe('SchemaValidatorService', () => {
       'hash#and?question',
     ])('accepts existing folders and files named %s after metadata edits', async (folder) => {
       const file = `${folder}.txt`
-      fs.mkdirSync(path.join(workspacePath, folder))
-      fs.writeFileSync(path.join(workspacePath, folder, file), 'example')
+      const folderPath = path.join(workspacePath, folder)
+      const filePath = path.join(folderPath, file)
+      // Windows cannot create names containing '?'; simulate that payload in FileService.
+      const virtualFilesystem = process.platform === 'win32' && folder.includes('?')
+      if (!virtualFilesystem) {
+        fs.mkdirSync(folderPath)
+        fs.writeFileSync(filePath, 'example')
+      }
       const folderId = `${encodeURIComponent(folder)}/`
       const fileId = `${folderId}${encodeURIComponent(file)}`
       const crate = {
@@ -335,6 +341,15 @@ describe('SchemaValidatorService', () => {
         ],
       }
       const service = createFilesystemService()
+      let virtualFileExists = true
+      if (virtualFilesystem) {
+        service.fileService.exists.mockImplementation(async (uri: any) => {
+          const localPath = path.resolve(uri.path.fsPath())
+          if (localPath === folderPath) return true
+          if (localPath === filePath) return virtualFileExists
+          return fs.existsSync(localPath)
+        })
+      }
 
       expect(await service.validateEntities(crate, profile)).toBeUndefined()
       crate['@graph'][0].name = 'Updated title'
@@ -342,7 +357,8 @@ describe('SchemaValidatorService', () => {
       expect(await service.validateEntities(crate, profile)).toBeUndefined()
       expect(crate['@graph'][2]['@id']).toBe(fileId)
 
-      fs.unlinkSync(path.join(workspacePath, folder, file))
+      if (virtualFilesystem) virtualFileExists = false
+      else fs.unlinkSync(filePath)
       const errors = await service.validateEntities(crate, profile)
       expect(errors).toEqual([
         expect.objectContaining({

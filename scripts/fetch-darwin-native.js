@@ -121,6 +121,34 @@ async function ensureRuntimeFamily(family, target) {
   }
 }
 
+// Codex uses npm aliases for its platform packages, so its archive lives under
+// @openai/codex rather than under the alias name in optionalDependencies.
+async function ensureCodexDarwinRuntime(target) {
+  const codex = readJson(path.join(nodeModules, '@openai', 'codex', 'package.json'))
+  const name = `@openai/codex-darwin-${target}`
+  const alias = codex.optionalDependencies?.[name]
+  const match = /^npm:@openai\/codex@(.+)$/.exec(alias || '')
+  if (!match) throw new Error(`${name} is not declared by @openai/codex`)
+  const version = match[1]
+  const packageDir = path.join(nodeModules, name)
+  if (!fs.existsSync(path.join(packageDir, 'package.json'))) {
+    const archive = path.join(os.tmpdir(), `rockit-codex-${version}.tgz`)
+    await download(`${registry}/@openai/codex/-/codex-${version}.tgz`, archive)
+    fs.mkdirSync(packageDir, { recursive: true })
+    execFileSync('tar', ['-xzf', archive, '--strip-components', '1', '-C', packageDir], {
+      stdio: 'inherit',
+    })
+    fs.unlinkSync(archive)
+    log(`installed ${name}@${version}`)
+  }
+  const other = target === 'arm64' ? 'x64' : 'arm64'
+  const otherDir = path.join(nodeModules, `@openai/codex-darwin-${other}`)
+  if (fs.existsSync(otherDir)) {
+    fs.rmSync(otherDir, { recursive: true, force: true })
+    log(`removed non-target @openai/codex-darwin-${other}`)
+  }
+}
+
 // Theia's esbuild bundle carries a copy of ripgrep under lib/backend/native.
 // Make that executable universal as well as the host package's source binary.
 async function ensureRipgrepUniversal() {
@@ -177,9 +205,12 @@ async function main() {
     try {
       await ensureRuntimeFamily(family, target)
     } catch (err) {
+      if (family.name === '@anthropic-ai/claude-agent-sdk') throw err
       log(`warning: ${family.name}: ${err.message}`)
     }
   }
+
+  await ensureCodexDarwinRuntime(target)
 
   await ensureRipgrepUniversal()
 

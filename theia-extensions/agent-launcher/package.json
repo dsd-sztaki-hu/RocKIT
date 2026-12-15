@@ -4,7 +4,8 @@
   "version": "1.0.0",
   "description": "RocKIT coding agent launcher",
   "dependencies": {
-    "@anthropic-ai/claude-agent-sdk": "^0.2.111",
+    "@agentclientprotocol/claude-agent-acp": "0.114.0",
+    "@agentclientprotocol/codex-acp": "2.12.1",
     "@theia/core": "1.76.0",
     "@theia/filesystem": "1.76.0",
     "@theia/terminal": "1.76.0",
@@ -41,7 +42,7 @@
     "compile": "theiaext compile && node scripts/copy-css.js",
     "lint": "theiaext lint",
     "pretest": "yarn compile",
-    "test": "theiaext test && node test/test-mcp-config.js",
+    "test": "theiaext test && node test/test-mcp-config.js && node --test test/test-codex-acp-adapter.js test/test-codex-terminal-args.js test/test-hide-codex-console.js test/test-electron-asar-safeguards.js test/test-acp-agent-adapter.js test/test-acp-lifecycle.js test/test-native-agent-service.js test/test-acp-provider-registry.js",
     "watch": "node scripts/copy-css.js && tsc -b -w --preserveWatchOutput"
   },
   "devDependencies": {

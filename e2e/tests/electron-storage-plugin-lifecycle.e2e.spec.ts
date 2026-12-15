@@ -82,9 +82,21 @@ test.describe('storage plugin lifecycle', () => {
   }) => {
     await rockit.shell.waitForReady()
     try {
-      await expect
-        .poll(() => nativeFileMenuPaths(electronRuntime.application))
-        .toEqual(expect.arrayContaining(['Add Data Source > Local Folder…']))
+      if (process.platform === 'win32') {
+        // Windows uses Theia's custom menu, not Electron's application menu.
+        const fileMenu = await rockit.shell.theia.menuBar.openMenu('File')
+        try {
+          const localFolder = await fileMenu.menuItemByNamePath('Add Data Source', 'Local Folder…')
+          expect(localFolder).toBeDefined()
+          expect(await localFolder?.isEnabled()).toBe(true)
+        } finally {
+          await fileMenu.close()
+        }
+      } else {
+        await expect
+          .poll(() => nativeFileMenuPaths(electronRuntime.application))
+          .toEqual(expect.arrayContaining(['Add Data Source > Local Folder…']))
+      }
     } catch (error) {
       const relevantDiagnostics = [
         ...electronRuntime.diagnostics.mainProcessConsole,

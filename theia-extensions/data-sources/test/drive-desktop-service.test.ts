@@ -9,6 +9,7 @@ import { tmpdir } from 'os'
 import { join } from 'path'
 import { discoverMountedDriveFolders } from '../src/node/drive-desktop-service'
 
+const fs = require('fs') as typeof import('fs')
 const rmSync = (require('fs') as {
   rmSync(path: string, options: { recursive: boolean; force: boolean }): void
 }).rmSync
@@ -41,15 +42,30 @@ describe('mounted Google Drive folder discovery', () => {
   })
 
   test('finds a Linux GVfs Google Drive mount', () => {
-    const runtimeDirectory = mkdtempSync(join(tmpdir(), 'rockit-gvfs-'))
-    const mount = join(runtimeDirectory, 'gvfs', 'google-drive:host=example.com,user=account')
+    const runtimeDirectory = join(tmpdir(), 'rockit-gvfs-fixture')
+    const gvfs = join(runtimeDirectory, 'gvfs')
+    const mountName = 'google-drive:host=example.com,user=account'
+    const mount = join(gvfs, mountName)
+    const readdirSync = jest.spyOn(fs, 'readdirSync').mockImplementation((path) => {
+      if (path === gvfs) return [{ name: mountName, isDirectory: () => true }] as never
+      throw new Error('Directory does not exist')
+    })
+    const statSync = jest.spyOn(fs, 'statSync').mockImplementation((path) => {
+      if (path === mount) return { isDirectory: () => true } as never
+      throw new Error('Directory does not exist')
+    })
+    const realpathSync = jest.spyOn(fs, 'realpathSync').mockImplementation((path) => {
+      if (path === mount) return mount as never
+      throw new Error('Directory does not exist')
+    })
     try {
-      mkdirSync(mount, { recursive: true })
       expect(discoverMountedDriveFolders('linux', '/home/example', {
         XDG_RUNTIME_DIR: runtimeDirectory,
-      })).toContain(realpathSync(mount))
+      })).toContain(mount)
     } finally {
-      rmSync(runtimeDirectory, { recursive: true, force: true })
+      readdirSync.mockRestore()
+      statSync.mockRestore()
+      realpathSync.mockRestore()
     }
   })
 })

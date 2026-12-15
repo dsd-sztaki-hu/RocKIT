@@ -9,751 +9,89 @@ import * as os from 'os'
 import * as path from 'path'
 import { Emitter } from '@theia/core/lib/common/event'
 import { injectable } from '@theia/core/shared/inversify'
-import type {
-  Options as ClaudeQueryOptions,
-  Query as ClaudeQuery,
-  SDKMessage,
-  SDKUserMessage,
-  SettingSource,
-} from '@anthropic-ai/claude-agent-sdk'
 import {
   NativeAgentClient,
   NativeChatSessionIndex,
   NativeAgentMessage,
   NativeAgentProvider,
+  NativeAgentProviderStatus,
   NativeAgentServer,
   NativeAgentSession,
   NativeAgentSessionEvent,
+  NATIVE_AGENT_PROVIDER_LABELS,
   NativePromptHistoryEntry,
   SendNativeAgentMessageInput,
   StartNativeAgentSessionInput,
+  isNativeAgentProvider,
+  looksLikeNativeAuthFailure,
 } from '../common/native-agent-protocol'
-import { JsonRpcChildProcess, JsonRpcMessage } from './json-rpc-child-process'
-
-const ROCKIT_AGENT_CONTEXT_PROMPT =
-  [
-    'You are embedded in RocKIT as an RO-Crate data steward. Prefer RO-Crate MCP tools for metadata edits and keep responses concise.',
-    'You are launched from inside RocKIT.',
-    'The configured RO-Crate MCP server is called RO-Crate MCP and VibeARP. When the user says either call name, use the configured RO-Crate MCP tools (often shown as rocrate); do not search for another MCP server.',
-    'Before doing RO-Crate work, call the RO-Crate MCP tool `set_agent_session_context` with {"launchContext":"inside_rockit","editorAlreadyOpen":true}.',
-    'Because RocKIT is already open for this session, do not suggest opening AROMA after edits.',
-  ].join('\n')
-const RESTORED_CHAT_CONTEXT_MAX_CHARS = 24000
-
-type Adapter = {
-  send(text: string): Promise<void>
-  cancel(): Promise<void>
-  dispose(): void
-}
-
-type SessionRecord = {
-  session: NativeAgentSession
-  adapter?: Adapter
-  title?: string
-}
+import {
+  Adapter,
+  admitMessage,
+  appendMessage,
+  appendNoticeMessage,
+  createMessage,
+  id,
+  nowIso,
+  SessionRecord,
+} from './native-agent-chat-model'
+import { AcpAgentAdapter, AcpAgentLaunchConfig } from './acp-agent-adapter'
+import {
+  AcpLaunchProbeResult,
+  probeAcpLaunchMcpSupport,
+} from './acp-launch-probe'
+import {
+  DetectedAcpProviderLaunch,
+  detectAcpProviderLaunch,
+  detectAcpProviderStatuses,
+  getAcpAcceptanceBlocker,
+  getAcpProviderDescriptor,
+  liveDetectionContext,
+} from './acp-provider-registry'
 
 type StoredNativeChatSession = NativeChatSessionIndex & {
   messages: NativeAgentMessage[]
   lastError?: string
+  providerSessionId?: string
 }
 
-function nowIso(): string {
-  return new Date().toISOString()
-}
-
-function id(prefix: string): string {
-  return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
-}
-
-function findExecutable(candidates: string[]): string | undefined {
-  const pathValue = process.env.PATH ?? ''
-  const dirs = [
-    ...pathValue.split(path.delimiter),
-    process.env.HOME ? path.join(process.env.HOME, '.volta/bin') : '',
-    '/opt/homebrew/bin',
-    '/usr/local/bin',
-    '/usr/bin',
-  ].filter(Boolean)
-  const extensions =
-    process.platform === 'win32' ? ['.exe', '.cmd', '.bat', ''] : ['']
-  for (const dir of dirs) {
-    for (const candidate of candidates) {
-      for (const ext of extensions) {
-        const full = path.join(dir, candidate + ext)
-        try {
-          require('fs').accessSync(full)
-          return full
-        } catch {}
-      }
-    }
-  }
-  return undefined
-}
-
-function appendMessage(
-  session: NativeAgentSession,
-  role: NativeAgentMessage['role'],
-  text: string,
-  streaming = false,
-  details?: NativeAgentMessage['details'],
-): NativeAgentMessage {
-  const message = { id: id('msg'), role, text, createdAt: nowIso(), streaming, details }
-  session.messages.push(message)
-  session.updatedAt = message.createdAt
-  return message
-}
-
-function appendToMessage(message: NativeAgentMessage, text: string): void {
-  message.text += text
-}
-
-function prettyJson(value: unknown): string {
-  try {
-    return JSON.stringify(value, null, 2)
-  } catch {
-    return String(value)
+/**
+ * Codex embedded chat on the shared ACP client. Process launch details are
+ * provider configuration; all ACP message handling lives in
+ * {@link AcpAgentAdapter}. The adapter package includes the matching Codex
+ * runtime, so Electron is used as Node in packaged builds and no system Node
+ * installation is needed.
+ */
+export class CodexAcpAdapter extends AcpAgentAdapter {
+  constructor(record: SessionRecord, publish: () => void) {
+    super(codexAcpLaunchConfig(), record, publish)
   }
 }
 
-function appendActivity(
-  session: NativeAgentSession,
-  text: string,
-  detailTitle: string,
-  detailValue: unknown,
-): NativeAgentMessage {
-  return appendMessage(session, 'activity', text, false, [
-    {
-      title: detailTitle,
-      text: typeof detailValue === 'string' ? detailValue : prettyJson(detailValue),
-      language: typeof detailValue === 'string' ? undefined : 'json',
-    },
-  ])
-}
-
-function hasRestorableConversation(messages: NativeAgentMessage[]): boolean {
-  return messages.some((message) =>
-    (message.role === 'user' || message.role === 'assistant') && Boolean(message.text.trim()),
-  )
-}
-
-function formatRestoredConversationContext(messages: NativeAgentMessage[], currentText: string): string {
-  const transcript = serializeRestoredConversation(messages)
-  if (!transcript) {
-    return currentText
+export function codexAcpLaunchConfig(): AcpAgentLaunchConfig {
+  const entryPoint = require.resolve('@agentclientprotocol/codex-acp/dist/index.js')
+  const env: NodeJS.ProcessEnv = {
+    INITIAL_AGENT_MODE: 'agent-full-access',
   }
-  return [
-    'A previous RocKIT native chat session was reopened. Use the restored transcript below as conversation context, then answer only the newest user message.',
-    '',
-    '<restored_chat_transcript>',
-    transcript,
-    '</restored_chat_transcript>',
-    '',
-    'Newest user message:',
-    currentText,
-  ].join('\n')
-}
-
-function serializeRestoredConversation(messages: NativeAgentMessage[]): string {
-  const lines: string[] = []
-  for (const message of messages) {
-    if (message.role !== 'user' && message.role !== 'assistant') {
-      continue
-    }
-    const text = message.text.trim()
-    if (!text) {
-      continue
-    }
-    lines.push(`## ${message.role} (${message.createdAt})`)
-    lines.push(text)
-    lines.push('')
+  if (process.versions.electron) {
+    env.ELECTRON_RUN_AS_NODE = '1'
   }
-  const transcript = lines.join('\n').trim()
-  if (transcript.length <= RESTORED_CHAT_CONTEXT_MAX_CHARS) {
-    return transcript
-  }
-  return `[Earlier restored chat omitted; showing the most recent ${RESTORED_CHAT_CONTEXT_MAX_CHARS} characters.]\n${transcript.slice(-RESTORED_CHAT_CONTEXT_MAX_CHARS)}`
-}
-
-type ClaudeAgentSdkModule = typeof import('@anthropic-ai/claude-agent-sdk')
-
-const importClaudeAgentSdk = new Function(
-  'specifier',
-  'return import(specifier)',
-) as (specifier: string) => Promise<ClaudeAgentSdkModule>
-
-class AsyncMessageQueue<T> implements AsyncIterable<T> {
-  protected readonly values: T[] = []
-  protected readonly waiters: Array<(result: IteratorResult<T>) => void> = []
-  protected closed = false
-
-  push(value: T): void {
-    if (this.closed) {
-      throw new Error('Cannot send to a closed Claude session.')
-    }
-    const waiter = this.waiters.shift()
-    if (waiter) {
-      waiter({ done: false, value })
-      return
-    }
-    this.values.push(value)
-  }
-
-  close(): void {
-    if (this.closed) {
-      return
-    }
-    this.closed = true
-    for (const waiter of this.waiters.splice(0)) {
-      waiter({ done: true, value: undefined as any })
-    }
-  }
-
-  [Symbol.asyncIterator](): AsyncIterator<T> {
-    return {
-      next: () => this.next(),
-    }
-  }
-
-  protected next(): Promise<IteratorResult<T>> {
-    const value = this.values.shift()
-    if (value !== undefined) {
-      return Promise.resolve({ done: false, value })
-    }
-    if (this.closed) {
-      return Promise.resolve({ done: true, value: undefined as any })
-    }
-    return new Promise((resolve) => this.waiters.push(resolve))
-  }
-}
-
-class CodexNativeAdapter implements Adapter {
-  protected rpc: JsonRpcChildProcess | undefined
-  protected providerThreadId: string | undefined
-  protected activeAssistant: NativeAgentMessage | undefined
-  protected disposed = false
-  protected readonly seenActivityKeys = new Set<string>()
-  protected restoredContextPending: boolean
-
-  constructor(
-    protected readonly record: SessionRecord,
-    protected readonly publish: () => void,
-  ) {
-    this.restoredContextPending = hasRestorableConversation(record.session.messages)
-  }
-
-  async send(text: string): Promise<void> {
-    await this.ensureStarted()
-    const rpc = this.rpc!
-    const inputText = this.consumeRestoredContext(text)
-    this.activeAssistant = appendMessage(this.record.session, 'assistant', '', true)
-    this.publish()
-    await rpc.request('turn/start', {
-      threadId: this.providerThreadId,
-      input: [{ type: 'text', text: inputText }],
-      approvalPolicy: 'never',
-      sandboxPolicy: { type: 'dangerFullAccess' },
-    })
-  }
-
-  protected consumeRestoredContext(text: string): string {
-    if (!this.restoredContextPending) {
-      return text
-    }
-    this.restoredContextPending = false
-    return formatRestoredConversationContext(this.record.session.messages.slice(0, -1), text)
-  }
-
-  async cancel(): Promise<void> {
-    this.stopActiveAssistant()
-    appendActivity(this.record.session, 'Codex run stopped', 'Cancel details', {
-      provider: 'codex',
-      stoppedAt: nowIso(),
-    })
-    this.dispose()
-  }
-
-  dispose(): void {
-    this.disposed = true
-    this.stopActiveAssistant()
-    this.rpc?.dispose()
-    this.rpc = undefined
-  }
-
-  protected stopActiveAssistant(): void {
-    if (!this.activeAssistant) {
-      return
-    }
-    this.activeAssistant.streaming = false
-    if (!this.activeAssistant.text.trim()) {
-      this.activeAssistant.text = 'Stopped.'
-    }
-    this.activeAssistant = undefined
-  }
-
-  protected async ensureStarted(): Promise<void> {
-    if (this.rpc) {
-      return
-    }
-    this.disposed = false
-    const executable = findExecutable(['codex'])
-    if (!executable) {
-      throw new Error('Codex executable not found in PATH.')
-    }
-    const rpc = new JsonRpcChildProcess(executable, ['app-server'], this.record.session.cwd, process.env)
-    this.rpc = rpc
-    rpc.on('message', (message: JsonRpcMessage) => this.handleMessage(message))
-    rpc.on('error', (error: Error) => this.handleRuntimeFailure(error.message))
-    rpc.on('exit', ({ code, signal }: { code: number | null; signal: string | null }) => {
-      if (!this.disposed && this.record.session.status === 'running') {
-        this.handleRuntimeFailure(`Codex app-server exited (code=${code ?? 'null'}, signal=${signal ?? 'null'}).`)
-      }
-    })
-    rpc.on('stderr', (line: string) => {
-      if (line.trim()) {
-        appendActivity(this.record.session, 'Codex runtime output', 'stderr', line.trim())
-        this.publish()
-      }
-    })
-    await rpc.request('initialize', {
-      clientInfo: { name: 'rockit', title: 'RocKIT', version: '0.0.0' },
-      capabilities: { experimentalApi: true, optOutNotificationMethods: null },
-    })
-    rpc.notify('initialized')
-    const started = (await rpc.request('thread/start', {
-      cwd: this.record.session.cwd,
-      approvalPolicy: 'never',
-      sandbox: 'danger-full-access',
-      developerInstructions: ROCKIT_AGENT_CONTEXT_PROMPT,
-    })) as any
-    this.providerThreadId = started?.thread?.id
-    if (!this.providerThreadId) {
-      throw new Error('Codex app-server did not return a thread id.')
-    }
-  }
-
-  protected handleMessage(message: JsonRpcMessage): void {
-    if (message.id !== undefined && message.method) {
-      this.rpc?.respond(message.id, null)
-      return
-    }
-    const params = (message.params ?? {}) as any
-    if (message.method === 'item/agentMessage/delta') {
-      if (!this.activeAssistant) {
-        this.activeAssistant = appendMessage(this.record.session, 'assistant', '', true)
-      }
-      appendToMessage(this.activeAssistant, String(params.delta ?? ''))
-      this.publish()
-      return
-    }
-    if (message.method === 'turn/completed') {
-      if (this.activeAssistant) {
-        this.activeAssistant.streaming = false
-      }
-      this.record.session.status = 'ready'
-      this.publish()
-      return
-    }
-    if (message.method === 'item/commandExecution/outputDelta') {
-      const output = String(params.delta ?? '').trim()
-      if (output) {
-        appendActivity(this.record.session, 'Command output', 'output', output)
-      }
-      this.publish()
-      return
-    }
-    const activity = this.summarizeCodexActivity(message)
-    if (activity) {
-      appendActivity(this.record.session, activity.title, activity.detailTitle, activity.detail)
-      this.publish()
-      return
-    }
-    if (message.method === 'error') {
-      const error = String(params.message ?? params.error ?? 'Codex runtime error')
-      appendMessage(this.record.session, 'error', error)
-      this.record.session.lastError = error
-      this.record.session.status = 'error'
-      this.publish()
-    }
-  }
-
-  protected summarizeCodexActivity(
-    message: JsonRpcMessage,
-  ): { title: string; detailTitle: string; detail: unknown } | undefined {
-    const method = String(message.method ?? '')
-    if (!method.startsWith('item/')) {
-      return undefined
-    }
-    const params = (message.params ?? {}) as any
-    const item = params.item ?? params
-    const itemType = String(item.type ?? '')
-    if (itemType === 'mcpToolCall' || method.toLowerCase().includes('mcptool')) {
-      const toolName = this.codexToolName(item)
-      const result = this.codexToolResult(item)
-      const key = `${method}:${item.id ?? item.callId ?? item.name ?? toolName}:${result ? 'result' : 'call'}:${prettyJson(result ?? item.input ?? item.arguments ?? item).slice(0, 160)}`
-      if (this.seenActivityKeys.has(key)) {
-        return undefined
-      }
-      this.seenActivityKeys.add(key)
-      if (result !== undefined) {
-        return {
-          title: `Tool result${this.codexToolResultFailed(item, result) ? ' failed' : ''}`,
-          detailTitle: 'Tool output',
-          detail: {
-            toolName,
-            toolUseId: item.id ?? item.callId,
-            isError: this.codexToolResultFailed(item, result),
-            content: result,
-          },
-        }
-      }
-      return {
-        title: `Tool: ${toolName}`,
-        detailTitle: 'Tool call',
-        detail: item,
-      }
-    }
-    if (itemType === 'commandExecution' || method.toLowerCase().includes('commandexecution')) {
-      const key = `${method}:${item.id ?? item.callId ?? item.command ?? item.cmd ?? prettyJson(item).slice(0, 160)}`
-      if (this.seenActivityKeys.has(key)) {
-        return undefined
-      }
-      this.seenActivityKeys.add(key)
-      return {
-        title: `Command: ${item.command ?? item.cmd ?? 'execution'}`,
-        detailTitle: 'Command details',
-        detail: item,
-      }
-    }
-    return undefined
-  }
-
-  protected codexToolResult(item: any): unknown {
-    for (const key of ['result', 'output', 'content', 'response']) {
-      if (item && Object.prototype.hasOwnProperty.call(item, key)) {
-        return item[key]
-      }
-    }
-    return undefined
-  }
-
-  protected codexToolResultFailed(item: any, result: unknown): boolean {
-    if (typeof item?.isError === 'boolean') {
-      return item.isError
-    }
-    if (typeof item?.is_error === 'boolean') {
-      return item.is_error
-    }
-    const status = String(item?.status ?? '').toLowerCase()
-    if (status === 'failed' || status === 'error' || status === 'cancelled') {
-      return true
-    }
-    return Boolean(result && typeof result === 'object' && (result as Record<string, unknown>).isError === true)
-  }
-
-  protected codexToolName(item: any): string {
-    const server = item.server ?? item.serverName ?? item.mcpServerName ?? item.mcpServer
-    const tool = item.tool ?? item.toolName ?? item.name ?? item.mcpToolName
-    if (typeof server === 'string' && typeof tool === 'string') {
-      return `${server}__${tool}`
-    }
-    if (typeof tool === 'string') {
-      return tool
-    }
-    return 'MCP tool'
-  }
-
-  protected handleRuntimeFailure(message: string): void {
-    if (this.activeAssistant) {
-      this.activeAssistant.streaming = false
-      this.activeAssistant = undefined
-    }
-    this.record.session.status = 'error'
-    this.record.session.lastError = message
-    appendMessage(this.record.session, 'error', message)
-    this.publish()
-  }
-}
-
-class ClaudeNativeAdapter implements Adapter {
-  protected queryRuntime: ClaudeQuery | undefined
-  protected promptQueue: AsyncMessageQueue<SDKUserMessage> | undefined
-  protected streamPromise: Promise<void> | undefined
-  protected activeAssistant: NativeAgentMessage | undefined
-  protected cancelling = false
-  protected stopped = false
-  protected readonly seenActivityKeys = new Set<string>()
-  protected restoredContextPending: boolean
-
-  constructor(
-    protected readonly record: SessionRecord,
-    protected readonly publish: () => void,
-  ) {
-    this.restoredContextPending = hasRestorableConversation(record.session.messages)
-  }
-
-  async send(text: string): Promise<void> {
-    await this.ensureStarted()
-    this.cancelling = false
-    if (this.activeAssistant?.streaming) {
-      throw new Error('Claude is still working on the previous message.')
-    }
-    const inputText = this.consumeRestoredContext(text)
-    this.activeAssistant = appendMessage(this.record.session, 'assistant', '', true)
-    this.publish()
-    this.promptQueue!.push(this.createUserMessage(inputText))
-  }
-
-  protected consumeRestoredContext(text: string): string {
-    if (!this.restoredContextPending) {
-      return text
-    }
-    this.restoredContextPending = false
-    return formatRestoredConversationContext(this.record.session.messages.slice(0, -1), text)
-  }
-
-  async cancel(): Promise<void> {
-    this.cancelling = true
-    await this.queryRuntime?.interrupt().catch(() => undefined)
-    if (this.activeAssistant) {
-      this.activeAssistant.streaming = false
-      this.activeAssistant = undefined
-    }
-  }
-
-  dispose(): void {
-    this.stopped = true
-    this.promptQueue?.close()
-    this.queryRuntime?.close()
-    this.promptQueue = undefined
-    this.queryRuntime = undefined
-    this.cancelling = false
-    if (this.activeAssistant) {
-      this.activeAssistant.streaming = false
-      this.activeAssistant = undefined
-    }
-  }
-
-  protected async ensureStarted(): Promise<void> {
-    if (this.queryRuntime) {
-      return
-    }
-    this.stopped = false
-    const sdk = await importClaudeAgentSdk('@anthropic-ai/claude-agent-sdk')
-    const promptQueue = new AsyncMessageQueue<SDKUserMessage>()
-    const executable = findExecutable(['claude'])
-    const settingSources: SettingSource[] = ['user', 'project', 'local']
-    const options: ClaudeQueryOptions = {
-      cwd: this.record.session.cwd,
-      additionalDirectories: [this.record.session.cwd],
-      env: {
-        ...process.env,
-        CLAUDE_AGENT_SDK_CLIENT_APP: 'rockit/0.0.0',
-      },
-      settingSources,
-      systemPrompt: {
-        type: 'preset',
-        preset: 'claude_code',
-        append: ROCKIT_AGENT_CONTEXT_PROMPT,
-      },
-      permissionMode: 'bypassPermissions',
-      allowDangerouslySkipPermissions: true,
-      includePartialMessages: true,
-      ...(executable ? { pathToClaudeCodeExecutable: executable } : {}),
-      stderr: (data: string) => {
-        const text = data.trim()
-        if (text) {
-          appendActivity(this.record.session, 'Claude runtime output', 'stderr', text)
-          this.publish()
-        }
-      },
-    }
-    this.promptQueue = promptQueue
-    this.queryRuntime = sdk.query({ prompt: promptQueue, options })
-    this.streamPromise = this.readStream(this.queryRuntime).catch((error) => {
-      if (this.stopped) {
-        return
-      }
-      const message = error instanceof Error ? error.message : String(error)
-      if (this.activeAssistant) {
-        this.activeAssistant.streaming = false
-        this.activeAssistant = undefined
-      }
-      this.record.session.status = 'error'
-      this.record.session.lastError = message
-      appendMessage(this.record.session, 'error', message)
-      this.publish()
-    })
-  }
-
-  protected async readStream(queryRuntime: ClaudeQuery): Promise<void> {
-    for await (const event of queryRuntime) {
-      this.handleClaudeEvent(event)
-    }
-    if (!this.stopped) {
-      this.queryRuntime = undefined
-      this.promptQueue = undefined
-      if (this.activeAssistant?.streaming) {
-        this.activeAssistant.streaming = false
-        this.activeAssistant = undefined
-      }
-      if (this.record.session.status === 'running') {
-        this.record.session.status = 'error'
-        const message = 'Claude SDK session ended unexpectedly.'
-        this.record.session.lastError = message
-        appendMessage(this.record.session, 'error', message)
-      }
-      this.publish()
-    }
-  }
-
-  protected createUserMessage(text: string): SDKUserMessage {
-    return {
-      type: 'user',
-      parent_tool_use_id: null,
-      message: {
-        role: 'user',
-        content: text,
-      },
-    } as SDKUserMessage
-  }
-
-  protected handleClaudeEvent(event: SDKMessage): void {
-    const rawEvent = event as any
-    this.appendClaudeActivities(rawEvent)
-    const delta = this.extractClaudeText(rawEvent)
-    if (delta && this.activeAssistant) {
-      appendToMessage(this.activeAssistant, delta)
-      this.publish()
-    }
-    if (rawEvent?.type === 'result') {
-      this.completeActiveTurn(rawEvent)
-    }
-  }
-
-  protected appendClaudeActivities(event: any): void {
-    const content = event?.message?.content ?? event?.content
-    if (event?.type === 'system' && event?.subtype === 'init') {
-      this.appendDistinctActivity('claude:init', 'Claude session initialized', 'Session details', this.summarizeClaudeInit(event))
-      return
-    }
-    if (event?.type === 'result') {
-      const usage = event.usage ?? event.total_cost_usd ?? event.duration_ms
-      if (usage) {
-        this.appendDistinctActivity('claude:result', 'Claude run summary', 'Run details', event)
-      }
-      return
-    }
-    if (!Array.isArray(content)) {
-      return
-    }
-    for (const item of content) {
-      if (item?.type === 'tool_use') {
-        const toolName = item.name ?? 'tool'
-        this.appendDistinctActivity(
-          `claude:tool_use:${item.id ?? toolName}:${prettyJson(item.input).slice(0, 120)}`,
-          `Tool: ${toolName}`,
-          'Tool input',
-          {
-            toolName,
-            toolUseId: item.id,
-            input: item.input ?? null,
-          },
-        )
-      }
-      if (item?.type === 'tool_result') {
-        this.appendDistinctActivity(
-          `claude:tool_result:${item.tool_use_id ?? prettyJson(item).slice(0, 120)}`,
-          `Tool result${item.is_error ? ' failed' : ''}`,
-          'Tool output',
-          {
-            toolUseId: item.tool_use_id,
-            isError: Boolean(item.is_error),
-            content: item.content ?? null,
-          },
-        )
-      }
-    }
-  }
-
-  protected summarizeClaudeInit(event: any): unknown {
-    return {
-      session_id: event.session_id,
-      claude_code_version: event.claude_code_version,
-      cwd: event.cwd,
-      model: event.model,
-      permissionMode: event.permissionMode,
-      tools: event.tools,
-      mcp_servers: event.mcp_servers,
-      slash_commands: event.slash_commands,
-      output_style: event.output_style,
-      skills: event.skills,
-      plugins: Array.isArray(event.plugins)
-        ? event.plugins.map((plugin: any) => ({
-            name: plugin?.name,
-            path: plugin?.path,
-          }))
-        : undefined,
-    }
-  }
-
-  protected appendDistinctActivity(
-    key: string,
-    title: string,
-    detailTitle: string,
-    detail: unknown,
-  ): void {
-    if (this.seenActivityKeys.has(key)) {
-      return
-    }
-    this.seenActivityKeys.add(key)
-    appendActivity(this.record.session, title, detailTitle, detail)
-    this.publish()
-  }
-
-  protected extractClaudeText(event: any): string {
-    if (event?.type === 'stream_event') {
-      const streamEvent = event.event
-      if (streamEvent?.type === 'content_block_delta') {
-        const delta = streamEvent.delta
-        if (typeof delta?.text === 'string') {
-          return delta.text
-        }
-        if (typeof delta?.thinking === 'string') {
-          return delta.thinking
-        }
-      }
-      return ''
-    }
-    if (
-      event?.type === 'result' &&
-      this.activeAssistant &&
-      !this.activeAssistant.text.trim() &&
-      typeof event?.result === 'string'
-    ) {
-      return event.result
-    }
-    return ''
-  }
-
-  protected completeActiveTurn(event: any): void {
-    if (this.activeAssistant) {
-      this.activeAssistant.streaming = false
-      this.activeAssistant = undefined
-    }
-    if (this.cancelling) {
-      this.cancelling = false
-      this.record.session.status = 'ready'
-      this.publish()
-      return
-    }
-    const failed = event.subtype !== 'success' || event.is_error === true
-    this.record.session.status = failed ? 'error' : 'ready'
-    if (failed) {
-      const error = event.error ?? event.result ?? 'Claude turn failed.'
-      this.record.session.lastError = String(error)
-      appendMessage(this.record.session, 'error', String(error))
-    }
-    this.publish()
+  return {
+    command: process.execPath,
+    args: [entryPoint],
+    env,
+    label: 'Codex ACP adapter',
+    loginInstructions:
+      'Sign in from this chat: after a sign-in error, click "Sign in" and finish the ChatGPT sign-in page the bundled Codex adapter opens in your browser (no separate Codex CLI needed), or set OPENAI_API_KEY in the environment RocKIT inherits and reopen the chat.',
+    // Explicit, not accidental: the bundled adapter is RocKIT's own launch
+    // and intentionally starts in the `agent-full-access` mode (a value the
+    // shared client's auto-approving-mode detection does not match), with
+    // Codex's own permission prompts still surfacing in the chat. Its
+    // permission-mode handling therefore stays best-effort — a mode switch
+    // is attempted when offered but never fails the session — while every
+    // externally detected provider keeps the fail-closed default
+    // (`require-manual`).
+    manualApprovalPolicy: 'best-effort',
   }
 }
 
@@ -762,20 +100,284 @@ export class NativeAgentServiceImpl implements NativeAgentServer {
   protected readonly onDidChangeSessionEmitter = new Emitter<NativeAgentSessionEvent>()
   readonly onDidChangeSession = this.onDidChangeSessionEmitter.event
   protected readonly sessions = new Map<string, SessionRecord>()
+  /**
+   * In-flight standard sign-ins per session id, so `sendMessage` can reject
+   * prompts while an authorization is pending and parallel sign-in requests
+   * share one run.
+   */
+  protected readonly pendingAuthentications = new Map<string, Promise<NativeAgentSession>>()
   protected client: NativeAgentClient | undefined
   protected readonly historyRoot = path.join(os.homedir(), '.rockit', 'native-chat-history')
   protected readonly sessionsRoot = path.join(this.historyRoot, 'sessions')
   protected readonly promptHistoryPath = path.join(this.historyRoot, 'prompt-history.json')
+  /**
+   * The single writer per stored chat id: stored id → live session id of the
+   * one open record allowed to persist that chat. The backend is a
+   * singleton, so two widgets (or windows) resuming one persisted chat both
+   * reach this map; the first open reserves the slot synchronously — before
+   * any async launch validation — and every later open of the same stored
+   * chat is a clearly read-only follower with its own live identity. The
+   * slot is released when the writer closes, when its chat is deleted or
+   * cleared, on backend shutdown, and when a start that reserved it fails,
+   * so it never leaks and a reopen after the writer closes always gets the
+   * recent full transcript from disk.
+   */
+  protected readonly storedChatWriters = new Map<string, string>()
 
   setClient(client: NativeAgentClient | undefined): void {
     this.client = client
   }
 
+  async listAcpProviders(): Promise<NativeAgentProviderStatus[]> {
+    const statuses = await detectAcpProviderStatuses(this.detectionContext())
+    return this.applyGeminiLaunchProbe(await this.applyPiLaunchProbe(statuses, false), false)
+  }
+
+  async refreshAcpProviders(): Promise<NativeAgentProviderStatus[]> {
+    // Detection is a pure scan of the local machine; a fresh run is the
+    // refresh, so installing or removing an agent changes availability.
+    // Pi launches whose wire MCP advertisement gates embedded chat are
+    // re-probed for real: a stock
+    // build that only fails at the first prompt is never reported
+    // available in the first place.
+    const statuses = await detectAcpProviderStatuses(this.detectionContext())
+    return this.applyGeminiLaunchProbe(await this.applyPiLaunchProbe(statuses, true), true)
+  }
+
+  protected geminiLaunchProbeCache:
+    | { command: string; args: readonly string[]; result: AcpLaunchProbeResult }
+    | undefined
+
+  /** An installed Gemini CLI may predate --acp; verify initialize before offering chat. */
+  protected async applyGeminiLaunchProbe(
+    statuses: NativeAgentProviderStatus[],
+    force: boolean,
+  ): Promise<NativeAgentProviderStatus[]> {
+    const launch = this.detectProviderLaunch('gemini')
+    if (!launch) {
+      return statuses
+    }
+    const cached = this.geminiLaunchProbeCache
+    const matches = !force && cached?.command === launch.command &&
+      cached.args.length === launch.args.length &&
+      cached.args.every((arg, index) => arg === launch.args[index])
+    const result = matches ? cached.result : await probeAcpLaunchMcpSupport(launch, {
+      timeoutMs: 30000,
+      requireMcpSupport: false,
+    })
+    this.geminiLaunchProbeCache = { command: launch.command, args: launch.args, result }
+    if (result.supported) {
+      return statuses
+    }
+    return statuses.map((status) => status.provider === 'gemini'
+      ? {
+          ...status,
+          available: false,
+          detail: `Gemini CLI was found but did not complete an ACP initialize handshake: ${result.reason}. ` +
+            'Install an ACP-capable Gemini CLI, or use Antigravity for personal Google AI accounts.',
+        }
+      : status)
+  }
+
+  /**
+   * Stores the probe result for the detected Pi entry point, so a later
+   * availability listing of the exact same command and arguments is served
+   * without a fresh spawn (the refresh path always re-probes first).
+   */
+  protected rememberPiLaunchProbe(
+    launch: { command: string; args: readonly string[] },
+    result: AcpLaunchProbeResult,
+  ): AcpLaunchProbeResult {
+    this.piLaunchProbeCache = { ...launch, result }
+    return result
+  }
+
+  protected piLaunchProbeMatches(
+    launch: { command: string; args: readonly string[] },
+  ): AcpLaunchProbeResult | undefined {
+    const cached = this.piLaunchProbeCache
+    if (
+      cached &&
+      cached.command === launch.command &&
+      cached.args.length === launch.args.length &&
+      cached.args.every((arg, index) => arg === launch.args[index])
+    ) {
+      return cached.result
+    }
+    return undefined
+  }
+
+  /**
+   * Genuine detection gating for Pi launches whose wire MCP advertisement
+   * decides embedded chat (#27724): the detected
+   * entry point is probed with a bounded negotiated initialize — no model
+   * calls, prompts, sessions, or writes — and the availability report tells
+   * the truth about the build. A stock build that accepts the ACP
+   * `mcpServers` but never wires them to the agent is reported unavailable
+   * here, instead of displayed as available and failing the first prompt.
+   */
+  protected async applyPiLaunchProbe(
+    statuses: NativeAgentProviderStatus[],
+    force: boolean,
+  ): Promise<NativeAgentProviderStatus[]> {
+    const launch = this.detectProviderLaunch('pi')
+    if (!launch || !launch.requireSessionMcpServers) {
+      return statuses
+    }
+    const cached = force ? undefined : this.piLaunchProbeMatches(launch)
+    const result = cached ?? this.rememberPiLaunchProbe(launch, await probeAcpLaunchMcpSupport(launch))
+    const descriptor = getAcpProviderDescriptor('pi')
+    if (result.supported) {
+      return statuses.map((status) =>
+        status.provider === 'pi'
+          ? {
+              ...status,
+              available: true,
+              detail:
+                `Detected ${launch.source === 'configured' ? 'configured ' : ''}entry point: ${launch.command}` +
+                `${launch.args.length ? ` ${launch.args.join(' ')}` : ''}. ` +
+                `Verified during detection: a bounded initialize probe negotiated ACP v${result.wireVersion} ` +
+                'and the build advertises MCP server support on the wire (the stock pi-acp does not).',
+            }
+          : status,
+      )
+    }
+    return statuses.map((status) =>
+      status.provider === 'pi'
+        ? {
+            ...status,
+            available: false,
+            detail:
+              `Entry point detected (${launch.command}` +
+              `${launch.args.length ? ` ${launch.args.join(' ')}` : ''}), but embedded chat is ` +
+              `disabled: ${descriptor.blocker ?? 'the detected build failed its wire validation.'} ` +
+              `Detection probe: ${result.reason}.`,
+          }
+        : status,
+    )
+  }
+
+  protected detectionContext() {
+    return liveDetectionContext()
+  }
+
+  /** Cached probe of the Pi entry point (see {@link applyPiLaunchProbe}). */
+  protected piLaunchProbeCache:
+    | { command: string; args: readonly string[]; result: AcpLaunchProbeResult }
+    | undefined
+
+  /**
+   * Backend shutdown hook: tear down every live agent process when the
+   * application quits, so detached agent processes and their children do not
+   * outlive RocKIT. Registered as a `BackendApplicationContribution`.
+   *
+   * This hook runs synchronously in Theia, and unref'd cleanup timers cannot
+   * keep the event loop alive after it returns, so it hard-kills the owned
+   * process trees synchronously instead of waiting for protocol close. The
+   * transport's process-exit hook performs the same kill for exit paths that
+   * bypass this contribution.
+   */
+  onStop(): void {
+    this.disposeAllSessions()
+  }
+
+  protected disposeAllSessions(): void {
+    const records = [...this.sessions.values()]
+    // Revoke every record first — the same revoke-before-disposal rule as
+    // close/delete/clear — so a callback fired during the synchronous
+    // shutdown teardown finds no live record to persist or notify.
+    this.sessions.clear()
+    this.storedChatWriters.clear()
+    for (const record of records) {
+      try {
+        if (record.adapter?.disposeForShutdown) {
+          record.adapter.disposeForShutdown()
+        } else {
+          record.adapter?.dispose()
+        }
+      } catch {}
+    }
+  }
+
   async startSession(input: StartNativeAgentSessionInput): Promise<NativeAgentSession> {
     const stored = input.resumeSessionId ? this.readStoredSession(input.resumeSessionId) : undefined
+    if (input.resumeSessionId && !stored) {
+      // An explicit resume names a chat that no longer exists — deleted,
+      // cleared, or its stored file went missing. It must never silently
+      // open a new blank chat under the resume request (the history picker
+      // would show an unrelated empty chat where the chosen transcript
+      // should be), history-only opens included: the rejection happens
+      // before any writer slot or live record exists, so nothing is left
+      // behind and the caller keeps its currently open chat.
+      throw new Error(
+        `Chat ${input.resumeSessionId} no longer exists; it may have been deleted or cleared. ` +
+          'Refresh the chat history and open one of the remaining chats, or start a new chat.',
+      )
+    }
+    if (stored && (stored.provider !== input.provider || stored.cwd !== input.cwd)) {
+      // Resumed chats stay scoped to their provider and crate: resuming a
+      // stored transcript through another provider's launch (or in another
+      // crate) would attach the wrong agent session and leak context across
+      // crates, so the mismatch is rejected instead of silently mixed.
+      throw new Error(
+        `Chat ${stored.id} is a ${NATIVE_AGENT_PROVIDER_LABELS[stored.provider]} chat for ${stored.cwd} and cannot be resumed as a ${NATIVE_AGENT_PROVIDER_LABELS[input.provider]} chat for ${input.cwd}.`,
+      )
+    }
+    // Every open gets its own live identity, resumed or not: two widgets
+    // (or windows) opened on the same stored chat keep independent live
+    // records, so one can never replace or close the other's backend
+    // session. Persistence stays keyed by the stored identity, and only
+    // the reserved single writer below ever persists.
+    const liveId = id('session')
+    const storedId = stored?.id ?? liveId
+    const reservedWriter = this.storedChatWriters.get(storedId)
+    if (reservedWriter !== undefined && reservedWriter !== liveId) {
+      // Another live open already owns this stored chat's writer slot (the
+      // reservation is synchronous and happens before any async launch
+      // validation, so a concurrent start can never slip past it): this
+      // open is a clearly read-only follower with its own live identity.
+      // The transcript is re-read now — as late as possible — because the
+      // writer may have persisted updates since this call began, so the
+      // follower never opens on a stale snapshot.
+      const fresh = this.readStoredSession(storedId) ?? stored!
+      const session: NativeAgentSession = {
+        id: liveId,
+        storedChatId: storedId,
+        provider: fresh.provider,
+        cwd: fresh.cwd,
+        status: 'ready',
+        createdAt: fresh.createdAt,
+        updatedAt: nowIso(),
+        messages: fresh.messages ?? [],
+        lastError: fresh.lastError,
+        readOnly: true,
+      }
+      const reason =
+        'This chat is already open in another RocKIT window and stays read-only here. ' +
+        'Close it there and reopen this chat to continue it in this window.'
+      const record: SessionRecord = {
+        session,
+        title: fresh.title,
+        providerSessionId: fresh.providerSessionId,
+        mcpServer: input.mcpServer,
+        storedId,
+        readOnlyReason: reason,
+      }
+      appendNoticeMessage(session, 'read-only', reason)
+      this.sessions.set(liveId, record)
+      this.notify(record)
+      return session
+    }
+    // This open is the writer candidate: reserve the slot synchronously —
+    // before the async launch validation below — so two concurrent opens
+    // of the same stored chat can never both leave here as writers (each
+    // persisting its own snapshot over the other's updates).
+    this.storedChatWriters.set(storedId, liveId)
+    let holdsWriterSlot = true
     const session: NativeAgentSession = stored
       ? {
-          id: stored.id,
+          id: liveId,
+          storedChatId: stored.id,
           provider: stored.provider,
           cwd: stored.cwd,
           status: 'ready',
@@ -785,7 +387,7 @@ export class NativeAgentServiceImpl implements NativeAgentServer {
           lastError: stored.lastError,
         }
       : {
-          id: id('session'),
+          id: liveId,
           provider: input.provider,
           cwd: input.cwd,
           status: 'ready',
@@ -793,14 +395,145 @@ export class NativeAgentServiceImpl implements NativeAgentServer {
           updatedAt: nowIso(),
           messages: [],
         }
-    const record: SessionRecord = { session, title: stored?.title }
-    record.adapter = this.createAdapter(input.provider, record)
+    const record: SessionRecord = {
+      session,
+      title: stored?.title,
+      providerSessionId: stored?.providerSessionId,
+      mcpServer: input.mcpServer,
+      storedId,
+    }
+    try {
+      if (input.historyOnly) {
+        // An offline history widget never resolved the RO-Crate MCP
+        // connection, and no send-capable session may exist without it:
+        // the chat opens read-only even when the provider is installed,
+        // and no adapter (no launch, no probe) is created for it at all.
+        // The normal launcher open prepares MCP and starts send-capable
+        // chats; this record only ever reads the stored transcript.
+        const descriptor = getAcpProviderDescriptor(input.provider)
+        const reason =
+          'This chat stays read-only: it was opened without the RO-Crate MCP connection being ' +
+          'prepared (for example, from saved history while its provider was unavailable). ' +
+          `Open a new ${descriptor.label} chat from the RocKIT menu (Edit with ${descriptor.label} ` +
+          '→ In RocKIT) to continue chatting with the RO-Crate tools.'
+        session.readOnly = true
+        record.readOnlyReason = reason
+        appendNoticeMessage(session, 'read-only', reason)
+        // Revocation check in every start path: a chat deleted or cleared
+        // while this open was pending never comes back, not even as an
+        // offline-history read-only view of its deleted transcript.
+        if (this.storedChatWriters.get(storedId) !== liveId) {
+          throw new Error(`Chat ${storedId} was deleted while it was opening.`)
+        }
+        this.releaseWriterSlot(storedId, liveId)
+        holdsWriterSlot = false
+      } else if (stored) {
+        // A reopened chat stays readable even when its provider entry point
+        // is no longer installed: the transcript is history RocKIT already
+        // owns, so it opens read-only (sending explains what is missing)
+        // instead of refusing to show it. New chats keep the installed-only
+        // gate below. The read-only session is never presented as
+        // send-capable and no adapter is created or started for it.
+        try {
+          record.adapter = await this.createAdapter(input.provider, record)
+        } catch (error) {
+          if (this.storedChatWriters.get(storedId) !== liveId) {
+            // The stored chat was deleted or cleared while this reopen was
+            // still starting: revocation wins over the read-only fallback,
+            // so the deleted transcript is not returned as a session (the
+            // check runs before this path releases its own reservation).
+            throw new Error(`Chat ${storedId} was deleted while it was opening.`)
+          }
+          const message = error instanceof Error ? error.message : String(error)
+          session.readOnly = true
+          appendNoticeMessage(
+            session,
+            'read-only',
+            `${message}\n\nThe saved chat stays readable; install the entry point and reopen the chat to continue it.`,
+          )
+          // A reopen that can never write must not hold the writer slot:
+          // once the entry point is installed again, a later reopen
+          // becomes the writer.
+          this.releaseWriterSlot(storedId, liveId)
+          holdsWriterSlot = false
+        }
+      } else {
+        record.adapter = await this.createAdapter(input.provider, record)
+      }
+      if (
+        holdsWriterSlot &&
+        this.storedChatWriters.get(storedId) !== liveId
+      ) {
+        // The stored chat was deleted or cleared while this open was still
+        // starting: the reservation was taken away, so this open must not
+        // become a writer over a deleted chat.
+        record.adapter?.dispose()
+        throw new Error(`Chat ${storedId} was deleted while it was opening.`)
+      }
+    } catch (error) {
+      this.releaseWriterSlot(storedId, liveId)
+      throw error
+    }
+    if (stored) {
+      // A rename by the stored id that arrived while this open was still
+      // starting (adapter creation or launch validation pending) found no
+      // live record to sync — this record registers only now — so without
+      // adopting it here, the writer's first publish and its closing
+      // persist would write the pre-rename snapshot title back over the
+      // renamed stored chat. The rename is already persisted in the stored
+      // file, and only renameChatSession writes that file while this start
+      // holds the writer reservation, so the file's title is authoritative.
+      const renamedWhileStarting = this.readStoredSession(storedId)?.title
+      if (typeof renamedWhileStarting === 'string') {
+        record.title = renamedWhileStarting
+      }
+    }
     this.sessions.set(session.id, record)
     if (!stored) {
-      appendMessage(session, 'system', `Native ${input.provider === 'codex' ? 'Codex' : 'Claude'} chat started for ${input.cwd}.`)
+      appendMessage(
+        session,
+        'system',
+        `Native ${NATIVE_AGENT_PROVIDER_LABELS[input.provider]} chat started for ${input.cwd}.`,
+      )
     }
     this.publish(record)
     return session
+  }
+
+  /**
+   * Releases the single-writer reservation for a stored chat, but only when
+   * the given live session still owns it: closing or removing a read-only
+   * follower must never release another open's writer slot.
+   */
+  protected releaseWriterSlot(storedId: string | undefined, liveId: string): void {
+    if (storedId !== undefined && this.storedChatWriters.get(storedId) === liveId) {
+      this.storedChatWriters.delete(storedId)
+    }
+  }
+
+  /**
+   * True when `record` is still the live record registered under its own
+   * session id. Close, delete, and clear revoke a record — removing it
+   * from the session map and releasing its writer slot — before disposing
+   * its adapter, so an async callback that reports back afterwards (a
+   * send rejection settling after close, a late turn completion, stderr
+   * from a process that outlived the protocol close) finds itself revoked
+   * and can neither persist nor notify.
+   */
+  protected isActiveRecord(record: SessionRecord): boolean {
+    return this.sessions.get(record.session.id) === record
+  }
+
+  /**
+   * True when `record` still owns its stored chat's single-writer slot.
+   * Persistence is reserved to the registered writer: a record that lost
+   * the slot (its chat was deleted or cleared while it was still live or
+   * starting, or another open took the writer after it closed) must never
+   * rewrite the stored transcript, whatever late callback still holds the
+   * record.
+   */
+  protected recordOwnsWriterSlot(record: SessionRecord): boolean {
+    return this.storedChatWriters.get(record.storedId ?? record.session.id) === record.session.id
   }
 
   async getSession(sessionId: string): Promise<NativeAgentSession | undefined> {
@@ -817,13 +550,32 @@ export class NativeAgentServiceImpl implements NativeAgentServer {
   }
 
   async deleteChatSession(sessionId: string): Promise<void> {
-    const record = this.sessions.get(sessionId)
-    record?.adapter?.dispose()
-    this.sessions.delete(sessionId)
-    const index = this.readSessionIndex().filter((entry) => entry.id !== sessionId)
+    // `sessionId` may be a stored chat id (from the history listing) or a
+    // live session id: every live record persisting to the stored chat is
+    // disposed, so deleting an open chat ends all of its windows' records.
+    // The stored identity is resolved first — a resumed chat's live id
+    // names a record whose transcript lives under the stored id — so the
+    // index entry and the transcript file removed are the chat's own,
+    // never a nonexistent live-id file that leaves the stored JSON on disk
+    // (reopenable and re-indexable) behind the deletion.
+    const live = this.sessions.get(sessionId)
+    const storedId = live?.storedId ?? sessionId
+    for (const [liveId, record] of [...this.sessions]) {
+      if (liveId === sessionId || (record.storedId ?? liveId) === storedId) {
+        // Revoke before disposal, so the disposed adapter's late callbacks
+        // can neither resurrect the deleted chat nor notify a gone session.
+        this.sessions.delete(liveId)
+        this.releaseWriterSlot(record.storedId ?? liveId, liveId)
+        record.adapter?.dispose()
+      }
+    }
+    // The stored chat itself is gone, so its writer name is free again even
+    // when the writer was still starting (no live record to dispose above).
+    this.storedChatWriters.delete(storedId)
+    const index = this.readSessionIndex().filter((entry) => entry.id !== storedId)
     this.writeSessionIndex(index)
     try {
-      fs.rmSync(this.sessionPath(sessionId), { force: true })
+      fs.rmSync(this.sessionPath(storedId), { force: true })
     } catch {}
   }
 
@@ -834,12 +586,26 @@ export class NativeAgentServiceImpl implements NativeAgentServer {
       return 0
     }
     const deletingIds = new Set(deleting.map((entry) => entry.id))
-    for (const sessionId of deletingIds) {
-      const record = this.sessions.get(sessionId)
-      record?.adapter?.dispose()
-      this.sessions.delete(sessionId)
+    for (const [liveId, record] of [...this.sessions]) {
+      if (deletingIds.has(record.storedId ?? liveId)) {
+        // Revoke before disposal — same rule as delete — so a cleared chat
+        // cannot be resurrected by a late callback of its disposed adapter.
+        this.sessions.delete(liveId)
+        this.releaseWriterSlot(record.storedId ?? liveId, liveId)
+        record.adapter?.dispose()
+      }
+    }
+    for (const storedId of deletingIds) {
+      // Cleared stored chats free their writer names outright, covering a
+      // writer that was still starting when the clear arrived, and their
+      // transcript files are removed whether or not a live record held
+      // them: a closed chat's stored JSON is history the user asked to
+      // delete, so it must not survive on disk — reopenable through a
+      // resume and re-indexed by the next write — just because no widget
+      // had the chat open.
+      this.storedChatWriters.delete(storedId)
       try {
-        fs.rmSync(this.sessionPath(sessionId), { force: true })
+        fs.rmSync(this.sessionPath(storedId), { force: true })
       } catch {}
     }
     this.writeSessionIndex(index.filter((entry) => !deletingIds.has(entry.id)))
@@ -854,16 +620,37 @@ export class NativeAgentServiceImpl implements NativeAgentServer {
     if (!trimmed) {
       return undefined
     }
-    const stored = this.readStoredSession(sessionId)
+    // A live session id resolves to its stored chat; a stored id renames
+    // itself (a chat that is not currently open).
+    const live = this.sessions.get(sessionId)
+    const storedId = live?.storedId ?? sessionId
+    const stored = this.readStoredSession(storedId)
     if (!stored) {
       return undefined
     }
     stored.title = trimmed
     this.writeStoredSession(stored)
-    const live = this.sessions.get(sessionId)
+    // Every live record of the stored chat keeps its title in sync: the
+    // session map is keyed by live ids, so a rename through the stored id
+    // (the id the history listing shows) would otherwise leave the open
+    // writer's record title stale — and the closing writer's sanctioned
+    // final persist would write the old title back over the rename.
+    for (const record of this.sessions.values()) {
+      if (record.session.id === sessionId || record.storedId === storedId) {
+        record.title = trimmed
+      }
+    }
     if (live) {
       live.title = trimmed
-      this.persistSession(live)
+      if (!live.session.readOnly && this.recordOwnsWriterSlot(live)) {
+        // A read-only live record never rewrites the stored chat from its
+        // in-memory transcript; the rename itself was persisted above from
+        // the stored session. The writer-slot check keeps the same rule as
+        // `publish`: only the registered single writer rewrites the stored
+        // chat, so a record that lost its slot cannot clobber the current
+        // writer's transcript with its own snapshot.
+        this.persistSession(live)
+      }
     }
     return this.clone(this.toSessionIndex(stored))
   }
@@ -889,15 +676,199 @@ export class NativeAgentServiceImpl implements NativeAgentServer {
     if (record.session.status === 'running') {
       throw new Error('The native agent is still working on the previous message.')
     }
-    appendMessage(record.session, 'user', input.text)
-    this.recordPrompt(record.session.provider, record.session.cwd, input.text)
+    if (this.pendingAuthentications.has(input.sessionId)) {
+      // No Send while a sign-in is pending: a prompt dispatched now would
+      // race the in-flight authorization (the adapter serializes them, but
+      // the chat must not even queue a prompt behind a sign-in the user
+      // may still abandon).
+      throw new Error(
+        'Sign-in is still in progress. Wait for it to finish before sending a prompt.',
+      )
+    }
+    if (!record.adapter) {
+      // A read-only reopened chat (its provider entry point is not installed
+      // anymore, another open owns the chat's single writer slot, or the
+      // chat was opened without the RO-Crate MCP connection being prepared):
+      // the transcript stays readable, and sending explains what is missing
+      // instead of failing silently. The attempt is visible in the live
+      // chat only — it is guarded before persistence, so the stored history
+      // keeps the real conversation and never accumulates send attempts
+      // that no agent ever saw.
+      const descriptor = getAcpProviderDescriptor(record.session.provider)
+      appendMessage(record.session, 'user', input.text)
+      const message =
+        record.readOnlyReason ??
+        `${descriptor.label} is not available for embedded chat. ${descriptor.installHint}`
+      appendMessage(record.session, 'error', message)
+      record.session.lastError = message
+      record.session.status = 'error'
+      this.notify(record)
+      return this.clone(record.session)
+    }
+    // Dispatch-time admission: the user's message is created with a stable
+    // identity but enters the persisted transcript and the prompt history
+    // only when the adapter reports the prompt on the agent's wire — its
+    // synchronous point of no return. A prompt stopped before dispatch (a
+    // stop during setup, a failed negotiation, a session setup failure, or
+    // an initialize timeout) is therefore never persisted as a sent turn
+    // and never replayed as restored context, in any interleaving; there is
+    // no appended-then-removed state to get wrong.
+    const userMessage = createMessage('user', input.text)
+    const onDispatched = (): void => {
+      admitMessage(record.session, userMessage)
+      this.recordPrompt(record.session.provider, record.session.cwd, input.text)
+      this.publish(record)
+    }
     record.session.status = 'running'
     this.publish(record)
     try {
-      await record.adapter!.send(this.formatUserInput(input))
+      await record.adapter.send(this.formatUserInput(input), onDispatched)
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
-      appendMessage(record.session, 'error', message)
+      if ((error as { userStopped?: boolean } | undefined)?.userStopped === true) {
+        // The user stopped the turn before the prompt was dispatched: the
+        // agent never saw it, and dispatch-time admission already kept it
+        // out of the transcript and prompt history. The stop itself is a
+        // system note, not a failure. The session only returns to ready
+        // when no later send took over the turn in the meantime.
+        appendMessage(record.session, 'system', message)
+        if (!record.adapter?.isBusy?.()) {
+          record.session.status = 'ready'
+        }
+        this.publish(record)
+        return this.clone(record.session)
+      }
+      // Adapter runtime failures already recorded themselves in the chat.
+      const alreadyRecorded = (error as { alreadyRecorded?: boolean } | undefined)?.alreadyRecorded === true
+      if (!alreadyRecorded) {
+        appendMessage(record.session, 'error', message)
+      }
+      record.session.lastError = message
+      record.session.status = 'error'
+      this.publish(record)
+    }
+    return this.clone(record.session)
+  }
+
+  async loadModelOptions(sessionId: string): Promise<NativeAgentSession> {
+    const record = this.requireSession(sessionId)
+    if (record.adapter?.loadModelOptions && record.session.status !== 'running') {
+      try {
+        await record.adapter.loadModelOptions()
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error)
+        if (!looksLikeNativeAuthFailure(message)) {
+          throw error
+        }
+        // Model loading starts the ACP connection before the first prompt.
+        // Surface an authentication failure in the chat immediately, using
+        // the same session state and Sign in action as a failed send.
+        const live = this.sessions.get(sessionId)
+        if (live === record && live.session.status !== 'running') {
+          const alreadyRecorded = (error as { alreadyRecorded?: boolean } | undefined)?.alreadyRecorded === true
+          if (!alreadyRecorded && record.session.lastError !== message) {
+            appendMessage(record.session, 'error', message)
+          }
+          record.session.lastError = message
+          record.session.status = 'error'
+          this.publish(record)
+        }
+      }
+    }
+    return this.clone(record.session)
+  }
+
+  async setModel(sessionId: string, modelId: string): Promise<NativeAgentSession> {
+    const record = this.requireSession(sessionId)
+    if (!record.adapter?.setModel || record.session.readOnly) {
+      throw new Error('Model selection is unavailable for this chat.')
+    }
+    if (record.session.status === 'running') {
+      throw new Error('Wait for the current response before changing models.')
+    }
+    await record.adapter.setModel(modelId)
+    return this.clone(record.session)
+  }
+
+  async setEffort(sessionId: string, effortId: string): Promise<NativeAgentSession> {
+    const record = this.requireSession(sessionId)
+    if (!record.adapter?.setEffort || record.session.readOnly) {
+      throw new Error('Reasoning level selection is unavailable for this chat.')
+    }
+    if (record.session.status === 'running') {
+      throw new Error('Wait for the current response before changing reasoning levels.')
+    }
+    await record.adapter.setEffort(effortId)
+    return this.clone(record.session)
+  }
+
+  async respondToPermission(
+    sessionId: string,
+    requestId: string,
+    optionId?: string,
+  ): Promise<NativeAgentSession | undefined> {
+    const record = this.requireSession(sessionId)
+    record.adapter?.respondToPermission?.(requestId, optionId)
+    return this.clone(record.session)
+  }
+
+  async authenticate(sessionId: string): Promise<NativeAgentSession | undefined> {
+    const record = this.requireSession(sessionId)
+    if (!record.adapter?.authenticate) {
+      throw new Error(
+        `This chat does not support in-chat sign-in. ${NATIVE_AGENT_PROVIDER_LABELS[record.session.provider]} sign-in happens outside RocKIT.`,
+      )
+    }
+    if (record.session.status === 'running' || record.adapter.isBusy?.()) {
+      // A sign-in never races an active send or setup, in either call
+      // order: a prompt between entry and dispatch (or a turn on the wire,
+      // including one whose cancellation is still settling) owns the
+      // connection, and the browser-driven sign-in flow must not interleave
+      // with it. The mirrored gate in `sendMessage` covers the other order
+      // while a sign-in is pending.
+      throw new Error(
+        'The native agent is still working on the previous message. Wait for the turn to finish before signing in.',
+      )
+    }
+    // Parallel authorizations share one run, and the service remembers the
+    // pending run per session so `sendMessage` can reject prompts while the
+    // sign-in is still pending.
+    const pending = this.pendingAuthentications.get(sessionId)
+    if (pending) {
+      return pending
+    }
+    const run = this.runAuthentication(record).finally(() => {
+      this.pendingAuthentications.delete(sessionId)
+    })
+    this.pendingAuthentications.set(sessionId, run)
+    return run
+  }
+
+  protected async runAuthentication(record: SessionRecord): Promise<NativeAgentSession> {
+    // The error that offered the sign-in action. A successful sign-in
+    // resolves exactly that error; a newer failure that replaced it in the
+    // meantime (or a turn that took over the session) is never overwritten
+    // by a stale completion.
+    const errorAtStart = record.session.lastError
+    try {
+      await record.adapter!.authenticate!()
+      if (
+        record.session.status === 'error' &&
+        record.session.lastError === errorAtStart &&
+        !record.adapter?.isBusy?.()
+      ) {
+        // A successful sign-in resolves the credentials error that offered
+        // the action: the chat returns to ready for the retried prompt.
+        record.session.status = 'ready'
+        record.session.lastError = undefined
+        this.publish(record)
+      }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      const alreadyRecorded = (error as { alreadyRecorded?: boolean } | undefined)?.alreadyRecorded === true
+      if (!alreadyRecorded) {
+        appendMessage(record.session, 'error', message)
+      }
       record.session.lastError = message
       record.session.status = 'error'
       this.publish(record)
@@ -910,16 +881,43 @@ export class NativeAgentServiceImpl implements NativeAgentServer {
     if (!record) {
       return undefined
     }
-    await record.adapter?.cancel()
-    record.session.status = 'ready'
-    this.publish(record)
+    const turnEnded = await record.adapter?.cancel()
+    if (turnEnded === false) {
+      // The peer acknowledged neither completion nor cancellation within the
+      // bounded wait; it is still working, so keep the session running
+      // instead of letting a new prompt stack onto the active turn.
+      return this.clone(record.session)
+    }
+    if (record.session.status === 'running') {
+      record.session.status = 'ready'
+      this.publish(record)
+    }
     return this.clone(record.session)
   }
 
   async closeSession(sessionId: string): Promise<void> {
     const record = this.sessions.get(sessionId)
-    record?.adapter?.dispose()
+    if (!record) {
+      return
+    }
+    // Revoke before disposal: from here on, no callback this record's
+    // adapter fires — during or after disposal — can persist or notify.
     this.sessions.delete(sessionId)
+    // Closing the writer releases the stored chat's single-writer slot, so
+    // a later reopen becomes the writer and reads the recent full
+    // transcript from disk. Closing a read-only follower releases nothing
+    // (the identity check keeps another open's slot intact).
+    this.releaseWriterSlot(record.storedId ?? record.session.id, sessionId)
+    record.adapter?.dispose()
+    if (!record.session.readOnly) {
+      // The stored chat keeps its real transcript: disposal just finalized
+      // the live streaming state in memory (the adapter's dispose clears
+      // the streaming flags), and that final snapshot is written once here
+      // — the sanctioned last write of the closing writer, never a
+      // post-close callback. A read-only follower never rewrote the stored
+      // chat and keeps it that way.
+      this.persistSession(record)
+    }
   }
 
   protected ensureHistoryDirs(): void {
@@ -976,8 +974,10 @@ export class NativeAgentServiceImpl implements NativeAgentServer {
   }
 
   protected toStoredSession(record: SessionRecord): StoredNativeChatSession {
+    // The stored file keeps the stored identity (its filename and index
+    // entry); the live session id is runtime state and never persisted.
     const index = this.toSessionIndex({
-      id: record.session.id,
+      id: record.storedId ?? record.session.id,
       provider: record.session.provider,
       cwd: record.session.cwd,
       createdAt: record.session.createdAt,
@@ -990,6 +990,8 @@ export class NativeAgentServiceImpl implements NativeAgentServer {
       ...index,
       messages: record.session.messages,
       lastError: record.session.lastError,
+      providerSessionId: record.providerSessionId,
+      // `pendingPermission` is runtime state and intentionally not stored.
     }
   }
 
@@ -1027,7 +1029,7 @@ export class NativeAgentServiceImpl implements NativeAgentServer {
     if (firstUser) {
       return this.truncateLine(firstUser.text, 64)
     }
-    return `${session.provider === 'codex' ? 'Codex' : 'Claude'} chat ${session.createdAt}`
+    return `${NATIVE_AGENT_PROVIDER_LABELS[session.provider]} chat ${session.createdAt}`
   }
 
   protected deriveSessionPreview(session: NativeAgentSession): string {
@@ -1047,7 +1049,7 @@ export class NativeAgentServiceImpl implements NativeAgentServer {
     const record = value as Record<string, unknown>
     return (
       typeof record.id === 'string' &&
-      (record.provider === 'codex' || record.provider === 'claude') &&
+      isNativeAgentProvider(record.provider) &&
       typeof record.cwd === 'string' &&
       typeof record.title === 'string' &&
       typeof record.preview === 'string' &&
@@ -1071,23 +1073,30 @@ export class NativeAgentServiceImpl implements NativeAgentServer {
     fs.writeFileSync(this.promptHistoryPath, `${JSON.stringify(entries, null, 2)}\n`, 'utf8')
   }
 
-  protected recordPrompt(provider: NativeAgentProvider, cwd: string, text: string): void {
+  /**
+   * Records a dispatched prompt for the provider+crate prompt history.
+   * Called only from the dispatch admission (when the prompt is on the
+   * agent's wire), so a prompt no agent ever saw is never offered as a
+   * previously sent one.
+   */
+  protected recordPrompt(provider: NativeAgentProvider, cwd: string, text: string): boolean {
     const trimmed = text.trim()
     if (!trimmed) {
-      return
+      return false
     }
     const entries = this.readPromptHistory()
     const latest = entries
       .filter((entry) => entry.provider === provider && entry.cwd === cwd)
       .sort((a, b) => b.sentAt.localeCompare(a.sentAt))[0]
     if (latest?.text === trimmed) {
-      return
+      return false
     }
     const next = [
       { provider, cwd, text: trimmed, sentAt: nowIso() },
       ...entries,
     ].slice(0, 2000)
     this.writePromptHistory(next)
+    return true
   }
 
   protected isPromptHistoryEntry(value: unknown): value is NativePromptHistoryEntry {
@@ -1096,17 +1105,84 @@ export class NativeAgentServiceImpl implements NativeAgentServer {
     }
     const record = value as Record<string, unknown>
     return (
-      (record.provider === 'codex' || record.provider === 'claude') &&
+      isNativeAgentProvider(record.provider) &&
       typeof record.cwd === 'string' &&
       typeof record.text === 'string' &&
       typeof record.sentAt === 'string'
     )
   }
 
-  protected createAdapter(provider: NativeAgentProvider, record: SessionRecord): Adapter {
-    return provider === 'codex'
-      ? new CodexNativeAdapter(record, () => this.publish(record))
-      : new ClaudeNativeAdapter(record, () => this.publish(record))
+  protected async createAdapter(provider: NativeAgentProvider, record: SessionRecord): Promise<Adapter> {
+    if (provider === 'codex') {
+      return new CodexAcpAdapter(record, () => this.publish(record))
+    }
+    // Every provider, Claude included, launches its locally detected or
+    // explicitly configured ACP entry point through the shared client.
+    const launch = await this.resolveProviderLaunch(provider)
+    return new AcpAgentAdapter(launch, record, () => this.publish(record))
+  }
+
+  /**
+   * Resolves the exact launch configuration for a provider's locally
+   * detected or explicitly configured ACP entry point. Availability is
+   * never inferred from settings folders, and nothing is fetched or
+   * installed at launch time. A provider that has not passed its live
+   * acceptance checks is refused here too: the UI gate and the backend
+   * enforce the same rule, so a blocked provider has no enabled embedded
+   * chat entry even when its entry point is installed. Pi's detected ACP
+   * entry point passes only when its wire MCP advertisement verifies, whether
+   * it came from PATH or an explicit configuration. The launch is re-checked
+   * here against the exact resolved command: an executable that changed
+   * since detection (or a stock build pointed at after a refresh) is
+   * refused before any chat exists, keeping the connect-time capability
+   * guard as the in-session fallback diagnostic.
+   */
+  protected async resolveProviderLaunch(provider: NativeAgentProvider): Promise<AcpAgentLaunchConfig> {
+    const launch = this.detectProviderLaunch(provider)
+    if (!launch) {
+      const descriptor = getAcpProviderDescriptor(provider)
+      throw new Error(
+        `${descriptor.label} is not available for embedded chat. ${descriptor.installHint}`,
+      )
+    }
+    const blocker = getAcpAcceptanceBlocker(provider, launch)
+    if (blocker && !(provider === 'pi' && launch.requireSessionMcpServers)) {
+      const descriptor = getAcpProviderDescriptor(provider)
+      throw new Error(
+        `${descriptor.label} is not enabled for embedded chat: ${blocker}`,
+      )
+    }
+    if (launch.requireSessionMcpServers) {
+      // Safe recheck of the exact proven command: the same bounded
+      // initialize probe detection ran, now at launch time, so the gate
+      // cannot be bypassed by an executable that changed after the last
+      // availability scan. No model calls, prompts, sessions, or writes.
+      const result = await probeAcpLaunchMcpSupport(launch)
+      if (!result.supported) {
+        const descriptor = getAcpProviderDescriptor(provider)
+        throw new Error(
+          `${descriptor.label} is not enabled for embedded chat: the detected entry point did not verify as an MCP-forwarding build (${result.reason}). ` +
+            (descriptor.blocker ?? ''),
+        )
+      }
+    }
+    if (provider === 'gemini') {
+      const result = await probeAcpLaunchMcpSupport(launch, {
+        timeoutMs: 30000,
+        requireMcpSupport: false,
+      })
+      if (!result.supported) {
+        throw new Error(
+          `Gemini CLI did not complete an ACP initialize handshake: ${result.reason}. ` +
+            'Install an ACP-capable Gemini CLI, or use Antigravity for personal Google AI accounts.',
+        )
+      }
+    }
+    return launch
+  }
+
+  protected detectProviderLaunch(provider: NativeAgentProvider): DetectedAcpProviderLaunch | undefined {
+    return detectAcpProviderLaunch(provider, this.detectionContext())
   }
 
   protected requireSession(sessionId: string): SessionRecord {
@@ -1138,7 +1214,30 @@ export class NativeAgentServiceImpl implements NativeAgentServer {
   }
 
   protected publish(record: SessionRecord): void {
-    this.persistSession(record)
+    if (!this.isActiveRecord(record)) {
+      // A revoked record (closed, deleted, cleared) never persists and
+      // never notifies: its late callbacks must not resurrect a deleted
+      // chat, overwrite the writer that took over, or fire events for a
+      // session id no widget holds anymore.
+      return
+    }
+    // A read-only chat never rewrites its stored history: the stored file is
+    // the real conversation RocKIT keeps listing, while the live transcript
+    // also carries the read-only note and guarded send attempts. The writer
+    // slot is part of the same rule: only the registered single writer
+    // persists the stored chat, so a record that lost the slot cannot
+    // clobber the writer that owns it now.
+    if (!record.session.readOnly && this.recordOwnsWriterSlot(record)) {
+      this.persistSession(record)
+    }
+    this.notify(record)
+  }
+
+  /** Delivers the session to the client without touching stored history. */
+  protected notify(record: SessionRecord): void {
+    if (!this.isActiveRecord(record)) {
+      return
+    }
     const event = {
       sessionId: record.session.id,
       session: this.clone(record.session),

@@ -361,7 +361,10 @@ function main() {
     if (checkRequested) {
         for (const output of renderedOutputs) {
             const current = fs.readFileSync(output.filePath, 'utf8');
-            if (current !== output.rendered) {
+            // Git may check text files out with CRLF on Windows. Compare the
+            // generated content with line endings normalized, while still
+            // detecting every actual mapping or formatting change.
+            if (current.replace(/\r\n/g, '\n') !== output.rendered) {
                 throw new Error(
                     `Generated ${output.key} crosswalk is stale (current ${sha256(current)}, `
                     + `generated ${sha256(output.rendered)}). Run generate-crosswalk.js.`

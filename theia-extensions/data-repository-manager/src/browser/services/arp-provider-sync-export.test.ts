@@ -278,6 +278,7 @@ describe('ARP plugin sync completion', () => {
       },
       htmlGenerator: { generate: () => '<html>Synced crate</html>' },
       loadMaskService: { show: () => ({ update: jest.fn(), dispose: jest.fn() }) },
+      remoteSaveCoordinator: { handles: () => false },
     })
     Object.assign(f.service, { roCratePersistenceService: persistence })
 
