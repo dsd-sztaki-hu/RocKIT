@@ -81,6 +81,7 @@ const runRecovery = async (
   context: RecoveryContext,
 ): Promise<void> => {
   const { electronDiagnostics, rockit, testWorkspace } = context
+  const rootName = path.basename(testWorkspace.path)
   const payloadPath = path.join(testWorkspace.path, payloadName)
   const previewPath = path.join(testWorkspace.path, 'ro-crate-preview.html')
   const ignoredPath = path.join(testWorkspace.path, '.rockit', 'ignored.txt')
@@ -120,7 +121,7 @@ const runRecovery = async (
   await expect(rockit.fileExplorer.fileNode(payloadName)).toBeVisible()
   await expect(rockit.fileExplorer.fileNode('ro-crate-metadata.json')).toBeVisible()
   await expect(rockit.editor.property('@id')).toContainText('./')
-  await expect(rockit.editor.propertyInput('name')).toHaveValue('./')
+  await expect(rockit.editor.propertyInput('name')).toHaveValue(rootName)
 
   await expect
     .poll(() => readRecoveredCrate(testWorkspace.metadataPath), {
@@ -142,6 +143,7 @@ const runRecovery = async (
       root: expect.objectContaining({
         '@id': './',
         '@type': 'Dataset',
+        name: rootName,
       }),
     })
 

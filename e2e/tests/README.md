@@ -31,7 +31,7 @@ verifies the zero-error state and saved JSON without using the network.
 
 `electron-file-omit-include.e2e.spec.ts` omits a real payload in the temporary
 workspace, verifies its ignore rule and metadata removal without deleting the
-file, then includes it back and verifies it remains intentionally undescribed.
+file, then includes it back and verifies its metadata and root reference are restored.
 
 `electron-metadata-recovery.e2e.spec.ts` accepts RocKIT's recovery action for
 both missing and malformed metadata, then verifies the generated crate, preview,

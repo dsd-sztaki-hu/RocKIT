@@ -79,7 +79,7 @@ test.describe('Electron structural recovery: missing graph', () => {
     await rockit.metadataRecovery.generate('invalid')
 
     await expect.poll(() => readCrate(testWorkspace.metadataPath)).toMatchObject({
-      '@context': expect.arrayContaining([context]),
+      '@context': expect.arrayContaining(['https://w3id.org/ro/crate/1.3/context']),
       '@graph': expect.arrayContaining([
         expect.objectContaining({ '@id': metadataName }),
         expect.objectContaining({ '@id': './' }),
