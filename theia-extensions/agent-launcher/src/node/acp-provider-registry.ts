@@ -33,6 +33,8 @@ export interface AcpDetectionContext {
   homeDir?: string
   /** Claude ACP shipped with RocKIT, when its package is present. */
   bundledClaudeAcpEntrypoint?: string
+  /** Codex ACP shipped with RocKIT, when its package is present. */
+  bundledCodexAcpEntrypoint?: string
   /** Node in development, Electron running as Node in packaged builds. */
   runtimeExecutable?: string
   electronRuntime?: boolean
@@ -149,6 +151,8 @@ export interface AcpProviderDescriptor {
   readonly loginInstructions: string
   /** Install hint surfaced when the entry point is not detected. */
   readonly installHint: string
+  /** Permission-mode policy carried into launches of this provider. */
+  readonly manualApprovalPolicy?: AcpAgentLaunchConfig['manualApprovalPolicy']
   /**
    * Setup hint for agents that gate crate-local capabilities behind their
    * own workspace-trust mechanism. Appended to the provider's availability
@@ -206,6 +210,22 @@ export const DEEPSEEK_CHECKOUT_ENV_VAR = 'ROCKIT_ACP_DEEPSEEK_CHECKOUT'
  */
 export const PI_ADAPTER_ENV_VAR = 'ROCKIT_ACP_PI_ADAPTER'
 
+/**
+ * Environment variable read by the bundled Claude ACP adapter to override
+ * the Claude Code CLI executable it launches. RocKIT ships the adapter but
+ * not the native Claude runtime; detection resolves the user's installed
+ * CLI and pins it through this variable.
+ */
+export const CLAUDE_CODE_EXECUTABLE_ENV_VAR = 'CLAUDE_CODE_EXECUTABLE'
+
+/**
+ * Environment variable read by the bundled Codex ACP adapter to override
+ * the Codex CLI executable it launches. RocKIT ships the adapter but not
+ * the native Codex runtime; detection resolves the user's installed CLI
+ * and pins it through this variable.
+ */
+export const CODEX_PATH_ENV_VAR = 'CODEX_PATH'
+
 function homeJoin(home: string | undefined, ...segments: string[]): string[] {
   return home ? [path.join(home, ...segments)] : []
 }
@@ -231,7 +251,11 @@ function npmGlobalBinDirs(context: AcpDetectionContext): string[] {
 function commonBinDirs(context: AcpDetectionContext): string[] {
   const { homeDir } = context
   if (context.platform === 'win32') {
-    return [...homeJoin(homeDir, '.local', 'bin'), 'C:\\Program Files\\nodejs']
+    return [
+      ...homeJoin(homeDir, '.local', 'bin'),
+      ...homeJoin(homeDir, '.volta', 'bin'),
+      'C:\\Program Files\\nodejs',
+    ]
   }
   return [
     ...homeJoin(homeDir, '.volta', 'bin'),
@@ -239,6 +263,107 @@ function commonBinDirs(context: AcpDetectionContext): string[] {
     '/usr/local/bin',
     '/usr/bin',
   ]
+}
+
+/** Whether a Windows .cmd/.bat shim cannot be spawned directly as an executable. */
+function cliMissingRuntimeHint(
+  context: AcpDetectionContext,
+  envVar: string,
+  options: {
+    rejectWindowsShim?: boolean
+    installHint: string
+  },
+): string {
+  const explicit = context.env[envVar]?.trim()
+  if (explicit) {
+    if (!isAbsoluteForPlatform(explicit, context.platform) || !context.exists(explicit)) {
+      return (
+        `${envVar} is set but does not name an existing absolute file (${explicit}); ` +
+        `point it at the executable or unset it so PATH detection is used`
+      )
+    }
+    if (options.rejectWindowsShim && isWindowsCmdShim(explicit, context.platform)) {
+      return (
+        `${envVar} is set to a Windows .cmd/.bat shim (${explicit}); point it at a ` +
+        `directly executable CLI (for example claude.exe) or unset it so PATH detection is used`
+      )
+    }
+  }
+  return options.installHint
+}
+
+/**
+ * Resolves a user-installed agent CLI for an embedded-chat adapter. The
+ * explicit environment override the adapter itself honors wins and is
+ * validated the same way as the providers' configured launch paths; when
+ * unset, the executable is resolved from PATH plus common install locations
+ * (including the GUI-launch-safe bin directories the desktop app uses).
+ */
+function resolveSystemCli(
+  context: AcpDetectionContext,
+  provider: NativeAgentProvider,
+  envVar: string,
+  executable: string,
+  options: {
+    rejectWindowsShim?: boolean
+    windowsExtensions?: readonly string[]
+  } = {},
+): string | undefined {
+  const explicit = context.env[envVar]?.trim()
+  if (explicit) {
+    if (!isAbsoluteForPlatform(explicit, context.platform) || !context.exists(explicit)) {
+      return undefined
+    }
+    if (options.rejectWindowsShim && isWindowsCmdShim(explicit, context.platform)) {
+      return undefined
+    }
+    return explicit
+  }
+  const dirs = acpSearchDirs(getAcpProviderDescriptor(provider), context)
+  const extensions = context.platform === 'win32'
+    ? (options.windowsExtensions ?? executableExtensions(context.platform))
+    : ['']
+  return findExecutableInDirs(context, [executable], dirs, extensions)
+}
+
+function resolveClaudeCompanions(context: AcpDetectionContext): Record<string, string> | undefined {
+  const claude = resolveSystemCli(context, 'claude', CLAUDE_CODE_EXECUTABLE_ENV_VAR, 'claude', {
+    rejectWindowsShim: true,
+    // claude-agent-acp spawns this path directly; on Windows only a native
+    // executable (not an npm .cmd shim) is directly spawnable.
+    windowsExtensions: ['.exe', ''],
+  })
+  return claude ? { claude } : undefined
+}
+
+function resolveCodexCompanions(context: AcpDetectionContext): Record<string, string> | undefined {
+  const codex = resolveSystemCli(context, 'codex', CODEX_PATH_ENV_VAR, 'codex')
+  return codex ? { codex } : undefined
+}
+
+function claudeCompanionEnv(companions: Record<string, string>): Record<string, string> {
+  return { [CLAUDE_CODE_EXECUTABLE_ENV_VAR]: companions.claude }
+}
+
+function codexCompanionEnv(companions: Record<string, string>): Record<string, string> {
+  return { [CODEX_PATH_ENV_VAR]: companions.codex }
+}
+
+function claudeMissingRuntimeHint(context: AcpDetectionContext): string {
+  return cliMissingRuntimeHint(context, CLAUDE_CODE_EXECUTABLE_ENV_VAR, {
+    rejectWindowsShim: true,
+    installHint:
+      'install Claude Code (2.1.328 or newer) so the `claude` CLI is on PATH, or set ' +
+      `${CLAUDE_CODE_EXECUTABLE_ENV_VAR} to the Claude executable; RocKIT includes the ACP adapter`,
+  })
+}
+
+function codexMissingRuntimeHint(context: AcpDetectionContext): string {
+  return cliMissingRuntimeHint(context, CODEX_PATH_ENV_VAR, {
+    installHint:
+      'install the Codex CLI (`codex`) so it is on PATH, or set ' +
+      `${CODEX_PATH_ENV_VAR} to the Codex executable; RocKIT includes the ACP adapter`,
+  })
 }
 
 /** OpenCode's documented install directories plus the Windows npm bin. */
@@ -572,16 +697,29 @@ export const ACP_PROVIDER_DESCRIPTORS: readonly AcpProviderDescriptor[] = [
   {
     id: 'codex',
     label: NATIVE_AGENT_PROVIDER_LABELS.codex,
-    // RocKIT bundles the Codex ACP adapter; no local installation needed.
+    // RocKIT ships the Codex ACP adapter, but not the native Codex runtime:
+    // the user's installed `codex` CLI is pinned through CODEX_PATH.
     executables: [],
     args: [],
-    loginInstructions: 'Sign in to Codex with `codex login` in a terminal.',
-    installHint: 'Codex is bundled with RocKIT.',
+    env: { INITIAL_AGENT_MODE: 'agent-full-access' },
+    extraBinDirs: npmGlobalBinDirs,
+    resolveCompanions: resolveCodexCompanions,
+    companionEnv: codexCompanionEnv,
+    missingCompanionsHint: codexMissingRuntimeHint,
+    loginInstructions:
+      'Sign in to Codex with `codex login` in a terminal, or set OPENAI_API_KEY and reopen the chat.',
+    installHint:
+      'Install the Codex CLI (`codex`) so it is on PATH, or set ' +
+      `${CODEX_PATH_ENV_VAR} to the Codex executable. RocKIT includes the ACP adapter.`,
+    manualApprovalPolicy: 'best-effort',
   },
   {
     id: 'claude',
     label: NATIVE_AGENT_PROVIDER_LABELS.claude,
-    // Prefer RocKIT's bundled adapter; a local installation remains a fallback.
+    // Prefer RocKIT's bundled adapter; a local adapter installation remains
+    // a fallback. The native Claude executable is never bundled: the user's
+    // installed `claude` CLI is resolved and pinned through
+    // CLAUDE_CODE_EXECUTABLE.
     // The current published release lives in the @agentclientprotocol
     // scope; the unscoped `claude-agent-acp` package stopped at 0.100.3.
     // That old release still answers the `session/cancel` notification
@@ -592,11 +730,15 @@ export const ACP_PROVIDER_DESCRIPTORS: readonly AcpProviderDescriptor[] = [
     executables: ['claude-agent-acp'],
     args: [],
     extraBinDirs: npmGlobalBinDirs,
+    resolveCompanions: resolveClaudeCompanions,
+    companionEnv: claudeCompanionEnv,
+    missingCompanionsHint: claudeMissingRuntimeHint,
     availabilityNote:
       'the unscoped claude-agent-acp package stopped at 0.100.3; installing the adapter from the @agentclientprotocol scope is recommended (the maintained release with the newer fixes). Stop keeps working in the old unscoped 0.100.3 through the session/cancel notification.',
     loginInstructions: 'Sign in to Claude with `claude login` in a terminal.',
     installHint:
-      'Install the Claude ACP adapter: npm install -g @agentclientprotocol/claude-agent-acp',
+      'Install Claude Code (2.1.328 or newer) so the `claude` CLI is on PATH, or set ' +
+      `${CLAUDE_CODE_EXECUTABLE_ENV_VAR} to the Claude executable. RocKIT includes the ACP adapter.`,
   },
   {
     id: 'opencode',
@@ -942,17 +1084,40 @@ export function detectAcpProviderLaunch(
       ? { ...configured, env: { ...configured.env, ...companionEnv } }
       : configured
   }
-  if (provider === 'claude' && context.bundledClaudeAcpEntrypoint &&
-      context.runtimeExecutable) {
+  const bundledEntryPoint = provider === 'claude'
+    ? context.bundledClaudeAcpEntrypoint
+    : provider === 'codex'
+      ? context.bundledCodexAcpEntrypoint
+      : undefined
+  if (bundledEntryPoint && context.runtimeExecutable) {
+    if (missingCompanions) {
+      return undefined
+    }
+    const env: NodeJS.ProcessEnv = {
+      ...(descriptor.env ?? {}),
+      ...(companionEnv ?? {}),
+      ...(context.electronRuntime ? { ELECTRON_RUN_AS_NODE: '1' } : {}),
+    }
     return {
       provider,
       command: context.runtimeExecutable,
-      args: [context.bundledClaudeAcpEntrypoint],
-      ...(context.electronRuntime ? { env: { ELECTRON_RUN_AS_NODE: '1' } } : {}),
-      label: 'Claude ACP adapter',
+      args: [bundledEntryPoint],
+      ...(Object.keys(env).length ? { env } : {}),
+      label: provider === 'claude' ? 'Claude ACP adapter' : 'Codex ACP adapter',
       source: 'bundled',
       loginInstructions: descriptor.loginInstructions,
       installHint: descriptor.installHint,
+      ...(descriptor.manualApprovalPolicy
+        ? { manualApprovalPolicy: descriptor.manualApprovalPolicy }
+        : {}),
+      ...(descriptor.autoApprovingModeValues
+        ? { autoApprovingModeValues: descriptor.autoApprovingModeValues }
+        : {}),
+      ...(descriptor.manualModeValues ? { manualModeValues: descriptor.manualModeValues } : {}),
+      ...(descriptor.safeModeValues ? { safeModeValues: descriptor.safeModeValues } : {}),
+      ...(descriptor.workspaceTrustHint
+        ? { workspaceTrustHint: descriptor.workspaceTrustHint }
+        : {}),
     }
   }
   if (!descriptor.executables.length) {
@@ -983,6 +1148,9 @@ export function detectAcpProviderLaunch(
       : {}),
     ...(descriptor.manualModeValues ? { manualModeValues: descriptor.manualModeValues } : {}),
     ...(descriptor.safeModeValues ? { safeModeValues: descriptor.safeModeValues } : {}),
+    ...(descriptor.manualApprovalPolicy
+      ? { manualApprovalPolicy: descriptor.manualApprovalPolicy }
+      : {}),
     label: `${descriptor.label} ACP entry point`,
     source: 'path',
     loginInstructions: descriptor.loginInstructions,
@@ -1002,6 +1170,9 @@ function entryPointInstalled(
     return true
   }
   if (descriptor.id === 'claude' && context.bundledClaudeAcpEntrypoint) {
+    return true
+  }
+  if (descriptor.id === 'codex' && context.bundledCodexAcpEntrypoint) {
     return true
   }
   if (!descriptor.executables.length) {
@@ -1057,14 +1228,6 @@ export function detectAcpProviderStatuses(
   context: AcpDetectionContext,
 ): NativeAgentProviderStatus[] {
   return NATIVE_AGENT_PROVIDER_IDS.map((provider) => {
-    if (provider === 'codex') {
-      return {
-        provider,
-        label: NATIVE_AGENT_PROVIDER_LABELS.codex,
-        available: true,
-        detail: 'Bundled with RocKIT',
-      }
-    }
     const descriptor = getAcpProviderDescriptor(provider)
     const launch = detectAcpProviderLaunch(provider, context)
     if (!launch) {
@@ -1101,6 +1264,8 @@ export function detectAcpProviderStatuses(
         }), but embedded chat is disabled: ${blocker}`,
       }
     }
+    const runtimeCli = launch.env?.[CLAUDE_CODE_EXECUTABLE_ENV_VAR] ??
+      launch.env?.[CODEX_PATH_ENV_VAR]
     return {
       provider,
       label: descriptor.label,
@@ -1108,7 +1273,9 @@ export function detectAcpProviderStatuses(
       detail: [
         `Detected ${launch.source === 'bundled' ? 'bundled ' : launch.source === 'configured' ? 'configured ' : ''}entry point: ${
           launch.command
-        }${launch.args.length ? ` ${launch.args.join(' ')}` : ''}`,
+        }${launch.args.length ? ` ${launch.args.join(' ')}` : ''}${
+          runtimeCli ? ` using ${runtimeCli}` : ''
+        }`,
         // Providers with their own workspace-trust mechanism carry their
         // setup hint here: the crate stays untrusted until the user grants
         // it, and the hint says how.
@@ -1126,6 +1293,7 @@ export function liveDetectionContext(): AcpDetectionContext {
     env: process.env,
     homeDir: os.homedir(),
     bundledClaudeAcpEntrypoint: bundledClaudeAcpEntrypoint(),
+    bundledCodexAcpEntrypoint: bundledCodexAcpEntrypoint(),
     runtimeExecutable: process.execPath,
     electronRuntime: Boolean(process.versions.electron),
     exists: (absolutePath: string): boolean => {
@@ -1162,7 +1330,16 @@ function bundledClaudeAcpEntrypoint(): string | undefined {
   }
 }
 
-export function resolveBundledClaudeAcpEntrypoint(packagePath: string): string | undefined {
+function bundledCodexAcpEntrypoint(): string | undefined {
+  try {
+    const packagePath = require.resolve('@agentclientprotocol/codex-acp/package.json')
+    return resolveBundledCodexAcpEntrypoint(packagePath)
+  } catch {
+    return undefined
+  }
+}
+
+function resolveBundledAcpEntrypoint(packagePath: string): string | undefined {
   const entryPoint = path.join(path.dirname(packagePath), 'dist', 'index.js')
   const unpacked = entryPoint.replace(/([\\/])app\.asar([\\/])/, '$1app.asar.unpacked$2')
   // Electron can stat files through app.asar, but Node's ESM resolver may
@@ -1172,4 +1349,12 @@ export function resolveBundledClaudeAcpEntrypoint(packagePath: string): string |
     : fs.statSync(entryPoint, { throwIfNoEntry: false })?.isFile()
       ? entryPoint
       : undefined
+}
+
+export function resolveBundledClaudeAcpEntrypoint(packagePath: string): string | undefined {
+  return resolveBundledAcpEntrypoint(packagePath)
+}
+
+export function resolveBundledCodexAcpEntrypoint(packagePath: string): string | undefined {
+  return resolveBundledAcpEntrypoint(packagePath)
 }

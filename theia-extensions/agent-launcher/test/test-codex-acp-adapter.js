@@ -14,7 +14,11 @@ function makeAdapter() {
   }
   const record = { session, providerSessionId: 'acp-session' }
   let published = 0
-  const adapter = new CodexAcpAdapter(record, () => published++)
+  const adapter = new CodexAcpAdapter(
+    record,
+    () => published++,
+    codexAcpLaunchConfig('/test/codex'),
+  )
   const update = (body) =>
     adapter.handleMessage({
       jsonrpc: '2.0',
@@ -242,9 +246,10 @@ test('the bundled Codex launch opts into best-effort manual approval explicitly'
   // shared client's auto-approving-mode detection not matching
   // "agent-full-access" — externally detected providers keep the
   // fail-closed default.
-  const launch = codexAcpLaunchConfig()
+  const launch = codexAcpLaunchConfig('/test/codex')
   assert.equal(launch.manualApprovalPolicy, 'best-effort')
   assert.equal(launch.env.INITIAL_AGENT_MODE, 'agent-full-access')
+  assert.equal(launch.env.CODEX_PATH, '/test/codex')
 })
 
 test('a best-effort launch records an unswitchable auto mode instead of failing', () => {

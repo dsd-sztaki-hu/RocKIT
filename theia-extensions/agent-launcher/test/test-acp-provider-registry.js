@@ -5,6 +5,8 @@ const path = require('node:path')
 const test = require('node:test')
 const {
   ACP_PROVIDER_DESCRIPTORS,
+  CLAUDE_CODE_EXECUTABLE_ENV_VAR,
+  CODEX_PATH_ENV_VAR,
   DEEPSEEK_CHECKOUT_ENV_VAR,
   PI_ADAPTER_ENV_VAR,
   detectAcpProviderLaunch,
@@ -107,32 +109,199 @@ test('windows shims and spaced installation paths resolve and quote correctly', 
 
 test('missing or uninstalled entry points are unavailable with an install hint', () => {
   const context = makeContext()
-  for (const provider of ['claude', 'opencode', 'gemini', 'antigravity', 'qwen', 'zcode', 'pi']) {
+  for (const provider of ['codex', 'claude', 'opencode', 'gemini', 'antigravity', 'qwen', 'zcode', 'pi']) {
     const launch = detectAcpProviderLaunch(provider, context)
     assert.equal(launch, undefined, `${provider} without an installation is not detected`)
   }
   const statuses = detectAcpProviderStatuses(context)
   const claude = statuses.find((status) => status.provider === 'claude')
   assert.equal(claude.available, false)
-  assert.match(claude.detail, /claude-agent-acp/)
+  assert.match(claude.detail, /Claude Code|CLAUDE_CODE_EXECUTABLE/)
+  const codex = statuses.find((status) => status.provider === 'codex')
+  assert.equal(codex.available, false)
+  assert.match(codex.detail, /Codex CLI|CODEX_PATH/)
 })
 
-test('bundled Claude ACP works without a global adapter or system Node', () => {
+test('bundled Claude ACP uses the user Claude CLI without a global adapter or system Node', () => {
   const entryPoint = '/app/app.asar.unpacked/node_modules/@agentclientprotocol/claude-agent-acp/dist/index.js'
+  const claude = '/opt/agents/claude'
   const context = makeContext({
+    env: { PATH: '/opt/agents' },
     bundledClaudeAcpEntrypoint: entryPoint,
     runtimeExecutable: '/app/rockit',
     electronRuntime: true,
-    exists: (candidate) => candidate === entryPoint,
+    exists: (candidate) => candidate === entryPoint || candidate === claude,
   })
   const launch = detectAcpProviderLaunch('claude', context)
   assert.equal(launch.source, 'bundled')
   assert.equal(launch.command, '/app/rockit')
   assert.deepEqual(launch.args, [entryPoint])
   assert.equal(launch.env.ELECTRON_RUN_AS_NODE, '1')
+  assert.equal(launch.env[CLAUDE_CODE_EXECUTABLE_ENV_VAR], claude)
   const status = detectAcpProviderStatuses(context).find((item) => item.provider === 'claude')
   assert.equal(status.available, true)
   assert.match(status.detail, /bundled entry point/)
+  assert.match(status.detail, /using \/opt\/agents\/claude/)
+
+  // The adapter alone is not enough: without the user's Claude CLI the
+  // provider stays unavailable and names the missing runtime.
+  const missingCli = detectAcpProviderLaunch('claude', makeContext({
+    env: { PATH: '/opt/agents' },
+    bundledClaudeAcpEntrypoint: entryPoint,
+    runtimeExecutable: '/app/rockit',
+    electronRuntime: true,
+    exists: (candidate) => candidate === entryPoint,
+  }))
+  assert.equal(missingCli, undefined)
+  const missingStatus = detectAcpProviderStatuses(makeContext({
+    env: { PATH: '/opt/agents' },
+    bundledClaudeAcpEntrypoint: entryPoint,
+    runtimeExecutable: '/app/rockit',
+    electronRuntime: true,
+    exists: (candidate) => candidate === entryPoint,
+  })).find((item) => item.provider === 'claude')
+  assert.equal(missingStatus.available, false)
+  assert.match(missingStatus.detail, /runtime is missing/)
+  assert.match(missingStatus.detail, /Claude Code/)
+})
+
+test('bundled Codex ACP uses the user Codex CLI and pins CODEX_PATH', () => {
+  const entryPoint = '/app/app.asar.unpacked/node_modules/@agentclientprotocol/codex-acp/dist/index.js'
+  const codex = '/opt/agents/codex'
+  const context = makeContext({
+    env: { PATH: '/opt/agents' },
+    bundledCodexAcpEntrypoint: entryPoint,
+    runtimeExecutable: '/app/rockit',
+    electronRuntime: true,
+    exists: (candidate) => candidate === entryPoint || candidate === codex,
+  })
+  const launch = detectAcpProviderLaunch('codex', context)
+  assert.equal(launch.source, 'bundled')
+  assert.equal(launch.command, '/app/rockit')
+  assert.deepEqual(launch.args, [entryPoint])
+  assert.equal(launch.env.ELECTRON_RUN_AS_NODE, '1')
+  assert.equal(launch.env[CODEX_PATH_ENV_VAR], codex)
+  assert.equal(launch.env.INITIAL_AGENT_MODE, 'agent-full-access')
+  assert.equal(launch.manualApprovalPolicy, 'best-effort')
+  const status = detectAcpProviderStatuses(context).find((item) => item.provider === 'codex')
+  assert.equal(status.available, true)
+  assert.match(status.detail, /bundled entry point/)
+  assert.match(status.detail, /using \/opt\/agents\/codex/)
+
+  // Without the user's Codex CLI the adapter alone cannot run.
+  const missingStatus = detectAcpProviderStatuses(makeContext({
+    env: { PATH: '/opt/agents' },
+    bundledCodexAcpEntrypoint: entryPoint,
+    runtimeExecutable: '/app/rockit',
+    electronRuntime: true,
+    exists: (candidate) => candidate === entryPoint,
+  })).find((item) => item.provider === 'codex')
+  assert.equal(missingStatus.available, false)
+  assert.match(missingStatus.detail, /runtime is missing/)
+  assert.match(missingStatus.detail, /Codex CLI/)
+})
+
+test('explicit Claude and Codex CLI overrides are validated on every platform', () => {
+  const claude = '/opt/claude/bin/claude'
+  const codex = '/opt/codex/bin/codex'
+  const base = {
+    bundledClaudeAcpEntrypoint: '/app/claude-agent-acp/dist/index.js',
+    bundledCodexAcpEntrypoint: '/app/codex-acp/dist/index.js',
+    runtimeExecutable: '/app/rockit',
+    electronRuntime: true,
+  }
+  const valid = makeContext({
+    ...base,
+    env: {
+      PATH: '/usr/bin',
+      [CLAUDE_CODE_EXECUTABLE_ENV_VAR]: claude,
+      [CODEX_PATH_ENV_VAR]: codex,
+    },
+    exists: (candidate) =>
+      candidate === claude || candidate === codex ||
+      candidate === base.bundledClaudeAcpEntrypoint ||
+      candidate === base.bundledCodexAcpEntrypoint,
+  })
+  assert.equal(
+    detectAcpProviderLaunch('claude', valid).env[CLAUDE_CODE_EXECUTABLE_ENV_VAR],
+    claude,
+  )
+  assert.equal(detectAcpProviderLaunch('codex', valid).env[CODEX_PATH_ENV_VAR], codex)
+
+  // A set-but-broken override is reported as the misconfiguration instead
+  // of silently falling back to PATH.
+  const broken = makeContext({
+    ...base,
+    env: {
+      PATH: '/opt/agents',
+      [CLAUDE_CODE_EXECUTABLE_ENV_VAR]: 'relative/claude',
+      [CODEX_PATH_ENV_VAR]: '/opt/missing/codex',
+    },
+    exists: (candidate) =>
+      candidate === '/opt/agents/claude' || candidate === '/opt/agents/codex',
+  })
+  const claudeStatus = detectAcpProviderStatuses(broken).find((item) => item.provider === 'claude')
+  assert.equal(claudeStatus.available, false)
+  assert.match(claudeStatus.detail, /CLAUDE_CODE_EXECUTABLE is set but does not name an existing absolute file/)
+  const codexStatus = detectAcpProviderStatuses(broken).find((item) => item.provider === 'codex')
+  assert.equal(codexStatus.available, false)
+  assert.match(codexStatus.detail, /CODEX_PATH is set but does not name an existing absolute file/)
+
+  // Windows: Codex accepts npm .cmd shims through its cross-spawn launch;
+  // Claude needs a native executable because its adapter spawns the CLI
+  // directly.
+  const windows = makeContext({
+    platform: 'win32',
+    env: { PATH: 'C:\\Tools' },
+    bundledClaudeAcpEntrypoint: 'C:\\app\\claude-acp\\dist\\index.js',
+    bundledCodexAcpEntrypoint: 'C:\\app\\codex-acp\\dist\\index.js',
+    runtimeExecutable: 'C:\\app\\rockit.exe',
+    exists: (candidate) =>
+      candidate === path.join('C:\\Tools', 'claude.exe') ||
+      candidate === path.join('C:\\Tools', 'claude.cmd') ||
+      candidate === path.join('C:\\Tools', 'codex.cmd') ||
+      candidate === 'C:\\app\\claude-acp\\dist\\index.js' ||
+      candidate === 'C:\\app\\codex-acp\\dist\\index.js',
+  })
+  assert.equal(
+    detectAcpProviderLaunch('codex', windows).env[CODEX_PATH_ENV_VAR],
+    path.join('C:\\Tools', 'codex.cmd'),
+  )
+  assert.equal(
+    detectAcpProviderLaunch('claude', windows).env[CLAUDE_CODE_EXECUTABLE_ENV_VAR],
+    path.join('C:\\Tools', 'claude.exe'),
+  )
+  const shimOnly = makeContext({
+    platform: 'win32',
+    env: { PATH: 'C:\\Tools' },
+    bundledClaudeAcpEntrypoint: 'C:\\app\\claude-acp\\dist\\index.js',
+    runtimeExecutable: 'C:\\app\\rockit.exe',
+    exists: (candidate) =>
+      candidate === path.join('C:\\Tools', 'claude.cmd') ||
+      candidate === 'C:\\app\\claude-acp\\dist\\index.js',
+  })
+  assert.equal(detectAcpProviderLaunch('claude', shimOnly), undefined)
+  const shimStatus = detectAcpProviderStatuses(shimOnly).find((item) => item.provider === 'claude')
+  assert.equal(shimStatus.available, false)
+  assert.match(shimStatus.detail, /Claude Code|CLAUDE_CODE_EXECUTABLE/)
+
+  const shimOverride = makeContext({
+    platform: 'win32',
+    env: {
+      PATH: 'C:\\Tools',
+      [CLAUDE_CODE_EXECUTABLE_ENV_VAR]: 'C:\\Tools\\claude.cmd',
+    },
+    bundledClaudeAcpEntrypoint: 'C:\\app\\claude-acp\\dist\\index.js',
+    runtimeExecutable: 'C:\\app\\rockit.exe',
+    exists: (candidate) =>
+      candidate === 'C:\\Tools\\claude.cmd' ||
+      candidate === 'C:\\app\\claude-acp\\dist\\index.js',
+  })
+  const shimOverrideStatus = detectAcpProviderStatuses(shimOverride).find(
+    (item) => item.provider === 'claude',
+  )
+  assert.equal(shimOverrideStatus.available, false)
+  assert.match(shimOverrideStatus.detail, /CLAUDE_CODE_EXECUTABLE is set to a Windows \.cmd\/\.bat shim/)
 })
 
 test('packaged Claude ACP launches from app.asar.unpacked', () => {
@@ -168,9 +337,6 @@ test('agent settings folders never make a provider available', () => {
   })
   const statuses = detectAcpProviderStatuses(context)
   for (const status of statuses) {
-    if (status.provider === 'codex') {
-      continue
-    }
     assert.equal(
       status.available,
       false,
@@ -204,13 +370,6 @@ test('refresh picks up installations and removals', () => {
   installed.delete(path.join(binDir, 'opencode'))
   statuses = detectAcpProviderStatuses(context)
   assert.equal(statuses.find((status) => status.provider === 'opencode').available, false)
-})
-
-test('bundled Codex is always available', () => {
-  const statuses = detectAcpProviderStatuses(makeContext())
-  const codex = statuses.find((status) => status.provider === 'codex')
-  assert.equal(codex.available, true)
-  assert.equal(codex.detail, 'Bundled with RocKIT')
 })
 
 test('DeepSeek Harness resolves a configured checkout or an installed dsh', () => {
@@ -587,7 +746,9 @@ test('the ZCode launch carries its verified permission-mode vocabulary', () => {
     'claude',
     makeContext({
       env: { PATH: `/usr/bin:${dir}` },
-      exists: (candidate) => candidate === path.join(dir, 'claude-agent-acp'),
+      exists: (candidate) =>
+        candidate === path.join(dir, 'claude-agent-acp') ||
+        candidate === path.join(dir, 'claude'),
     }),
   )
   assert.equal(claude.autoApprovingModeValues, undefined)
@@ -929,10 +1090,11 @@ test('a production-shaped DeepSeek checkout directory resolves as available', ()
 
     const context = liveDetectionContext()
     context.env = {
-      PATH: `${binDir}${path.delimiter}${process.env.PATH ?? ''}`,
+      PATH: binDir,
       LOCALAPPDATA: checkout,
       [DEEPSEEK_CHECKOUT_ENV_VAR]: checkout,
     }
+    context.homeDir = path.join(checkout, 'home')
     const launch = detectAcpProviderLaunch('deepseek', context)
     assert.ok(launch, 'the checkout directory resolves the configured launch')
     assert.equal(launch.source, 'configured')
@@ -949,10 +1111,11 @@ test('a production-shaped DeepSeek checkout directory resolves as available', ()
     // A plain file at the checkout path is not a source checkout.
     const fileContext = liveDetectionContext()
     fileContext.env = {
-      PATH: `${binDir}${path.delimiter}${process.env.PATH ?? ''}`,
+      PATH: binDir,
       LOCALAPPDATA: checkout,
       [DEEPSEEK_CHECKOUT_ENV_VAR]: pnpm,
     }
+    fileContext.homeDir = path.join(checkout, 'home')
     assert.equal(detectAcpProviderLaunch('deepseek', fileContext), undefined)
   } finally {
     fs.rmSync(checkout, { recursive: true, force: true })

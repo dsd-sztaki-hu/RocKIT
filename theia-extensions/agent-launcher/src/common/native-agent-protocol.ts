@@ -68,9 +68,10 @@ export type NativeAgentNoticeKind = 'read-only' | 'new-provider-session'
 
 /**
  * Embedded-chat availability of one provider, resolved from the locally
- * installed ACP entry point. A settings folder or an installed underlying CLI
- * never makes a provider available; only a usable local ACP entry point (or
- * RocKIT's bundled Codex adapter) does.
+ * installed ACP entry point and, for Codex and Claude, the user-installed
+ * CLI the adapter launches. A settings folder or an installed underlying CLI
+ * alone never makes a provider available; the adapter must also be present
+ * (RocKIT ships the Codex and Claude ACP adapters).
  */
 export interface NativeAgentProviderStatus {
   provider: NativeAgentProvider

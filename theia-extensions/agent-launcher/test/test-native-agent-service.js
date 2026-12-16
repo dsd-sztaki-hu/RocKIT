@@ -68,6 +68,18 @@ async function waitFor(predicate, label, timeoutMs = 5000) {
  */
 async function withService(run) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rockit-agent-service-test-'))
+  const binDir = path.join(dir, 'bin')
+  fs.mkdirSync(binDir, { recursive: true })
+  fixtureExecutable(binDir, 'codex')
+  if (process.platform === 'win32') {
+    // Claude is spawned directly by its adapter/SDK; its Windows resolver
+    // accepts native executables, not npm .cmd shims.
+    fs.writeFileSync(path.join(binDir, 'claude.exe'), '')
+  } else {
+    fixtureExecutable(binDir, 'claude')
+  }
+  const previousPath = process.env.PATH
+  process.env.PATH = prependFixturePath(binDir, previousPath)
   const service = new NativeAgentServiceImpl()
   // Service tests use synthetic provider installs; exercise Gemini's real
   // handshake probe separately instead of spawning the host's CLI on every scan.
@@ -78,7 +90,20 @@ async function withService(run) {
   try {
     return await run(service)
   } finally {
+    process.env.PATH = previousPath
     fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+  }
+}
+
+function isolateFromHostZcodeBundle(service) {
+  const detectionContext = service.detectionContext.bind(service)
+  service.detectionContext = () => {
+    const context = detectionContext()
+    return {
+      ...context,
+      exists: (candidate) =>
+        !candidate.startsWith('/Applications/ZCode.app/') && context.exists(candidate),
+    }
   }
 }
 
@@ -311,7 +336,7 @@ test('shutdown falls back to graceful dispose without the hard path', async () =
   })
 })
 
-test('provider statuses cover all nine IDs; Codex is bundled', async () => {
+test('provider statuses cover all nine IDs; missing CLIs stay unavailable', async () => {
   await withService(async (service) => {
     service.detectionContext = () => ({ platform: 'linux', env: { PATH: '/none' }, exists: () => false })
     const statuses = await service.listAcpProviders()
@@ -320,7 +345,9 @@ test('provider statuses cover all nine IDs; Codex is bundled', async () => {
       statuses.map((status) => status.provider),
       ['codex', 'claude', 'opencode', 'gemini', 'antigravity', 'qwen', 'deepseek', 'zcode', 'pi'],
     )
-    assert.equal(statuses.find((status) => status.provider === 'codex').available, true)
+    const codex = statuses.find((status) => status.provider === 'codex')
+    assert.equal(codex.available, false)
+    assert.match(codex.detail, /Codex CLI|CODEX_PATH|runtime is missing/)
     const refreshed = await service.refreshAcpProviders()
     assert.equal(refreshed.length, 9)
   })
@@ -341,6 +368,7 @@ test('reasoning level changes route to the live ACP adapter', async () => {
 
 test('starting a chat with an undetected provider fails with its install hint', async () => {
   await withService(async (service) => {
+    isolateFromHostZcodeBundle(service)
     await assert.rejects(
       service.startSession({ provider: 'zcode', cwd: '/tmp/crate' }),
       /ZCode is not available for embedded chat\..*zcode-acp-server/,
@@ -350,7 +378,7 @@ test('starting a chat with an undetected provider fails with its install hint', 
     service.detectProviderLaunch = () => undefined
     await assert.rejects(
       service.startSession({ provider: 'claude', cwd: '/tmp/crate' }),
-      /Claude is not available for embedded chat\..*claude-agent-acp/,
+      /Claude is not available for embedded chat\..*(Claude Code|CLAUDE_CODE_EXECUTABLE)/,
     )
   })
 })
@@ -430,6 +458,7 @@ test('ZCode with only the bridge installed names the missing headless CLI', asyn
   process.env.PATH = prependFixturePath(binDir, previousPath)
   try {
     await withService(async (service) => {
+      isolateFromHostZcodeBundle(service)
       await assert.rejects(
         service.startSession({ provider: 'zcode', cwd: '/tmp/crate' }),
         /ZCode is not available for embedded chat\./,
@@ -566,6 +595,7 @@ test('claude launches its bundled adapter through the shared ACP client', async 
       assert.equal(adapter.launchConfig.command, process.execPath)
       assert.match(adapter.launchConfig.args[0], /claude-agent-acp[\\/]dist[\\/]index\.js$/)
       assert.equal(adapter.launchConfig.source, 'bundled')
+      assert.match(adapter.launchConfig.env.CLAUDE_CODE_EXECUTABLE, /claude(\.exe)?$/)
       assert.match(adapter.launchConfig.loginInstructions, /claude login/)
 
       // SDK-era history: readable transcripts, never a provider session id.
@@ -619,6 +649,18 @@ test('claude launches its bundled adapter through the shared ACP client', async 
         true,
         'the transcript fallback is armed for the next prompt',
       )
+  })
+})
+
+test('codex launches its bundled adapter with the user Codex CLI', async () => {
+  await withService(async (service) => {
+    const session = await service.startSession({ provider: 'codex', cwd: '/tmp/crate' })
+    const adapter = service.sessions.get(session.id).adapter
+    assert.equal(adapter.launchConfig.source, 'bundled')
+    assert.match(adapter.launchConfig.args[0], /codex-acp[\\/]dist[\\/]index\.js$/)
+    assert.match(adapter.launchConfig.env.CODEX_PATH, /codex(\.cmd)?$/)
+    assert.equal(adapter.launchConfig.env.INITIAL_AGENT_MODE, 'agent-full-access')
+    assert.equal(adapter.launchConfig.manualApprovalPolicy, 'best-effort')
   })
 })
 
@@ -874,7 +916,7 @@ test('a stored chat stays readable when its provider entry point is gone', async
     // Sending explains what is missing instead of failing silently.
     const afterSend = await service.sendMessage({ sessionId: resumed.id, text: 'hello' })
     assert.equal(afterSend.status, 'error')
-    assert.match(afterSend.lastError, /Claude is not available for embedded chat\..*claude-agent-acp/)
+    assert.match(afterSend.lastError, /Claude is not available for embedded chat\..*(Claude Code|CLAUDE_CODE_EXECUTABLE)/)
 
     // New chats for the missing provider keep failing at the gate.
     await assert.rejects(

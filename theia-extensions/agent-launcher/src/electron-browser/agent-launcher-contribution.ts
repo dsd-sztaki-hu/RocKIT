@@ -384,7 +384,8 @@ export class AgentLauncherContribution implements MenuContribution, CommandContr
   protected homeDirPath: string | undefined
   /**
    * Embedded-chat availability per provider, resolved by the backend from the
-   * locally installed ACP entry points. Bundled Codex is always available.
+   * locally installed ACP entry points and, for Codex and Claude, the
+   * user-installed CLIs their adapters launch.
    */
   protected readonly acpAvailability = new Map<NativeAgentProvider, boolean>()
   /** Last provider statuses, kept for actionable unavailability messages. */
@@ -679,11 +680,12 @@ export class AgentLauncherContribution implements MenuContribution, CommandContr
       return false
     }
     // Every provider's embedded chat requires the backend to have detected
-    // its usable local ACP entry point (bundled Codex always is). A
-    // provider whose entry point is gone stays reachable through its
-    // saved chats for this crate: they open read-only, so the stored
-    // history survives the installation instead of the entry disappearing
-    // with it. New chats remain installed-only (the backend gate).
+    // its usable local ACP entry point and, for Codex and Claude, the
+    // user's installed CLI. A provider whose entry point is gone stays
+    // reachable through its saved chats for this crate: they open
+    // read-only, so the stored history survives the installation instead
+    // of the entry disappearing with it. New chats remain installed-only
+    // (the backend gate).
     if (this.acpAvailability.get(agentId) === true) {
       return true
     }

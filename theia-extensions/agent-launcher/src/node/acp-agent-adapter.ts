@@ -678,8 +678,8 @@ export class AcpAgentAdapter implements Adapter {
    * one agent-side method the peer advertised. Only browser-driven methods
    * are chosen — methods that would hand RocKIT a credential (API keys,
    * tokens) are skipped, so no secret ever passes through RocKIT. The
-   * bundled Codex adapter, for example, opens the ChatGPT sign-in page
-   * itself, which works on a fresh installation without a standalone CLI.
+   * Codex adapter, for example, opens the ChatGPT sign-in page itself
+   * through the user's installed Codex CLI.
    *
    * Serialized with startup: while a sign-in is pending, no prompt dispatch
    * or session setup runs on this adapter (see `runExclusive`).

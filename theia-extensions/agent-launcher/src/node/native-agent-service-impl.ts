@@ -58,41 +58,59 @@ type StoredNativeChatSession = NativeChatSessionIndex & {
 /**
  * Codex embedded chat on the shared ACP client. Process launch details are
  * provider configuration; all ACP message handling lives in
- * {@link AcpAgentAdapter}. The adapter package includes the matching Codex
- * runtime, so Electron is used as Node in packaged builds and no system Node
- * installation is needed.
+ * {@link AcpAgentAdapter}. RocKIT ships the ACP adapter JavaScript package
+ * while the native Codex runtime comes from the user's installed `codex`
+ * CLI (pinned through CODEX_PATH). Electron is used as Node in packaged
+ * builds, so no system Node installation is needed for the adapter itself.
  */
 export class CodexAcpAdapter extends AcpAgentAdapter {
-  constructor(record: SessionRecord, publish: () => void) {
-    super(codexAcpLaunchConfig(), record, publish)
+  constructor(
+    record: SessionRecord,
+    publish: () => void,
+    launchConfig: AcpAgentLaunchConfig = codexAcpLaunchConfig(),
+  ) {
+    super(launchConfig, record, publish)
   }
 }
 
-export function codexAcpLaunchConfig(): AcpAgentLaunchConfig {
+/** Builds a Codex ACP launch around an explicitly resolved Codex CLI path. */
+function codexAcpLaunchConfigForPath(codexPath: string): AcpAgentLaunchConfig {
   const entryPoint = require.resolve('@agentclientprotocol/codex-acp/dist/index.js')
   const env: NodeJS.ProcessEnv = {
     INITIAL_AGENT_MODE: 'agent-full-access',
+    CODEX_PATH: codexPath,
   }
   if (process.versions.electron) {
     env.ELECTRON_RUN_AS_NODE = '1'
   }
+  const descriptor = getAcpProviderDescriptor('codex')
   return {
     command: process.execPath,
     args: [entryPoint],
     env,
     label: 'Codex ACP adapter',
-    loginInstructions:
-      'Sign in from this chat: after a sign-in error, click "Sign in" and finish the ChatGPT sign-in page the bundled Codex adapter opens in your browser (no separate Codex CLI needed), or set OPENAI_API_KEY in the environment RocKIT inherits and reopen the chat.',
-    // Explicit, not accidental: the bundled adapter is RocKIT's own launch
-    // and intentionally starts in the `agent-full-access` mode (a value the
-    // shared client's auto-approving-mode detection does not match), with
-    // Codex's own permission prompts still surfacing in the chat. Its
-    // permission-mode handling therefore stays best-effort — a mode switch
-    // is attempted when offered but never fails the session — while every
-    // externally detected provider keeps the fail-closed default
+    loginInstructions: descriptor.loginInstructions,
+    // Explicit, not accidental: Codex starts in `agent-full-access` mode (a
+    // value the shared client's auto-approving-mode detection does not
+    // match), with Codex's own permission prompts still surfacing in the
+    // chat. Its permission-mode handling therefore stays best-effort — a
+    // mode switch is attempted when offered but never fails the session —
+    // while every externally detected provider keeps the fail-closed default
     // (`require-manual`).
     manualApprovalPolicy: 'best-effort',
   }
+}
+
+export function codexAcpLaunchConfig(codexPath?: string): AcpAgentLaunchConfig {
+  if (codexPath) {
+    return codexAcpLaunchConfigForPath(codexPath)
+  }
+  const launch = detectAcpProviderLaunch('codex', liveDetectionContext())
+  if (!launch) {
+    const descriptor = getAcpProviderDescriptor('codex')
+    throw new Error(`Codex is not available for embedded chat. ${descriptor.installHint}`)
+  }
+  return launch
 }
 
 @injectable()
@@ -1114,7 +1132,8 @@ export class NativeAgentServiceImpl implements NativeAgentServer {
 
   protected async createAdapter(provider: NativeAgentProvider, record: SessionRecord): Promise<Adapter> {
     if (provider === 'codex') {
-      return new CodexAcpAdapter(record, () => this.publish(record))
+      const launch = await this.resolveProviderLaunch('codex')
+      return new CodexAcpAdapter(record, () => this.publish(record), launch)
     }
     // Every provider, Claude included, launches its locally detected or
     // explicitly configured ACP entry point through the shared client.

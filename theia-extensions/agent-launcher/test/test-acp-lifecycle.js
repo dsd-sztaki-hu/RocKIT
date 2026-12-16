@@ -272,8 +272,9 @@ test('process cwd stays distinct from the crate session cwd', async () => {
       await shutdown(adapter, logPath)
       const sessionNew = received(logPath, 'session/new')[0]
       assert.equal(sessionNew.params.cwd, cwd, 'session setup carries the crate cwd')
+      const expectedProcessCwd = fs.realpathSync(processCwd)
       for (const entry of readLog(logPath)) {
-        assert.equal(entry.cwd, processCwd, 'the agent process ran in its own working directory')
+        assert.equal(entry.cwd, expectedProcessCwd, 'the agent process ran in its own working directory')
       }
     } finally {
       fs.rmSync(processCwd, { recursive: true, force: true })

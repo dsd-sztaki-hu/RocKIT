@@ -88,10 +88,9 @@ runtime binaries, or executable helper files in RocKIT Electron builds.
 | `node-pty` | 1.1.0-beta27 | Pseudoterminal support for integrated terminals and agent processes | MIT | `node_modules/node-pty/LICENSE`; bundled `winpty` files also carry `node_modules/node-pty/deps/winpty/LICENSE` |
 | `keytar` | 7.9.0 | Native bindings for operating-system credential storage | MIT | `node_modules/keytar/LICENSE.md` |
 | `@agentclientprotocol/claude-agent-acp` | 0.114.0 | Bundled Claude ACP adapter for embedded chat | Apache-2.0 | `node_modules/@agentclientprotocol/claude-agent-acp/LICENSE` |
-| `@anthropic-ai/claude-agent-sdk` | version resolved by the Claude ACP adapter | Bundled Claude runtime used by the ACP adapter | See package license | `node_modules/@anthropic-ai/claude-agent-sdk/LICENSE.md` and `README.md` |
-| `@anthropic-ai/claude-agent-sdk-*` platform package | matching installed SDK version | Platform-specific Claude executable packaged with the SDK when installed for the target platform | See package license | `node_modules/@anthropic-ai/claude-agent-sdk-*/LICENSE.md` |
-| `@agentclientprotocol/codex-acp` | 2.12.1 | ACP adapter for RocKIT's embedded Codex chat | Apache-2.0 | `node_modules/@agentclientprotocol/codex-acp/LICENSE` |
-| `@openai/codex` and platform package | 0.172.0 | Codex runtime used by the ACP adapter | Apache-2.0 | `node_modules/@openai/codex/package.json` and platform package metadata |
+| `@anthropic-ai/claude-agent-sdk` | version resolved by the Claude ACP adapter | JavaScript SDK used by the bundled Claude ACP adapter; the native Claude CLI is user-installed and not distributed with RocKIT | See package license | `node_modules/@anthropic-ai/claude-agent-sdk/LICENSE.md` and `README.md` |
+| `@agentclientprotocol/codex-acp` | 2.12.1 | Bundled ACP adapter for RocKIT's embedded Codex chat | Apache-2.0 | `node_modules/@agentclientprotocol/codex-acp/LICENSE` |
+| `@openai/codex` | 0.172.0 | JavaScript launcher shim for the Codex adapter; the native Codex CLI and platform runtime binaries are user-installed and not distributed with RocKIT | Apache-2.0 | `node_modules/@openai/codex/package.json` |
 
 RocKIT build scripts prepare some of these components before packaging:
 
@@ -101,7 +100,10 @@ RocKIT build scripts prepare some of these components before packaging:
   `electron-app/lib/build/Release/` so they can be executed from packaged
   builds;
 - `scripts/fetch-darwin-native.js` prepares single-architecture macOS runtime
-  packages and may fetch platform-specific runtime binaries for macOS builds.
+  packages for the bundled watcher/msgpackr helpers, universal ripgrep, and
+  node-pty prebuilds. The native Claude and Codex CLI runtimes are not bundled
+  or fetched; users install those CLIs separately and RocKIT passes their
+  resolved paths to the bundled ACP adapters.
 
 The Electron package configuration keeps required native runtime files outside
 `app.asar` using `asarUnpack`, because executable helper files and native addons
